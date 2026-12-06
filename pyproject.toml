@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "boann"
+dynamic = ["version"]
+description = "Boann: a 2-D flood engine (local inertial, HLLC finite volume, DG2, sub-grid) on Metal, OpenCL and the CPU"
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+
+[project.scripts]
+boann = "boann.hydro.cli:main_entry"
+
+[tool.setuptools.dynamic]
+version = {attr = "boann.hydro.version.BOANN_VERSION"}
+
+[tool.setuptools.packages.find]
+include = ["boann*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.metal", "*.cpp", "*.h", "*.json", "*.md"]
