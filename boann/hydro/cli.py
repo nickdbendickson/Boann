@@ -207,6 +207,11 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     mod = solver_module(key)
     if not os.path.isfile(par_path):
         raise CliError("no such .par file: {}".format(par_path))
+    from . import deckio
+    try:                      # the DEM unit contract: refuse a feet deck before the run
+        z_units, xy_units = deckio.resolve_units(deckio_par(par_path))
+    except deckio.EngineError as e:
+        raise CliError(str(e))
     kw = {"backend": backend, "log": None if quiet else out}
     if progress:
         kw["progress"] = lambda t, s: out("t = {:.2f} h of {:.2f} h".format(t / 3600.0,
@@ -246,6 +251,8 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     stats = dict(stats or {})
     stats["boann_version"] = BOANN_VERSION
     stats["solver"] = key
+    stats["z_units"] = z_units
+    stats["xy_units"] = xy_units
     if stats_json:
         with open(stats_json, "w", encoding="utf-8") as f:
             json.dump(stats, f, indent=2, default=str)

@@ -1,6 +1,7 @@
 """Readers and writers of the .par deck (with its .dem.asc / .bci / .bdy / .n / .start / .gauge
 files) and of the ESRI ASCII result grids, for every Boann solver."""
 import os
+import warnings
 
 import numpy as np
 
@@ -137,6 +138,57 @@ def _write_asc_fast(path, a, header, fmt):
                 os.remove(path)
             except OSError:
                 pass
+
+
+# -- DEM unit contract ---------------------------------------------------------------------
+# An ESRI ASCII grid carries no unit field, so the DEM's vertical/horizontal unit can only
+# come from the deck. Boann solves in SI (G = 9.80665 m/s^2); a grid in US survey feet read
+# as metres inflates every elevation and depth ~3.28x and flips the ACER TM-11 hazard class.
+_METRE_UNITS = {"m", "metre", "metres", "meter", "meters"}
+_FOOT_UNITS = {"ft", "foot", "feet", "usft", "usfeet", "ussurveyfoot", "surveyfoot",
+               "intlfoot", "internationalfoot", "ussurveyfeet"}
+
+
+def _norm_unit(v):
+    if v is None or v is True:
+        return None
+    return str(v).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
+def resolve_units(par):
+    """Resolve the deck's declared vertical/horizontal grid units, or refuse.
+
+    A non-metre ``z_units`` / ``xy_units`` declaration is refused (reproject the grid
+    to a metre CRS first); an undeclared unit warns and is recorded as an unverified
+    metre assumption. Returns the (vertical, horizontal) unit strings for the run's
+    stats / manifest, so the basis is never left implicit.
+    """
+    def one(decl, axis):
+        norm = _norm_unit(decl)
+        if norm is None:
+            return "metres (assumed; unverified)", True
+        if norm in _METRE_UNITS:
+            return "metres (declared)", False
+        if norm in _FOOT_UNITS or "foot" in norm or "feet" in norm:
+            raise EngineError(
+                "the deck's {0}_units '{1}' is feet: Boann solves in metres and does "
+                "not convert units. Reproject the grid to a metre CRS (e.g. gdalwarp "
+                "-t_srs, or scale elevations by 0.3048) and set '{0}_units metres' in "
+                "the .par deck.".format(axis, decl))
+        raise EngineError(
+            "the deck's {0}_units '{1}' is not a known unit; supply a metre grid and "
+            "set '{0}_units metres' (Boann solves in SI).".format(axis, decl))
+
+    z_str, z_warn = one(par.get("z_units"), "z")
+    xy_str, xy_warn = one(par.get("xy_units"), "xy")
+    if z_warn or xy_warn:
+        warnings.warn(
+            "DEM units were not declared in the deck; Boann is assuming metres. A grid "
+            "in feet read as metres inflates depths ~3.28x and can flip the hazard "
+            "class. Set 'z_units metres' / 'xy_units metres' in the .par deck to "
+            "silence this and record the basis in the run outputs.",
+            stacklevel=2)
+    return z_str, xy_str
 
 
 def read_par(path):
