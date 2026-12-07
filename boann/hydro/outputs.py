@@ -373,7 +373,7 @@ class NetcdfFrames(object):
     frame_vars / fixed_vars: [(name, units, long_name, standard_name or None)]."""
 
     def __init__(self, path, nx, ny, xll, yll, dx, crs=None, frame_vars=(), fixed_vars=(),
-                 title="Boann results", history=None):
+                 title="Boann results", history=None, resume=False):
         self.path = path
         self.nx, self.ny = int(nx), int(ny)
         self.frame_vars = [v[0] for v in frame_vars]
@@ -458,6 +458,12 @@ class NetcdfFrames(object):
         self.begins = begins
         self.rec_start = rec_start
         self.rec_vars = [v[0] for v in rec]
+        if resume and os.path.isfile(path) and os.path.getsize(path) >= rec_start:
+            # a run resumed from a restart file: keep the frames written so far (the restart
+            # sets nrec back to the checkpoint's count; later frames are overwritten)
+            self.f = open(path, "r+b")
+            self.f.seek(rec_start)
+            return
         self.f = open(path, "wb")
         self.f.write(header(begins))
         for v in vars_:
@@ -488,6 +494,7 @@ class NetcdfFrames(object):
             a = np.asarray(a, np.float64)
             self.f.seek(self.begins[name])
             self.f.write(np.where(np.isfinite(a), a, NODATA).astype(">f4").tobytes())
+        self.f.truncate(self.rec_start + self.nrec * self.recsize)
         self.f.seek(4)
         self.f.write(struct.pack(">i", self.nrec))
         self.f.close()

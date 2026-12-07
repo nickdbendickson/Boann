@@ -12,9 +12,9 @@
 typedef void (*nit_kernel)(const nreal*, const nreal*, const nreal*, const nreal*, const nreal*,
                            nreal*, nreal*, nreal*, nreal*, nreal*, const uchar*, nreal*,
                            const uint*, const nreal*, const uint*, const uint*, const uint*,
-                           const uint*, const nreal*, const uint*, const nreal*, const nreal*,
+                           const uint*, nreal*, const uint*, const nreal*, const nreal*,
                            const uint*, nreal*, nreal*, nreal*, nreal*, nreal*, nreal*,
-                           const Params&, uint2);
+                           nreal*, const Params&, uint2);
 
 template <nit_kernel K>
 static void nit_dispatch(void** b, const Params& p, uint w, uint hgt) {
@@ -26,9 +26,9 @@ static void nit_dispatch(void** b, const Params& p, uint w, uint hgt) {
               (const nreal*)b[4], (nreal*)b[5], (nreal*)b[6], (nreal*)b[7], (nreal*)b[8],
               (nreal*)b[9], (const uchar*)b[10], (nreal*)b[11], (const uint*)b[12],
               (const nreal*)b[13], (const uint*)b[14], (const uint*)b[15], (const uint*)b[16],
-              (const uint*)b[17], (const nreal*)b[18], (const uint*)b[19], (const nreal*)b[20],
+              (const uint*)b[17], (nreal*)b[18], (const uint*)b[19], (const nreal*)b[20],
               (const nreal*)b[21], (const uint*)b[22], (nreal*)b[23], (nreal*)b[24],
-              (nreal*)b[25], (nreal*)b[26], (nreal*)b[27], (nreal*)b[28], p, g);
+              (nreal*)b[25], (nreal*)b[26], (nreal*)b[27], (nreal*)b[28], (nreal*)b[29], p, g);
         }
     }
 }

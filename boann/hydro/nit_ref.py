@@ -20,6 +20,15 @@ Face update (spec, NIT "Face update"), between cells L and R (L west or north):
 No [A12] weighting and no H_MAX cap (spec decision 5). On a face wet across its width at one depth
 h / K^2 = h^(-7/3): the ACC update with theta = 1.
 
+Options (10.5.0, ported from Segais's clean-room NIT, segais #24 / #25; both off unless the deck asks):
+  * theta_min > 0, adaptive theta blend: the q in the numerator is theta q + (1 - theta) q_nb, q_nb
+    the old discharge of the parallel face one cell upstream by the sign of q, theta =
+    1 - (dt / dx) min(|q| / h, sqrt(g h)) held at or above theta_min (de Almeida et al. 2012
+    weighting, theta after Sridharan et al. 2020 as in [N24] Eq. 7-8). Friction keeps |q|.
+  * slope_gate (lo, hi): the slope rule's drop d is multiplied by gate(|zmean_L - zmean_R| / dx),
+    0 at or below bed slope lo, 1 at or above hi, linear between, so gentle faces fall back toward
+    the subedge rule.
+
 Spec gaps decided here (and reported to the spec owner):
   * K has a floor of 1e-10 m (Segais's value), so a face whose sub-edge depths underflow in float32
     cannot divide by zero. It changes nothing on any face deeper than about 1e-6 m.
@@ -46,6 +55,15 @@ RULE_CODE = {"slope": 0, "subedge": 1}
 # edge kinds (spec "Edge kinds")
 CLOSED, FREE, HFIX, HVAR = 0, 1, 2, 3
 SIDES = ("N", "S", "W", "E")
+
+
+def gate_weight(s0, lo, hi):
+    """Bed-slope gate weight: 0 at or below bed slope lo, 1 at or above hi, linear between (a step
+    at lo when hi <= lo). Works on scalars or arrays."""
+    s0 = np.asarray(s0, np.float64)
+    if hi <= lo:
+        return np.where(s0 >= lo, 1.0, 0.0)
+    return np.clip((s0 - lo) / (hi - lo), 0.0, 1.0)
 
 
 def edge_index(side, k, nx, ny):
@@ -81,11 +99,15 @@ class Model:
     """
 
     def __init__(self, tables, ok, n, series=(), points=(), ekind=None, elev=None, eser=None,
-                 rain=None, face_rule="slope", cfl=0.7, dt_max=10.0, eta0=None):
+                 rain=None, face_rule="slope", cfl=0.7, dt_max=10.0, eta0=None, theta_min=0.0,
+                 slope_gate=None):
         t = self.t = tables
         if face_rule not in FACE_RULES:
             raise ValueError("face rule must be one of {}".format(FACE_RULES))
         self.rule = face_rule
+        self.theta_min = float(theta_min)
+        self.gate = None if (slope_gate is None or face_rule != "slope") else \
+            (float(slope_gate[0]), float(slope_gate[1]))
         self.ny, self.nx = t.nyc, t.nxc
         ny, nx = self.ny, self.nx
         self.ok = np.asarray(ok, bool)
@@ -119,7 +141,10 @@ class Model:
         d = np.where(eL >= eR, 0.5 * (zL - zR), 0.5 * (zR - zL))
         cap = 0.5 * np.abs(eL - eR)
         d = np.where(d > cap, cap, d)
-        return np.where(d > 0.0, d, 0.0)
+        d = np.where(d > 0.0, d, 0.0)
+        if self.gate is not None:
+            d = d * gate_weight(np.abs(zL - zR) / self.t.dx, *self.gate)
+        return d
 
     def _inner_x(self, eta):
         """(face level, sub-edge depths, wet top level max(eL, eR)) on the inner x faces 1..nx-1."""
@@ -145,9 +170,15 @@ class Model:
         K = np.maximum(np.cumsum(d ** (5.0 / 3.0), axis=-1)[..., -1] * t.dxf / t.dx, K_MIN)
         return A, A / t.dx, K
 
-    def _q(self, q, d, S, nf, dt):
+    def _q(self, q, d, S, nf, dt, q_up=None, q_dn=None):
         A, h, K = self._hk(d)
-        qn = (q - G * h * dt * S) / (1.0 + G * dt * nf * nf * np.abs(q) * h / (K * K))
+        qb = q
+        if self.theta_min > 0.0 and q_up is not None:       # inner faces only
+            hs = np.where(A > A_DRY, h, 1.0)
+            c = np.minimum(np.abs(q) / hs, np.sqrt(G * hs))
+            th = np.maximum(1.0 - dt / self.t.dx * c, self.theta_min)
+            qb = th * q + (1.0 - th) * np.where(q >= 0.0, q_up, q_dn)
+        qn = (qb - G * h * dt * S) / (1.0 + G * dt * nf * nf * np.abs(q) * h / (K * K))
         return np.where(A > A_DRY, qn, 0.0)
 
     # -- edges -----------------------------------------------------------------------------
@@ -195,7 +226,7 @@ class Model:
     def cell_speed(self):
         """(u_x, u_y) per cell: the larger |q| / h_f of each axis's two faces, faces with
         h_f <= H_VEL counting 0 (spec "Outputs and maxima" / "Time step")."""
-        t, eta = self.t, self.eta
+        eta = self.eta
         ny, nx = self.ny, self.nx
         ux = np.zeros((ny, nx))
         uy = np.zeros((ny, nx))
@@ -290,13 +321,13 @@ class Model:
             _ef, d, _top = self._inner_x(eta)
             S = (eta[:, 1:] - eta[:, :-1]) / dx
             nf = 0.5 * (self.n[:, :-1] + self.n[:, 1:])
-            q = self._q(self.qx[:, 1:-1], d, S, nf, dt)
+            q = self._q(self.qx[:, 1:-1], d, S, nf, dt, self.qx[:, :-2], self.qx[:, 2:])
             qx[:, 1:-1] = np.where(ok[:, :-1] & ok[:, 1:], q, 0.0)
         if ny > 1:
             _ef, d, _top = self._inner_y(eta)
             S = (eta[1:, :] - eta[:-1, :]) / dx
             nf = 0.5 * (self.n[:-1, :] + self.n[1:, :])
-            q = self._q(self.qy[1:-1, :], d, S, nf, dt)
+            q = self._q(self.qy[1:-1, :], d, S, nf, dt, self.qy[:-2, :], self.qy[2:, :])
             qy[1:-1, :] = np.where(ok[:-1, :] & ok[1:, :], q, 0.0)
         # 4. open edge faces
         qx[:, 0] = self._edge_faces(eta, self.qx[:, 0], "W", dt, levels)

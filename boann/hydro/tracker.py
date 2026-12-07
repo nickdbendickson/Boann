@@ -101,7 +101,8 @@ class Tracker(object):
     """Samples one run. grid: (ny, nx) cells of dx from (xll, yll), row 0 north; z: the bed
     (for the water surface); valid: cells in the domain."""
 
-    def __init__(self, par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, products):
+    def __init__(self, par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, products,
+                 resume=False):
         self.root = root
         self.ny, self.nx, self.xll, self.yll, self.dx = ny, nx, xll, yll, dx
         self.ytop = yll + ny * dx
@@ -138,7 +139,7 @@ class Tracker(object):
                             ("wse", "m", "water surface elevation", None),
                             ("u", "m/s", "velocity, east component", None),
                             ("v", "m/s", "velocity, north component", None)],
-                fixed_vars=fixed)
+                fixed_vars=fixed, resume=resume)
             self.nc_fixed = fixed
         # point gauges
         self.points = []
@@ -276,6 +277,35 @@ class Tracker(object):
         while self.next_t <= t + 1e-9 * max(1.0, t):
             self.next_t += self.dt
 
+    # -- restart files -----------------------------------------------------------------------
+    def state(self):
+        st = {"arr": self.arr, "last_over": self.last_over, "rec": self.rec, "dur": self.dur,
+              "scalars": np.asarray([self.next_t, np.nan if self.t_prev is None else self.t_prev,
+                                     self.samples, self.gap_max,
+                                     getattr(self, "next_frame", 0.0),
+                                     self.nc.nrec if self.nc is not None else 0], np.float64)}
+        if self.over_prev is not None:
+            st["over_prev"] = self.over_prev
+        if self.point_rows:
+            st["point_rows"] = np.asarray(self.point_rows, np.float64)
+        if self.line_rows:
+            st["line_rows"] = np.asarray(self.line_rows, np.float64)
+        return st
+
+    def restore(self, st):
+        self.arr, self.last_over = st["arr"].copy(), st["last_over"].copy()
+        self.rec, self.dur = st["rec"].copy(), st["dur"].copy()
+        sc = st["scalars"]
+        self.next_t = float(sc[0])
+        self.t_prev = None if np.isnan(sc[1]) else float(sc[1])
+        self.samples, self.gap_max = int(sc[2]), float(sc[3])
+        self.over_prev = st["over_prev"].copy() if "over_prev" in st else None
+        self.point_rows = [list(r) for r in st["point_rows"]] if "point_rows" in st else []
+        self.line_rows = [list(r) for r in st["line_rows"]] if "line_rows" in st else []
+        if self.nc is not None:
+            self.next_frame = float(sc[4])
+            self.nc.nrec = int(sc[5])
+
     # -- results -----------------------------------------------------------------------------
     def finish(self, root=None):
         """Write the products; returns {"outputs_written": [...], "netcdf_path": ...}."""
@@ -345,7 +375,9 @@ def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint):
     needs = want & {"tif", "nc"} or par.get("pointfile") or par.get("flowlines")
     if not needs:
         return None
-    return Tracker(par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, want)
+    from . import restart
+    resume = bool(restart.RESUME or par.get("restartfile") not in (None, True, ""))
+    return Tracker(par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, want, resume)
 
 
 def cell_velocity(qx, qy, h, depth=VEL_DEPTH):

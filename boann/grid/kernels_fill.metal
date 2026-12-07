@@ -3,9 +3,9 @@
 // surface core/terrain.priority_flood (Barnes et al.) computes serially, but as a monotone
 // iterate-to-convergence relaxation that fits the Apple GPU.
 //
-// This one source is compiled two ways, like core/metalflood/kernels.metal:
+// This one source is compiled two ways, like the flood kernels in ../hydro:
 //   - by Metal at run time on a Mac (backends.MetalBackend, Apple GPU, float32);
-//   - as C++ with core/metalflood/mf_shim.h (cpu_kernels_fill.cpp, backends.CpuBackend), the
+//   - as C++ with hydro/mf_shim.h (cpu_kernels_fill.cpp, backends.CpuBackend), the
 //     CPU build used in the cloud tests and on computers without a Metal GPU.
 // It reuses metalflood's backend and shim; only the kernel, its Params and its one-kernel
 // dispatch plan differ.

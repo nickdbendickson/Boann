@@ -38,8 +38,8 @@ TILE_ALWAYS = 0xFFFFFFFF     # a tile stamp that keeps the tile running every st
 RW = 8                       # row accumulator words (A9_RW)
 
 CLOSED, FREE, LEVEL = 0, 1, 2          # edge kinds (A9_CLOSED / A9_FREE / A9_LEVEL)
-QVAR, PLEVEL = 0, 1                    # point kinds
-OK_VALID, OK_QVAR, OK_LEVEL = 1, 2, 4  # bits of ok (A9_OK_*)
+QVAR, PLEVEL, CULV, CSTATE = 0, 1, 2, 3  # point kinds (A9_QVAR .. A9_CSTATE)
+OK_VALID, OK_QVAR, OK_LEVEL = 1, 2, 4  # bits of ok (A9_OK_*); bridge.OK_BX / OK_BY 8, 16
 
 
 def _params_cls(real):
@@ -47,7 +47,7 @@ def _params_cls(real):
         """struct Params of kernels_acc9.metal, field for field."""
         _fields_ = [(n, ctypes.c_uint32) for n in (
             "nx", "ny", "r0", "c0", "wr", "wc", "n_src", "n_series", "fric2d", "rain", "mode",
-            "pad")] + [(n, real) for n in (
+            "n_culv", "n_bface", "bbase")] + [(n, real) for n in (
                 "dx", "dt_max", "alpha", "g", "h_dry", "h_vel", "h_max", "theta", "arr_depth",
                 "t_end", "t_soft", "t_base")]
     return Params
@@ -57,8 +57,9 @@ Params64 = _params_cls(ctypes.c_double)
 Params32 = _params_cls(ctypes.c_float)
 
 
-def layout(ny, nx, n_src, n_series, real):
-    """[(name, dtype, count)] in the order of kernels_acc9.metal's buffer indices 0..26."""
+def layout(ny, nx, n_src, n_series, real, n_cblock=0):
+    """[(name, dtype, count)] in the order of kernels_acc9.metal's buffer indices 0..26.
+    n_cblock: reals of the culvert block that follows the series in ser_ab."""
     cells = ny * nx
     xf, yf = ny * (nx + 1), (ny + 1) * nx
     f, u = real, np.uint32
@@ -67,7 +68,7 @@ def layout(ny, nx, n_src, n_series, real):
             ("inq", f, cells), ("hmax", f, cells), ("tmax", f, cells), ("arr", f, cells),
             ("vmax", f, cells), ("dvmax", f, cells), ("emax", f, cells),
             ("s_cell", u, n_src), ("s_kind", u, n_src), ("s_ser", u, n_src),
-            ("ser_ab", f, 2 * n_series), ("ekind", u, 2 * (nx + ny)),
+            ("ser_ab", f, 2 * n_series + n_cblock), ("ekind", u, 2 * (nx + ny)),
             ("eser", u, 2 * (nx + ny)), ("st", f, S_WORDS), ("ust", u, U_WORDS),
             ("rows", f, (ny + 1) * RW), ("tile", u, 2 * n_tiles(ny, nx)),
             ("sdh", f, n_src)]

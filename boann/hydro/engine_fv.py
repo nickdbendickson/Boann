@@ -17,12 +17,14 @@ import numpy as np
 
 from . import deckio as bl
 from . import backends as be
+from . import culvert as cv
+from . import restart
 from . import tracker
 from . import fvdeck as mfe
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing (HLLC finite volume, on the GPU via Metal)"
-VERSION = "0.5.0"     # 0.5.0 (Boann 8.5.0): edge ghost cells restated from the Boann 9 spec; only water-level edges move. 0.4.0 (Boann 6.8.0): water-level (HFIX / HVAR) edge faces (new input, no existing
+VERSION = "0.6.0"     # 0.6.0 (Boann 10.7.0): FV1 culverts (culvertfile; new input, no existing result moves). 0.5.0 (Boann 8.5.0): edge ghost cells restated from the Boann 9 spec; only water-level edges move. 0.4.0 (Boann 6.8.0): water-level (HFIX / HVAR) edge faces (new input, no existing
                       # result moves). 0.3.1: FV1's GPU dry-tile skip (no result moves). 0.3.0 (Runner 3.98.0): FV1 adds
                       # rain on the grid (new input; FV2/DG2 refuse it still). 0.2.0 (Runner 3.93.0):
                       # a face against NoData is a reflecting wall
@@ -71,8 +73,20 @@ class Engine:
         self.scheme = "dg2" if self.is_dg2 else ("fv2" if is_fv2 else "fv")
         lay = (be.dg2_buffer_layout if self.is_dg2 else
                be.fv2_buffer_layout if is_fv2 else be.fv_buffer_layout)
-        layout = lay(ny, nx, len(d.src_cells), len(self.series), n_values,
-                     n_wl=len(mfe.wl_faces(d)))
+        n_wl = len(mfe.wl_faces(d))
+        # culverts (FV1 only): entries after the sources, the water-level faces and one header word
+        self.culverts = list(getattr(d, "culverts", []) or [])
+        self.c_state = []
+        cpack = None
+        if self.culverts:
+            if self.scheme != "fv":
+                mfe.refuse_culverts(d, "FV2 / DG2")
+            cpack = cv.kernel_pack(self.culverts, d.grid, d.culvert_settings,
+                                   len(d.src_cells) + n_wl + 1, zshift=self.zref)
+            layout = lay(ny, nx, len(d.src_cells), len(self.series), n_values, n_wl=n_wl,
+                         n_culv_src=len(cpack[0]), n_cblock=cpack[3].size)
+        else:
+            layout = lay(ny, nx, len(d.src_cells), len(self.series), n_values, n_wl=n_wl)
         a = self.a = backend.allocate(layout)
         a["z"][:] = np.where(d.valid, d.z - self.zref, 0.0).ravel()
         a["n2"][:] = (d.n ** 2).ravel()
@@ -98,6 +112,21 @@ class Engine:
             a["s_cell"][i] = r * nx + c
             a["s_series"][i] = k
         self.wl_rc = mfe.wl_setup(self, d, a, wl_base)
+        self.c_rc = (np.zeros(0, int), np.zeros(0, int))
+        if cpack is not None:
+            cells, _kinds, _ci, block = cpack
+            cb = len(d.src_cells) + n_wl + 1
+            a["s_cell"][cb - 1] = n_values                 # the culvert block's offset in ser_q
+            a["s_cell"][cb:cb + len(cells)] = cells
+            a["ser_q"][n_values:n_values + block.size] = block
+            tail = ny * nx + (2 * (nx + ny) if n_wl else 0)
+            for k in range(len(self.culverts)):
+                s0 = int(round(block[k * cv.BLOCK + 13]))      # absolute entry index
+                w = tail + s0 - cb
+                a["src"][w + 4] = a["src"][w + 5] = -3.0e38
+                self.c_state.append(w)
+            cells = np.asarray(cells, int)
+            self.c_rc = (cells // nx, cells % nx)
         # first step's dt: the still-water wave speed of the deepest cell (velocities start at 0)
         hgrid = self.h2()
         h0max = float(hgrid.max()) if hgrid.size else 0.0
@@ -112,6 +141,7 @@ class Engine:
         p.free_mask = sum(_FREE_BITS[e] for e in d.free)
         p.n_src, p.n_series = len(d.src_cells), len(d.series)
         p.n_wl = len(mfe.wl_faces(d))
+        p.n_culv = len(self.culverts)
         p.dx, p.dt0, p.alpha, p.g = d.dx, d.dt0, d.cfl, G
         p.dry, p.arr_depth = DRY_M, d.arr_depth
         p.rain = int(d.rain is not None)          # FV1 rainfall (ACC-matched); FV2/DG2 refuse it
@@ -123,6 +153,18 @@ class Engine:
             p.fric2d = 1 if lim else 0
             self.limiter = bool(lim)
         self.win = self._window_from(hgrid > 0)
+
+    def culvert_state(self):
+        """[(Q, eta_in, eta_out, |Q| max, eta_in max, eta_out max)] per culvert (levels on the
+        deck's datum), as the last step left them."""
+        src = self.a["src"]
+        out = []
+        for w in self.c_state:
+            v = [float(x) for x in src[w:w + cv.N_STATE]]
+            for k in (1, 2, 4, 5):
+                v[k] += self.zref
+            out.append(tuple(v))
+        return out
 
     def h2(self):
         if self.is_dg2:
@@ -136,6 +178,10 @@ class Engine:
         if len(self.src_rc[0]):
             rmin, rmax = min(rmin, self.src_rc[0].min()), max(rmax, self.src_rc[0].max())
             cmin, cmax = min(cmin, self.src_rc[1].min()), max(cmax, self.src_rc[1].max())
+        crc = getattr(self, "c_rc", None)
+        if crc is not None and len(crc[0]):
+            rmin, rmax = min(rmin, int(crc[0].min())), max(rmax, int(crc[0].max()))
+            cmin, cmax = min(cmin, int(crc[1].min())), max(cmax, int(crc[1].max()))
         brc = getattr(self, "breach_rc", None)
         if brc is not None and len(brc[0]):
             rmin, rmax = min(rmin, int(brc[0].min())), max(rmax, int(brc[0].max()))
@@ -202,6 +248,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
     deck.boann_par_path = os.path.abspath(par_path)     # for tracker.py's case keys
     if int(order) >= 2:                    # FV1 adds rainfall (ACC-matched); FV2/DG2 do not yet
         mfe.refuse_rain(deck, "FV2 / DG2")
+        mfe.refuse_culverts(deck, "FV2 / DG2")
     spec = (be.DG2_SPEC if int(order) >= 3 else
             be.FV2_SPEC if int(order) >= 2 else be.FV_SPEC)
     lim = getattr(deck, "dg2_limiter", True) if limiter is None else bool(limiter)
@@ -297,7 +344,11 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     if trk is not None:
         track(0.0)
 
+    culvert_rows = []
+
     def write_mass(tt):
+        if eng.culverts:
+            culvert_rows.append([tt] + [v for c in eng.culvert_state() for v in c[:3]])
         vol = volume()
         verr = vol - (vol0 + vin - vout)       # vin already includes rain (folded in below)
         area = float((eng.h2() > DRY_M).sum()) * dx * dx
@@ -314,6 +365,42 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             dis_f.flush()
     write_mass.last_err = 0.0
     write_mass.last_t = 0.0
+    ck = None
+    if getattr(d, "boann_par_path", None):
+        ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
+                             breach=br is not None)
+    if ck is not None and ck.resume_path:
+        t, saved, rs, logs, tstate = ck.load()
+        restart.restore_arrays(a, saved)
+        eng.win = tuple(rs["win"])
+        (steps, min_dt, last_dt, mean_dt, next_mass, snap_k, next_snap, vol0, vin, vout, clip,
+         vrain, qin, qout, batches) = (rs[k] for k in (
+             "steps", "min_dt", "last_dt", "mean_dt", "next_mass", "snap_k", "next_snap", "vol0",
+             "vin", "vout", "clip", "vrain", "qin", "qout", "batches"))
+        write_mass.last_err, write_mass.last_t = rs["last_err"], rs["last_t"]
+        mass_f.seek(0)
+        mass_f.truncate()
+        mass_f.write(logs.get("mass", ""))
+        if dis_f:
+            dis_f.seek(0)
+            dis_f.truncate()
+            dis_f.write(logs.get("discharge", ""))
+        if trk is not None and tstate:
+            trk.restore(tstate)
+        say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
+
+    def checkpoint(tt):
+        mass_f.flush()
+        logs = {"mass": open(root + ".mass", encoding="utf-8").read()}
+        if dis_f:
+            dis_f.flush()
+            logs["discharge"] = open(root + ".discharge", encoding="utf-8").read()
+        ck.save(tt, a, {"win": eng.win, "steps": steps, "min_dt": min_dt, "last_dt": last_dt,
+                        "mean_dt": mean_dt, "next_mass": next_mass, "snap_k": snap_k,
+                        "next_snap": next_snap, "vol0": vol0, "vin": vin, "vout": vout,
+                        "clip": clip, "vrain": vrain, "qin": qin, "qout": qout,
+                        "batches": batches, "last_err": write_mass.last_err,
+                        "last_t": write_mass.last_t}, logs=logs, tracker=trk)
 
     try:
         while t < sim - 1e-6:
@@ -360,6 +447,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 next_mass += massint
             if trk is not None and trk.due(t):
                 track(t)
+            if ck is not None and ck.interval > 0 and ck.due(t) and t < sim - 1e-6:
+                checkpoint(t)
             now = time.time()
             if progress and now - last_prog > 2.0:
                 progress(t, sim)
@@ -409,6 +498,9 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if br is not None:
         stats["breach"] = br.stats()
+    if eng.culverts:
+        cv.write_series(root, eng.culverts, culvert_rows)
+        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say)
     if trk is not None:
         stats.update(trk.finish(root))
     say("Boann, shock-capturing ({}, {}): {} steps, {:.2f} h simulated in {:.1f} min; volume error {:.3g} m3 "
