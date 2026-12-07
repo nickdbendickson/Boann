@@ -10,6 +10,8 @@ writes that .par so it can be read or kept.
     roughness_file = "n.asc"     # manningfile (optional)
     start = "start.asc"          # startfile: initial depth (optional)
     arrival_depth = 0.0305       # inittm_depth, m
+    z_units = "metres"           # the DEM's height unit; feet are refused (convert first)
+    xy_units = "metres"          # the DEM's horizontal unit; feet are refused (reproject first)
     crs = "EPSG:26914"           # the outputs' coordinate system (EPSG, WKT or a .prj path)
     dem_fine = "dem1m.asc"       # NIT: a fine DEM that becomes the DEMfile, with r below
     r = 4                        # NIT / subfv: sub-grid factor (the deck word "subgrid")
@@ -79,6 +81,8 @@ NUMBERS = {("domain", "roughness"): "fpfric", ("domain", "arrival_depth"): "init
            ("output", "ncint"): "ncint", ("output", "restartint"): "restartint"}
 WORDS = {("output", "dirroot"): "dirroot", ("output", "resroot"): "resroot"}
 FLAGS = {("sources", "physicalinflow"): "physicalinflow"}
+# the DEM unit contract (deckio.resolve_units): written as the .par words of the same name
+UNITS = {("domain", "z_units"): "z_units", ("domain", "xy_units"): "xy_units"}
 KEPT = {("domain", "crs"), ("domain", "dx_fine"), ("output", "arrival_depths"),
         ("output", "outputs"), ("output", "extent_depths"), ("output", "arrival_bands")}
 SPECIAL = {("domain", "dem_fine"), ("domain", "r"), ("solver", "name"), ("solver", "backend")}
@@ -294,6 +298,11 @@ def read_case(path):
                     raise TomlError("[output] resroot must be a plain file name (letters, digits, "
                                     "'_', '-', '.'), not {!r}".format(v))
                 lines.append((WORDS[key], p(v) if k == "dirroot" else v))
+            elif key in UNITS:
+                if not isinstance(v, str) or not v.strip() or _breaks_a_line(v) \
+                        or len(v.split()) != 1:
+                    raise TomlError("[{}] {} must be a unit name such as \"metres\"".format(t, k))
+                lines.append((UNITS[key], v.strip()))
             elif key in FLAGS:
                 if not isinstance(v, bool):
                     raise TomlError("[{}] {} must be true or false".format(t, k))
