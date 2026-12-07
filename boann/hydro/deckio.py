@@ -155,13 +155,19 @@ def _norm_unit(v):
     return str(v).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
 
 
+def _declare(axis):
+    return ("'{0}_units metres' in the .par deck ([domain] {0}_units = \"metres\" in a TOML "
+            "case)".format(axis))
+
+
 def resolve_units(par):
     """Resolve the deck's declared vertical/horizontal grid units, or refuse.
 
-    A non-metre ``z_units`` / ``xy_units`` declaration is refused (reproject the grid
-    to a metre CRS first); an undeclared unit warns and is recorded as an unverified
-    metre assumption. Returns the (vertical, horizontal) unit strings for the run's
-    stats / manifest, so the basis is never left implicit.
+    A non-metre ``z_units`` / ``xy_units`` declaration is refused (convert the heights or
+    reproject the grid to metres first); an undeclared unit warns and is recorded as an
+    unverified metre assumption. A TOML case declares them as [domain] z_units / xy_units
+    (tomldeck.py writes them into the .par). Returns the (vertical, horizontal) unit strings
+    for the run's stats / manifest, so the basis is never left implicit.
     """
     def one(decl, axis):
         norm = _norm_unit(decl)
@@ -170,14 +176,19 @@ def resolve_units(par):
         if norm in _METRE_UNITS:
             return "metres (declared)", False
         if norm in _FOOT_UNITS or "foot" in norm or "feet" in norm:
+            if axis == "z":
+                fix = ("Convert the heights to metres (multiply feet by 0.3048, US survey "
+                       "feet by 0.3048006; reprojecting with gdalwarp -t_srs does not "
+                       "rescale heights)")
+            else:
+                fix = ("Reproject the grid to a metre CRS (for example gdalwarp -t_srs "
+                       "EPSG:26914 -tr 10 10) and convert its heights too if they are in feet")
             raise EngineError(
-                "the deck's {0}_units '{1}' is feet: Boann solves in metres and does "
-                "not convert units. Reproject the grid to a metre CRS (e.g. gdalwarp "
-                "-t_srs, or scale elevations by 0.3048) and set '{0}_units metres' in "
-                "the .par deck.".format(axis, decl))
+                "the deck's {0}_units '{1}' is feet: Boann solves in metres and does not "
+                "convert units. {2}, then set {3}.".format(axis, decl, fix, _declare(axis)))
         raise EngineError(
             "the deck's {0}_units '{1}' is not a known unit; supply a metre grid and "
-            "set '{0}_units metres' (Boann solves in SI).".format(axis, decl))
+            "set {2} (Boann solves in SI).".format(axis, decl, _declare(axis)))
 
     z_str, z_warn = one(par.get("z_units"), "z")
     xy_str, xy_warn = one(par.get("xy_units"), "xy")
@@ -185,8 +196,9 @@ def resolve_units(par):
         warnings.warn(
             "DEM units were not declared in the deck; Boann is assuming metres. A grid "
             "in feet read as metres inflates depths ~3.28x and can flip the hazard "
-            "class. Set 'z_units metres' / 'xy_units metres' in the .par deck to "
-            "silence this and record the basis in the run outputs.",
+            "class. Set 'z_units metres' / 'xy_units metres' in the .par deck (in a TOML "
+            "case: [domain] z_units = \"metres\" / xy_units = \"metres\") to silence this "
+            "and record the basis in the run outputs.",
             stacklevel=2)
     return z_str, xy_str
 
