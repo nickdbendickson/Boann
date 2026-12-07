@@ -2,7 +2,9 @@
 
     boann run DECK.par [--solver acc|fv|fv2|dg2|subfv|nit] [--backend auto|metal|cpu|opencl]
                        [--no-limiter] [--progress] [--quiet] [--stats-json PATH] [--profile]
-                       [--outputs tif,csv,geojson,nc|all|none]
+                       [--outputs tif,csv,geojson,nc|all|none] [--restart FILE]
+    boann ensemble CASE.par --vary nscale=0.8,1,1.2 [--vary qscale=...] [--members CSV]
+                       [--solver ...] [--out DIR] [--depths 0.001,0.3,0.6]
     boann check          which device a run would use here (Apple GPU, shipped CPU build, compiler)
     boann solvers        the solvers and the Runner engine words that pick each
     boann version        Boann's version and each solver's
@@ -11,6 +13,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import sys
 import time
 
@@ -39,7 +42,7 @@ _KEYS = {k: k for k, _m, _d, _w in SOLVERS}
 for _k, _m, _d, _words in SOLVERS:
     for _w in _words:
         _KEYS[_w] = _k
-COMMANDS = ("run", "convert", "check", "solvers", "version")
+COMMANDS = ("run", "convert", "ensemble", "check", "solvers", "version")
 OUTPUTS = ((".max", "maximum depth (Depth)"), (".maxVc", "maximum velocity (Velocity)"),
            (".maxDV", "maximum depth x velocity, m2/s, at the same step "
             "(total water depth, not above the arrival depth)"),
@@ -177,7 +180,8 @@ def profile_lines(stats):
 
 
 def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet=False,
-        stats_json=None, out=print, profile=False, products=None, command=None):
+        stats_json=None, out=print, profile=False, products=None, command=None,
+        restart_from=None):
     """Run a .par deck, or a TOML case (tomldeck.py: written to <dirroot>/<resroot>.par first).
     solver / backend None: the TOML's [solver] name / backend, else acc / auto."""
     if str(par_path).lower().endswith(".toml"):
@@ -222,10 +226,18 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     if profile:
         os.environ[backends.PROFILE_ENV] = "1"
     outputs.ACTIVE = outputs.products_wanted(deckio_par(par_path), products)
+    from . import restart
+    if restart_from:
+        if key not in ("acc", "fv", "fv2", "dg2", "nit"):
+            raise CliError("--restart works with acc, fv, fv2, dg2 and nit, not {}".format(key))
+        restart.RESUME = os.path.abspath(restart_from)
     try:
         stats = mod.run_par(par_path, **kw)
+    except restart.RestartError as e:
+        raise CliError(str(e))
     finally:
         outputs.ACTIVE = None
+        restart.RESUME = None
         if profile:
             if was is None:
                 os.environ.pop(backends.PROFILE_ENV, None)
@@ -287,11 +299,30 @@ def _parser():
                    help="products beside the result grids, comma-separated: tif, csv, geojson, "
                         "nc, all or none (default: the case's outputs key, else tif,csv,geojson); "
                         "run.json is always written")
+    r.add_argument("--restart", metavar="FILE",
+                   help="pick up a run from its restart file (written every restartint s of "
+                        "simulated time as <resroot>.restart.npz); acc, fv, fv2, dg2, nit")
     r.add_argument("--profile", action="store_true",
                    help="report where the time went (changes no result)")
     c = sub.add_parser("convert", help="write the .par deck of a .toml case")
     c.add_argument("toml", help="the .toml case")
     c.add_argument("--out", "-o", help="the .par to write (default: beside the .toml, same name)")
+    e = sub.add_parser("ensemble", help="run a case many times with inputs changed; map the spread")
+    e.add_argument("par", help="the case: a .par deck or a .toml case")
+    e.add_argument("--vary", action="append", metavar="KEY=V1,V2,...",
+                   help="a case key, nscale (Manning n factor) or qscale (inflow factor) and "
+                        "its values; several --vary make every combination")
+    e.add_argument("--members", metavar="CSV",
+                   help="members as rows of a CSV (a header of keys, optional name column)")
+    e.add_argument("--solver", "-s", default=None,
+                   help="as for run (default: a TOML case's [solver] name, else acc)")
+    e.add_argument("--backend", "-b", default=os.environ.get("DAMSAFETY_MF_BACKEND"),
+                   choices=("auto", "metal", "cpu", "opencl"))
+    e.add_argument("--out", metavar="DIR", help="where the members and maps go "
+                   "(default: ensemble/ beside the case)")
+    e.add_argument("--depths", metavar="D1,D2,...",
+                   help="depths for the probability maps in m (default 0.001,0.3,0.6)")
+    e.add_argument("--quiet", "-q", action="store_true", help="print nothing but errors")
     sub.add_parser("check", help="which device a run would use here")
     sub.add_parser("solvers", help="list the solvers")
     sub.add_parser("version", help="Boann's version and each solver's")
@@ -364,11 +395,29 @@ def main(argv=None):
         return 0
     from .deckio import EngineError, Cancelled
     from .backends import BackendError
+    if args.cmd == "ensemble":
+        from . import ensemble
+        try:
+            depths = None
+            if args.depths:
+                depths = [float(x) for x in re.split(r"[,;\s]+", args.depths.strip()) if x]
+            ensemble.run(args.par, vary=args.vary or (), members_csv=args.members,
+                         solver=args.solver, backend=args.backend, out_dir=args.out,
+                         depths=depths, quiet=args.quiet)
+        except (ensemble.EnsembleError, CliError, EngineError, BackendError, OSError,
+                ValueError) as e:
+            print("ERROR: {}".format(e), file=sys.stderr)
+            return 1
+        except (Cancelled, KeyboardInterrupt):
+            print("cancelled", file=sys.stderr)
+            return 130
+        return 0
     try:
         run(args.par, solver=args.solver, backend=args.backend,
             limiter=False if args.no_limiter else None, progress=args.progress,
             quiet=args.quiet, stats_json=args.stats_json, profile=args.profile,
-            products=args.outputs, command=" ".join(["boann"] + rest))
+            products=args.outputs, command=" ".join(["boann"] + rest),
+            restart_from=args.restart)
     except (CliError, EngineError, BackendError, OSError, ValueError) as e:
         print("ERROR: {}".format(e), file=sys.stderr)
         return 1

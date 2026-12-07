@@ -101,7 +101,7 @@ class SubFVRef:
         return qx, qy
 
     def step(self, dt, src=None):
-        ny, nx, dx = self.ny, self.nx, self.dx
+        ny, nx = self.ny, self.nx
         src = np.zeros((ny, nx)) if src is None else np.asarray(src, float)
         qx, qy = self._faces(dt)
         V = self.volume()

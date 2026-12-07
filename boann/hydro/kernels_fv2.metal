@@ -57,7 +57,7 @@ using namespace metal;
 //                                 within this slope has no drainage drive (sqrt(slope) ill-
 //                                 conditioned as slope -> 0); below it the transmissive flux stands.
 
-// edges in Params.free_mask (shared with kernels.metal)
+// edges in Params.free_mask (FV1, FV2 and DG2 use the same bits)
 #define MF_N 1u
 #define MF_S 2u
 #define MF_E 4u
@@ -319,7 +319,7 @@ inline F3 mf_hllc(float hL, float hnL, float htL, float hR, float hnR, float htR
 }
 
 // -- water-level (stage) boundary --------------------------------------------------------
-// As kernels.metal: water-level face j (0 <= j < n_wl) is s_cell[n_src + j] = its edge position
+// Water-level face j (0 <= j < n_wl) is s_cell[n_src + j] = its edge position
 // (W: row, E: ny + row, N: 2 ny + column, S: 2 ny + nx + column) and s_series[n_src + j] = its
 // level series (relative to the bed reference). k_begin writes each face's level into
 // src[cells + position] at the step start; a position that is not a water-level face holds

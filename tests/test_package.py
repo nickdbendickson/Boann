@@ -7,7 +7,7 @@ import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(os.path.dirname(HERE), "boann")
-STDLIB = {"argparse", "ast", "atexit", "collections", "contextlib", "copy", "ctypes", "dataclasses",
+STDLIB = {"argparse", "ast", "atexit", "collections", "contextlib", "copy", "csv", "ctypes", "dataclasses",
           "datetime", "enum", "errno", "fcntl", "functools", "glob", "hashlib", "heapq",
           "importlib", "io", "itertools", "json", "logging", "math", "os", "platform", "random",
           "re", "shutil", "site", "sqlite3", "stat", "string", "struct", "subprocess", "sys",

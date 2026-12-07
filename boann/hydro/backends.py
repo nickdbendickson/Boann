@@ -80,7 +80,7 @@ class Params(ctypes.Structure):
     """struct Params of the FV-family kernels, field for field."""
     _fields_ = [(n, ctypes.c_uint32) for n in (
         "nx", "ny", "r0", "c0", "wr", "wc", "free_mask", "n_src", "n_series",
-        "fric2d", "clip_end", "inflow_lf_order")] + [(n, ctypes.c_float) for n in (
+        "fric2d", "clip_end", "n_culv")] + [(n, ctypes.c_float) for n in (
             "dx", "dt0", "alpha", "g", "dry", "maxhflow", "velmin", "arr_depth", "t0", "t_end",
             "theta")] + [("rain", ctypes.c_uint32), ("n_wl", ctypes.c_uint32),
                          ("src_cfl", ctypes.c_uint32), ("advect", ctypes.c_uint32)]
@@ -103,20 +103,26 @@ def _wl_counts(ny, nx, n_src, n_wl):
     return cells + 2 * (nx + ny), n_src + n_wl
 
 
-def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0):
+def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0):
     """[(name, dtype, count)] in the order of kernels_fv.metal's buffer indices 0..27.
     fxs / fys are the normal momentum flux + bed term seen by the face's + side cell (Boann 8.9.0,
     Xia et al. 2017 surface reconstruction: fxhu / fyhv carry the - side's), one float per face;
-    tseed and ton are the dry-tile skip (one uint per tile of the whole grid). Params is bound at 28."""
+    tseed and ton are the dry-tile skip (one uint per tile of the whole grid). Params is bound at 28.
+    Culverts (FV1, kernels_fv.metal mf_culverts): n_culv_src entries after the sources and
+    water-level faces in s_cell (plus one header word), one float each at the end of src, and the
+    culvert block (n_cblock floats) after the series values in ser_q."""
     cells = ny * nx
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
+    if n_culv_src:
+        nsrcb += n_culv_src
+        n_src += 1 + n_culv_src
     xf, yf = ny * (nx + 1), (ny + 1) * nx
     f, u = np.float32, np.uint32
     return [("z", f, cells), ("n2", f, cells), ("h", f, cells), ("hu", f, cells),
             ("hv", f, cells), ("src", f, nsrcb), ("hmax", f, cells), ("tmax", f, cells),
             ("arr", f, cells), ("vmax", f, 2 * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:) peak depth x speed
             ("s_cell", u, n_src), ("s_series", u, n_src), ("ser_off", u, n_series + 1),
-            ("ser_t", f, n_values), ("ser_q", f, n_values), ("cursor", u, n_series),
+            ("ser_t", f, n_values), ("ser_q", f, n_values + n_cblock), ("cursor", u, n_series),
             ("st", u, S_WORDS), ("fxh", f, xf), ("fxhu", f, xf), ("fxhv", f, xf),
             ("fyh", f, yf), ("fyhu", f, yf), ("fyhv", f, yf),
             ("fxs", f, xf), ("fys", f, yf),

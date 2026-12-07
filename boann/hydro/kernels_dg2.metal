@@ -74,7 +74,7 @@ using namespace metal;
 #define MF_SQ3 1.7320508075688772f   // sqrt(3): edge value = w0 +/- sqrt(3) w1
 #define MF_DRYSLOPE 1.0e-3f      // at/below this cell-average depth a cell is first order (slopes 0)
 
-// edges in Params.free_mask (shared with kernels.metal)
+// edges in Params.free_mask (FV1, FV2 and DG2 use the same bits)
 #define MF_N 1u
 #define MF_S 2u
 #define MF_E 4u
@@ -269,7 +269,7 @@ inline F3 mf_hllc(float hL, float hnL, float htL, float hR, float hnR, float htR
 }
 
 // -- water-level (stage) boundary --------------------------------------------------------
-// As kernels.metal: water-level face j (0 <= j < n_wl) is s_cell[n_src + j] = its edge position
+// Water-level face j (0 <= j < n_wl) is s_cell[n_src + j] = its edge position
 // (W: row, E: ny + row, N: 2 ny + column, S: 2 ny + nx + column) and s_series[n_src + j] = its
 // level series (relative to the bed reference). k_begin writes each face's level into
 // src[cells + position] at the step start; a position that is not a water-level face holds

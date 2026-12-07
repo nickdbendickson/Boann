@@ -29,7 +29,7 @@ NIT_KERNELS = ("k_begin_nit", "k_faces_nit", "k_limit_nit", "k_scale_nit", "k_co
 # cst slots, red / mx widths (kernels_nit.metal)
 C = dict(T=0, TEND=1, DT=2, DTMAX=3, ALPHA=4, DX=5, DXF=6, ASUB=7, ARR=8, WSIG=9, RATE=10,
          STEPS=11, MINDT=12, LASTDT=13, VIN=14, VOUT=15, VRAIN=16, VCLIP=17, RAIN=18, QIN=19,
-         HMAX=20, VMAX=21, TNEXT=22, EPS=23)
+         HMAX=20, VMAX=21, TNEXT=22, EPS=23, THMIN=24, GLO=25, GHI=26)
 C_WORDS = 32
 NR = 9
 NM = 5
@@ -40,12 +40,13 @@ class NitParams(ctypes.Structure):
     """struct Params of kernels_nit.metal, field for field. Every real-valued constant is in the cst
     buffer (in the kernels' precision), so this struct is the same for float and double builds."""
     _fields_ = [(n, ctypes.c_uint32) for n in (
-        "nx", "ny", "r", "m", "n_p", "n_series", "rain1", "rule", "pad0", "pad1", "pad2", "pad3")]
+        "nx", "ny", "r", "m", "n_p", "n_series", "rain1", "rule", "gate", "theta", "n_culv", "cblk")]
 
 
 def layout(ny, nx, r, n_p, n_series, n_values, real=np.float64):
-    """[(name, dtype, count)] in the order of kernels_nit.metal's buffer indices 0..28 (Params at
-    29). real is the kernels' nreal: float64 for the CPU build, float32 for Metal."""
+    """[(name, dtype, count)] in the order of kernels_nit.metal's buffer indices 0..29 (Params at
+    30). qo (10.5.0) holds each face's discharge at the end of the last step, x faces then y faces,
+    for the theta blend. real is the kernels' nreal: float64 for the CPU build, float32 for Metal."""
     cells = ny * nx
     m = r * r
     xf, yf = ny * (nx + 1), (ny + 1) * nx
@@ -58,7 +59,8 @@ def layout(ny, nx, r, n_p, n_series, n_values, real=np.float64):
             ("pser", u, n_p), ("pval", f, n_p), ("ser_off", u, n_series + 1),
             ("ser_t", f, n_values), ("ser_v", f, n_values), ("lvl", u, cells),
             ("cst", f, C_WORDS), ("red", f, cells * NR), ("rowr", f, ny * NR),
-            ("mx", f, cells * NM), ("arr", f, cells * m), ("ssamp", f, n_series)]
+            ("mx", f, cells * NM), ("arr", f, cells * m), ("ssamp", f, n_series),
+            ("qo", f, xf + yf)]
 
 
 def _plan(p):

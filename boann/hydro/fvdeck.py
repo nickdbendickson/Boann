@@ -17,6 +17,7 @@ import os
 import numpy as np
 
 from . import bc9
+from . import culvert as cv
 from . import deckio as bl
 
 EngineError = bl.EngineError
@@ -110,6 +111,21 @@ class Deck:
         os.makedirs(res, exist_ok=True)
         self.root = os.path.join(res, str(par.get("resroot", "run")))
         self.breach = TerrainBreach.read(self, path("breachfile")) if "breachfile" in par else None
+        # bridges (bridge.py) run on ACC only so far: stop rather than run the deck as open sky
+        if has("bridgefile"):
+            raise EngineError("the .par file has a bridgefile, which Boann's FV-family engines do "
+                              "not run yet. Use the ACC engine for bridges.")
+        # culverts (culvert.py): FV1 runs them; the other FV-family engines refuse them
+        self.grid = grid
+        self.culverts, self.culvert_settings = [], None
+        if has("culvertfile"):
+            try:
+                self.culvert_settings, self.culverts = cv.load(path("culvertfile"), grid,
+                                                               self.z, par)
+            except cv.CulvertError as e:
+                raise EngineError(str(e))
+            except OSError as e:
+                raise EngineError("cannot read the culvert file: {}".format(e))
 
     def _points(self, b, dx):
         """Point inflows: one series per .bdy name (m3/s per cell = q * dx), in the order the
@@ -206,6 +222,14 @@ def refuse_rain(deck, engine):
     if getattr(deck, "rain", None) is not None:
         raise EngineError("the .par file asks for rainfall ('rainfall'), which Boann's {} engine "
                           "does not add yet; run it with Boann ACC or FV1".format(engine))
+
+
+def refuse_culverts(deck, engine):
+    """Only ACC, NIT and FV1 run culvert links so far: stop rather than run the fill as a wall."""
+    if getattr(deck, "culverts", None):
+        raise EngineError(
+            "the .par file has a culvertfile, which Boann's {} engine does not run yet. Use the "
+            "ACC, NIT or FV1 engine for culverts.".format(engine))
 
 
 def refuse_breach(deck, engine):

@@ -27,12 +27,15 @@ import numpy as np
 
 from . import acc9_backend as ab
 from . import bc9
+from . import bridge as br
+from . import culvert as cv
+from . import restart
 from . import tracker
 from . import deckio as dio
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC (local inertial)"
-VERSION = "9.0.0"
+VERSION = "10.8.0"
 
 G = 9.81                 # spec constant g
 H_DRY = 1.0e-3
@@ -157,6 +160,28 @@ class Deck:
             raise EngineError(str(e))
         except OSError as e:
             raise EngineError("cannot read a deck file: {}".format(e))
+        # culverts (culvert.py): links between an inlet and an outlet patch of cells
+        self.culverts = []
+        self.culvert_settings = None
+        cf = path("culvertfile")
+        if cf:
+            try:
+                self.culvert_settings, self.culverts = cv.load(cf, self.grid, self.z, par)
+            except cv.CulvertError as e:
+                raise EngineError(str(e))
+            except OSError as e:
+                raise EngineError("cannot read the culvert file: {}".format(e))
+        # bridges (bridge.py): rules on the faces under a bridge deck
+        self.bridges = []
+        self.bridge_settings = None
+        bf = path("bridgefile")
+        if bf:
+            try:
+                self.bridge_settings, self.bridges = br.load(bf, self.grid, self.z, par)
+            except br.BridgeError as e:
+                raise EngineError(str(e))
+            except OSError as e:
+                raise EngineError("cannot read the bridge file: {}".format(e))
 
     def snapshot_times(self):
         if not (0.0 < self.saveint <= self.sim_time):
@@ -183,6 +208,14 @@ def _kernel_tables(d):
         s_cell.append(pt.j * d.nx + pt.i)
         s_kind.append(ab.QVAR if pt.kind == "QVAR" else ab.PLEVEL)
         s_ser.append(pt.series_index if pt.series is not None else const(pt.value))
+    cblock = np.zeros(0)
+    if d.culverts:
+        kind_code = {"in": ab.CULV, "out": ab.CULV, "sense": ab.CSTATE, "state": ab.CSTATE}
+        cells, kinds, cidx, cblock = cv.kernel_pack(d.culverts, d.grid, d.culvert_settings,
+                                                    len(s_cell))
+        s_cell += cells
+        s_kind += [kind_code[k] for k in kinds]
+        s_ser += cidx
     nx, ny = d.nx, d.ny
     ekind = np.zeros(2 * (nx + ny), np.uint32)
     eser = np.zeros(2 * (nx + ny), np.uint32)
@@ -202,7 +235,7 @@ def _kernel_tables(d):
         series.append(_Series(d.rain))
         rain = len(series)
     return series, (np.asarray(s_cell, np.uint32), np.asarray(s_kind, np.uint32),
-                    np.asarray(s_ser, np.uint32)), ekind, eser, rain
+                    np.asarray(s_ser, np.uint32)), ekind, eser, rain, cblock
 
 
 def _always_cells(d, s_cell, ekind):
@@ -229,11 +262,14 @@ class Engine:
         self.d = d = deck
         self.bk = backend
         self.real = backend.real
-        series, (s_cell, s_kind, s_ser), ekind, eser, rain = _kernel_tables(d)
+        series, (s_cell, s_kind, s_ser), ekind, eser, rain, cblock = _kernel_tables(d)
         self.series = series
         self.n_src = len(s_cell)
         self.rain = rain
-        lay = ab.layout(d.ny, d.nx, len(s_cell), len(series), self.real)
+        bblock, bbits = (br.kernel_pack(d.bridges, d.bridge_settings) if d.bridges
+                         else (np.zeros(0), []))
+        lay = ab.layout(d.ny, d.nx, len(s_cell), len(series), self.real,
+                        n_cblock=cblock.size + bblock.size)
         a = backend.allocate(lay)
         self.a = a
         cells = d.ny * d.nx
@@ -241,7 +277,11 @@ class Engine:
         a["nm"][:cells] = d.n.ravel()
         ok = d.valid.ravel().astype(np.uint8) * np.uint8(ab.OK_VALID)
         for c, k in zip(s_cell, s_kind):          # cells k_update runs point sources in
-            ok[int(c)] |= ab.OK_QVAR if k == ab.QVAR else ab.OK_LEVEL
+            if k == ab.CSTATE:
+                continue
+            ok[int(c)] |= ab.OK_QVAR if k in (ab.QVAR, ab.CULV) else ab.OK_LEVEL
+        for c, bit in bbits:                       # bridge faces, on the cell west / north
+            ok[int(c)] |= np.uint8(bit)
         a["ok"][:cells] = ok
         a["h"][:cells] = d.h0.ravel()
         a["fac"][:] = 1.0
@@ -254,6 +294,21 @@ class Engine:
             a["s_ser"][:len(s_cell)] = s_ser
         a["ekind"][:] = ekind
         a["eser"][:] = eser
+        self.n_culv = len(d.culverts)
+        self.c_state = []
+        if self.n_culv:
+            base = 2 * len(series)
+            a["ser_ab"][base:base + cblock.size] = cblock
+            st0 = [int(round(cblock[k * cv.BLOCK + 13])) for k in range(self.n_culv)]
+            sdh = a["sdh"]
+            for s0 in st0:
+                sdh[s0:s0 + cv.N_STATE] = 0.0
+                sdh[s0 + 4] = sdh[s0 + 5] = -1.0e30 if self.real == np.float64 else -3.0e38
+            self.c_state = st0
+        self.n_bface = bblock.size // br.BLOCK
+        self.bbase = 2 * len(series) + cblock.size
+        if self.n_bface:
+            a["ser_ab"][self.bbase:self.bbase + bblock.size] = bblock
         self.always = _always_cells(d, s_cell, ekind)
         # dry-tile skip (kernels_acc9.metal): the step counter starts at 2 so a never-wet tile's
         # stamp 0 is always old; tiles with a point source or a level edge run every step, and
@@ -269,6 +324,8 @@ class Engine:
         p = self.p
         p.nx, p.ny = d.nx, d.ny
         p.n_src, p.n_series = len(s_cell), len(series)
+        p.n_culv = self.n_culv
+        p.n_bface, p.bbase = self.n_bface, self.bbase
         p.fric2d = 1 if d.fric2d else 0
         p.rain = rain
         p.dx, p.dt_max, p.alpha, p.g = d.dx, d.dt_max, d.alpha, G
@@ -279,6 +336,12 @@ class Engine:
     def grid(self, name):
         n = self.d.ny * self.d.nx
         return self.bk.arrays[name][:n].reshape(self.d.ny, self.d.nx)
+
+    def culvert_state(self):
+        """[(Q, eta_in, eta_out, |Q| max, eta_in max, eta_out max)] per culvert, as k_head left
+        them (the last step's)."""
+        sdh = self.bk.arrays["sdh"]
+        return [tuple(float(v) for v in sdh[s0:s0 + cv.N_STATE]) for s0 in self.c_state]
 
     def faces(self):
         d = self.d
@@ -439,6 +502,7 @@ def _run(d, bk, progress, cancel, say):
     tot = dict(vin=0.0, vout=0.0, clip=0.0, rain=0.0, steps=0)
     mass_rows = []
     gauge_rows = []
+    culvert_rows = []
     last_row = dict(t=0.0, v=v_start, vin=0.0, vout=0.0, rain=0.0, mindt=None)
     mindt_int = [math.inf]
 
@@ -456,6 +520,8 @@ def _run(d, bk, progress, cancel, say):
             qx = np.asarray(qx, np.float64)
             qy = np.asarray(qy, np.float64)
             gauge_rows.append([t] + [g.discharge(qx, qy, d.dx) for g in d.gauges])
+        if d.culverts:
+            culvert_rows.append([t] + [v for c in eng.culvert_state() for v in c[:3]])
         last_row.update(t=t, v=v, vin=tot["vin"], vout=tot["vout"], rain=tot["rain"])
         mindt_int[0] = math.inf
 
@@ -463,6 +529,29 @@ def _run(d, bk, progress, cancel, say):
     next_mass = d.massint if d.massint > 0 else math.inf
     ei = 0
     qin = qout = lastdt = 0.0
+    ck = restart.for_run(d.par_path, root, "acc9", (d.ny, d.nx), eng.real,
+                         breach=d.breach is not None)
+    if ck is not None and ck.resume_path:
+        t, saved, rs, _logs, tstate = ck.load()
+        restart.restore_arrays(bk.arrays, saved)
+        eng.win = tuple(rs["win"]) if rs["win"] is not None else None
+        next_mass, qin, qout, lastdt = rs["next_mass"], rs["qin"], rs["qout"], rs["lastdt"]
+        v_start = rs["v_start"]
+        tot.update(rs["tot"])
+        mass_rows[:] = [tuple(r) for r in rs["mass_rows"]]
+        gauge_rows[:] = [list(r) for r in rs["gauge_rows"]]
+        last_row.update(rs["last_row"])
+        mindt_int[0] = rs["mindt_int"]
+        if trk is not None and tstate:
+            trk.restore(tstate)
+        say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
+
+    def checkpoint(t):
+        ck.save(t, bk.arrays, {
+            "win": eng.win, "next_mass": next_mass, "qin": qin, "qout": qout, "lastdt": lastdt,
+            "v_start": v_start, "tot": tot, "mass_rows": mass_rows, "gauge_rows": gauge_rows,
+            "last_row": last_row, "mindt_int": mindt_int[0]}, tracker=trk)
+
     while t < d.sim_time - 1e-9 * d.sim_time:
         if cancel is not None and cancel():
             raise Cancelled("cancelled")
@@ -504,6 +593,8 @@ def _run(d, bk, progress, cancel, say):
             next_mass += d.massint
         if trk is not None and trk.due(t):
             track(t)
+        if ck is not None and ck.interval > 0 and ck.due(t) and t < d.sim_time - 1e-9 * d.sim_time:
+            checkpoint(t)
         if progress:
             progress(t, d.sim_time)
     # results
@@ -537,6 +628,22 @@ def _run(d, bk, progress, cancel, say):
             for r in gauge_rows:
                 f.write("{:.3f} ".format(r[0]) + " ".join("{:.4f}".format(v) for v in r[1:])
                         + "\n")
+    culverts_out = []
+    if d.culverts:
+        names = [lk.c.name for lk in d.culverts]
+        with open(root + ".culvert", "w", encoding="utf-8") as f:
+            f.write("Time " + " ".join("{0}_Q {0}_eta_in {0}_eta_out".format(n) for n in names)
+                    + "\n")
+            for r in culvert_rows:
+                f.write("{:.3f} ".format(r[0]) + " ".join("{:.4f}".format(v) for v in r[1:])
+                        + "\n")
+        for lk, stt in zip(d.culverts, eng.culvert_state()):
+            culverts_out.append({"name": lk.c.name, "peak_q_m3s": stt[3], "peak_eta_in_m": stt[4],
+                                 "peak_eta_out_m": stt[5], "inlet_cells": len(lk.pin),
+                                 "outlet_cells": len(lk.pout)})
+            say("culvert {}: peak Q {:.3f} m3/s, peak level {:.3f} m at the inlet, {:.3f} m at "
+                "the outlet ({} + {} cells)".format(lk.c.name, stt[3], stt[4], stt[5],
+                                                    len(lk.pin), len(lk.pout)))
     if d.breach is not None:
         d.breach.write_bed(root + ".bed", np.asarray(eng.grid("z"), np.float64))
         if pool is not None:
@@ -552,6 +659,10 @@ def _run(d, bk, progress, cancel, say):
         "mass_error_m3": v_end - v_start - (tot["vin"] + tot["rain"]) + tot["vout"],
         "window": list(eng.win) if eng.win else None,
     }
+    if culverts_out:
+        stats["culverts"] = culverts_out
+    if d.bridges:
+        stats["bridges"] = br.summary(d.bridges, d.bridge_settings, say)
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if trk is not None:
         stats.update(trk.finish(root))

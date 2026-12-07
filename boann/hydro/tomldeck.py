@@ -27,6 +27,8 @@ writes that .par so it can be read or kept.
     rain = "storm.rain"          # rainfall
     breach = "breach.txt"        # breachfile
     gauges = "run.gauge"         # gaugefile
+    culverts = "run.culvert"     # culvertfile (ACC, NIT, FV1; culvert_* tuning words go in [solver])
+    bridges = "run.bridge"       # bridgefile (ACC; bridge_rules goes in [solver])
     physicalinflow = true
 
     [output]
@@ -67,6 +69,7 @@ PATHS = {("domain", "dem"): "DEMfile", ("domain", "roughness_file"): "manningfil
          ("domain", "start"): "startfile", ("sources", "bci"): "bcifile",
          ("sources", "bdy"): "bdyfile", ("sources", "rain"): "rainfall",
          ("sources", "breach"): "breachfile", ("sources", "gauges"): "gaugefile",
+         ("sources", "culverts"): "culvertfile", ("sources", "bridges"): "bridgefile",
          ("output", "pointfile"): "pointfile", ("output", "flowlines"): "flowlines",
          ("output", "restartfile"): "restartfile"}
 NUMBERS = {("domain", "roughness"): "fpfric", ("domain", "arrival_depth"): "inittm_depth",
@@ -127,14 +130,43 @@ def _strip_comment(s):
     return "".join(out).strip()
 
 
+def _breaks_a_line(v):
+    """True when a string would not stay one .par line: a comment mark or any control
+    character (a carriage return or line feed would start a new deck line)."""
+    return any(c == "#" or ord(c) < 32 or ord(c) == 127 for c in v)
+
+
+_ESC = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
+
+
+def _unescape(body):
+    """A basic string's escapes, as tomllib reads them (\\uXXXX included)."""
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c == "\\" and i + 1 < len(body):
+            e = body[i + 1]
+            if e in _ESC:
+                out.append(_ESC[e])
+                i += 2
+                continue
+            if e in "uU":
+                n = 4 if e == "u" else 8
+                out.append(chr(int(body[i + 2:i + 2 + n], 16)))
+                i += 2 + n
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _value(s, where):
     s = s.strip()
     if s in ("true", "false"):
         return s == "true"
     if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
         body = s[1:-1]
-        return body.replace("\\\\", "\0").replace('\\"', '"').replace("\0", "\\") \
-            if s[0] == '"' else body
+        return _unescape(body) if s[0] == '"' else body
     if s.startswith("[") and s.endswith("]"):
         inner = s[1:-1].strip()
         if not inner:
@@ -224,8 +256,8 @@ def read_case(path):
     lines, notes = [], []
 
     def p(rel):
-        if not isinstance(rel, str) or not rel:
-            raise TomlError("{}: a file name must be a string".format(path))
+        if not isinstance(rel, str) or not rel or _breaks_a_line(rel):
+            raise TomlError("{}: a file name must be a one-line string without '#'".format(path))
         return os.path.normpath(os.path.join(wd, rel))
 
     r = None
@@ -253,8 +285,14 @@ def read_case(path):
             elif key in NUMBERS:
                 lines.append((NUMBERS[key], _fmt(_num(v, "[{}] {}".format(t, k)))))
             elif key in WORDS:
-                if not isinstance(v, str) or not v or any(c in v for c in "#\n"):
+                if not isinstance(v, str) or not v or _breaks_a_line(v):
                     raise TomlError("[{}] {} must be a plain name".format(t, k))
+                # resroot names files inside dirroot: one plain file name, no folder part, so
+                # the .par and the results cannot land outside the results folder
+                if k == "resroot" and (not re.fullmatch(r"[A-Za-z0-9_.-]+", v)
+                                       or v in (".", "..")):
+                    raise TomlError("[output] resroot must be a plain file name (letters, digits, "
+                                    "'_', '-', '.'), not {!r}".format(v))
                 lines.append((WORDS[key], p(v) if k == "dirroot" else v))
             elif key in FLAGS:
                 if not isinstance(v, bool):
@@ -299,7 +337,7 @@ def _plain(v, t, k):
         return _fmt(v)
     if isinstance(v, list):
         return " ".join(_plain(x, t, k) for x in v)
-    if isinstance(v, str) and v and not any(c in v for c in "#\n"):
+    if isinstance(v, str) and v and not _breaks_a_line(v):
         return v
     raise TomlError("[{}] {}: cannot write {!r} into a deck".format(t, k, v))
 

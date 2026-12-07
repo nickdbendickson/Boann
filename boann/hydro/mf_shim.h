@@ -1,9 +1,9 @@
-// The few Metal Shading Language names kernels.metal uses, for its CPU build (cpu_kernels.cpp).
+// The few Metal Shading Language names the Boann kernels use, for their CPU builds (cpu_kernels_*.cpp).
 // One "GPU thread" is one call of the kernel function, so a SIMD group is a single thread:
 // simd_sum / simd_max / simd_min return their argument and simd_is_first() is true.
 // Built with OpenMP (-fopenmp, backends.build_cpu_library), MF_PAR_FOR spreads the rows of one
 // dispatch over the cores and the atomics are real relaxed atomics. Every reduction the kernels
-// make is an integer add / max / min (fixed-point or float bits, see kernels.metal S_*), which
+// make is an integer add / max / min (fixed-point or float bits, see each kernel file's S_* words), which
 // gives the same bits in any order, so a multi-core run equals the one-core run bit for bit
 // (test_metalflood.py metalflood_cpu_openmp_matches_one_core). Without OpenMP the dispatcher is
 // the plain serial loop and the atomics are plain read-modify-writes, as before.

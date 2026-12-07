@@ -16,7 +16,6 @@ the GPU; volumes summed in float64 on the host.
 
 Run it alone:  python -m metalflood.engine_subfv run.par [-backend metal|cpu] [-v]"""
 import math
-import os
 import time
 
 import numpy as np
@@ -174,6 +173,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     deck = Deck(par_path)
     mfe.refuse_rain(deck, "sub-grid FV")
     mfe.refuse_breach(deck, "sub-grid FV")
+    mfe.refuse_culverts(deck, "sub-grid FV")
     mfe.refuse_levels(deck, "sub-grid FV")
     try:
         bk = be.make_backend(backend, spec=sb.SUBFV_SPEC, log=say)

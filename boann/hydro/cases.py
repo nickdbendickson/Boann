@@ -265,5 +265,6 @@ def compact_deck(folder, ny=60, nx=90, dx=20.0, peak_cms=400.0, sim_s=3 * 3600.0
 
 def read_asc(path):
     with open(path) as f:
-        hdr = [f.readline() for _ in range(6)]
+        for _ in range(6):            # the header
+            f.readline()
         return np.loadtxt(f, ndmin=2)
