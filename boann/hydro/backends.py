@@ -639,10 +639,61 @@ def threadgroup_env():
 
 # -- CPU ----------------------------------------------------------------------------------
 
+_COMPILER_CACHE = None   # None = not probed yet; False = none works; str = absolute path
+
+
+def _compiler_smoke(cxx):
+    """True when `cxx` can compile a tiny C++ unit that needs the standard library headers.
+
+    A PATH hit alone is not enough: on some Linux images `c++` / `clang++` resolve to a clang
+    that has no libc++ / libstdc++ headers, so `#include <algorithm>` fails while `g++` works.
+    `boann check` used to report ready from the PATH hit and then every CPU solver failed."""
+    src = out = None
+    try:
+        fd, src = tempfile.mkstemp(suffix=".cpp")
+        os.close(fd)
+        with open(src, "w") as f:
+            f.write("#include <algorithm>\nint mf_compiler_probe(){return 0;}\n")
+        fd, out = tempfile.mkstemp(suffix=library_ext())
+        os.close(fd)
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        # Match the shared-library flags of cpu_build_command (no OpenMP): a compiler that cannot
+        # build this cannot build the kernels either.
+        cmd = [cxx, "-std=c++14", "-shared", "-fPIC", "-x", "c++", src, "-o", out]
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True)
+        return r.returncode == 0
+    except OSError:
+        return False
+    finally:
+        for p in (src, out):
+            if not p:
+                continue
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
 def find_compiler():
-    for c in (os.environ.get("CXX"), "c++", "clang++", "g++"):
-        if c and shutil.which(c):
-            return shutil.which(c)
+    """Absolute path of a C++ compiler that can actually build the CPU kernels, or None.
+
+    Tries $CXX, then g++ (libstdc++ headers), then clang++, then c++. Each candidate must pass a
+    compile smoke test; a broken default `c++` falls through to g++."""
+    global _COMPILER_CACHE
+    if _COMPILER_CACHE is not None:
+        return _COMPILER_CACHE or None
+    for c in (os.environ.get("CXX"), "g++", "clang++", "c++"):
+        if not c:
+            continue
+        path = shutil.which(c)
+        if path and _compiler_smoke(path):
+            _COMPILER_CACHE = path
+            return path
+    _COMPILER_CACHE = False
     return None
 
 
