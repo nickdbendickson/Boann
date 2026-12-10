@@ -41,13 +41,13 @@ On a Mac with a Metal GPU it runs there; elsewhere on OpenCL or the CPU build of
 | `bc9.py` | The boundary loader (edges, points, series, gauges, breach notch), written fresh from the Boann 9 spec. |
 | `cases.py` | Synthetic valley decks for the tests and the speed test. |
 | `bench.py` | The speed test (GPU, CPU build, and another program with `--ref-exe`), with `--profile`. |
-| `cli.py`, `boann.py`, `version.py` | The standalone command line, its launcher, and Boann's own version number. |
+| `cli.py`, `boann.py`, `version.py` | The command line (`cli.py`), a legacy flat-folder launcher (`boann.py`; prefer the repo-root `boann.py` / `python -m boann.hydro` / installed `boann`), and Boann's version number. |
 
 Nothing to install on a Mac: Metal compiles the kernel source at run time, and the framework is
 called with `ctypes` (no PyObjC, no Xcode). It needs a Mac with a Metal GPU (Apple silicon; no
-float atomics are used, so the paravirtual GPU of a macOS virtual machine works too). The CPU build needs a C++ compiler (`c++`, `clang++` or
-`g++`); it is compiled once into `~/Library/Caches/DamSafety/metalflood` (macOS) or
-`~/.cache/DamSafety/metalflood`.
+float atomics are used, so the paravirtual GPU of a macOS virtual machine works too). The CPU build needs a working C++ compiler (`g++`, `clang++` or `c++`, probed with a real
+compile smoke so a PATH stub without headers is skipped); it is compiled once into
+`~/Library/Caches/DamSafety/metalflood` (macOS) or `~/.cache/DamSafety/metalflood`.
 
 ## Run it
 
@@ -65,10 +65,12 @@ python3 boann.py solvers      # the solvers and the Runner engine words that pic
 python3 boann.py version      # Boann's version (version.py) and each solver's
 ```
 
-`boann.py` loads this folder as a package named `boann`; nothing here imports from outside it
-(`cli.py`, `tests/test_boann_cli.py`). The sub-grid-channel solver (`sgc`) was retired in Boann
-8.8.0; `--solver sgc` now stops with a pointer to the sub-grid local-inertial solver. Boann's version is recorded in the Runner's `run_manifest.json`
-as `software.boann`.
+From a Boann checkout use the repo-root `boann.py`, `python -m boann.hydro`, or after
+`pip install .` the `boann` command. The `boann.py` beside this README is only the legacy
+flat-folder launcher (when this `hydro/` tree is copied alone). Nothing here imports from
+outside the package. The sub-grid-channel solver (`sgc`) was retired in Boann 8.8.0;
+`--solver sgc` now stops with a pointer to the sub-grid local-inertial solver. Boann's
+version is recorded in the Runner's `run_manifest.json` as `software.boann`.
 
 From inside a plugin (and the older ACC-only form):
 
