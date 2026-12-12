@@ -318,18 +318,20 @@ def test_boann_structure_reader_errors_and_refusals():
                             [[41.0, -5.0], [41.0, 13.0]])], 0.5, z, W=8.0, sim=60.0)
         try:
             e9.run_par(par, backend="cpu", log=_quiet)
-            raise AssertionError("ran a road naming a missing culvert")
         except Exception as e:  # noqa: BLE001
             assert "culvert" in str(e), str(e)
+        else:
+            raise AssertionError("ran a road naming a missing culvert")
         par = _channel(d, [({"type": "weir", "name": "w", "crest_z": 1.0},
                             [[41.0, -5.0], [41.0, 13.0]])], 0.5, z, W=8.0, sim=60.0)
         for name, run in (("fvq", lambda p: efq.run_par(p, backend="cpu", log=_quiet)),
                           ("accq", lambda p: eaq.run_par(p, backend="cpu", log=_quiet))):
             try:
                 run(par)
-                raise AssertionError("{} ran a structure deck".format(name))
             except Exception as e:  # noqa: BLE001 - EngineError from each engine's own module
                 assert "structurefile" in str(e), (name, str(e))
+            else:
+                raise AssertionError("{} ran a structure deck".format(name))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
