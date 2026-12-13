@@ -5,8 +5,8 @@ build (float64) and on Metal (float32), on every solver that runs it, and compar
 feature does rather than cell by cell, since a front, a jet or a standing wave moves by a cell
 between builds: the cross-channel mean depth along the channel within 5 cm (bridge, gate,
 breakline); the culvert's settled flow within 5 % and its two levels within 10 cm (the 1 m culvert
-channel), or the two sides' mean depth within 5 cm (the closed culvert box); the weir's upstream and
-downstream pools within 3 cm, and the weir law at each build's pools giving back the inflow within
+channel), or the two sides' mean depth, averaged over the last 240 s, within 5 cm (the closed
+culvert box); the weir's upstream and downstream pools within 3 cm, and the weir law at each build's pools giving back the inflow within
 4 %. The stored volume agrees within 0.5 % everywhere. Each feature is also checked to matter: on the
 ACC CPU build the deck with the feature differs from the deck without it, so the comparison is not of
 two runs that never touch it. A test names every solver that disagrees, not just the first.
@@ -73,13 +73,15 @@ def _culvert(d, solver, feature=True):
 
 
 def _culvert_box(d, solver, feature=True):
-    extra = ["subgrid 2"] if solver == "nit" else []
+    """The closed box, saved every 60 s so the comparison can average a window. ACC gets theta 0.7:
+    without it the undamped box is still swinging by about 2 cm per side at 600 s, and the two
+    builds could sit at different phases of that swing; with it the swing is under 1 cm."""
+    extra = ["subgrid 2"] if solver == "nit" else ["theta 0.7"] if solver == "acc" else []
     par = cc.u2_box(d, dx=1.0, sim=600.0, extra=extra)
-    if not feature:
-        with open(par) as f:
-            lines = [ln for ln in f if not ln.startswith("culvertfile")]
-        with open(par, "w") as f:
-            f.writelines(lines)
+    with open(par) as f:
+        lines = [ln for ln in f if feature or not ln.startswith("culvertfile")]
+    with open(par, "w") as f:
+        f.writelines(ln.replace("saveint 600", "saveint 60") for ln in lines)
     return par
 
 
@@ -146,6 +148,15 @@ def _box_sides(h):
     return float(h[:, xc < 19.0].mean()), float(h[:, xc > 21.0].mean())
 
 
+def _box_window(d, n=5):
+    """The two sides' mean depth averaged over the last n saved times (the last 240 s of the box's
+    600 s): a residual swing of the pools moves a single snapshot but not its average over a window,
+    so two builds are compared by where the box settles, not by the phase they end on."""
+    files = sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-n:]
+    sides = np.array([_box_sides(read_asc(f)) for f in files])
+    return tuple(float(v) for v in sides.mean(axis=0))
+
+
 def _weir_pools(h):
     """(upstream, downstream) water level over the weir channel: depths 40-70 m and 90-110 m
     from the west end, the downstream bed 2 m down."""
@@ -167,8 +178,8 @@ def _check(case, solver, tol=DEPTH_TOL):
         gpu, s_gpu, d_gpu = _run(case, solver, GPU, tmp)
         assert s_gpu["backend"] == GPU, (solver, s_gpu["backend"])
         if case is _culvert_box:
-            w0, e0 = _box_sides(cpu)
-            w1, e1 = _box_sides(gpu)
+            w0, e0 = _box_window(d_cpu)
+            w1, e1 = _box_window(d_gpu)
             assert abs(w0 - w1) < tol and abs(e0 - e1) < tol, (solver, (w0, e0), (w1, e1))
         elif case is _weir:
             for tag, h in (("cpu", cpu), ("gpu", gpu)):
