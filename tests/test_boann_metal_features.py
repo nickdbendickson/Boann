@@ -42,9 +42,13 @@ def _profile_diff(a, b):
     return float(np.abs(pa - pb)[wet].max()) if wet.any() else 0.0
 
 
-def _wet_max(a, b):
-    wet = (a > 0.01) | (b > 0.01)
-    return float(np.abs(a - b)[wet].max()) if wet.any() else 0.0
+def _where(a, b):
+    """The column the section means differ most in, and the means around it (cpu, gpu)."""
+    pa, pb = a.mean(axis=0), b.mean(axis=0)
+    i = int(np.abs(pa - pb).argmax())
+    lo, hi = max(i - 3, 0), i + 4
+    return {"column": i, "cpu": np.round(pa[lo:hi], 3).tolist(), "gpu": np.round(pb[lo:hi], 3).tolist(),
+            "cell_max": float(np.abs(a - b).max())}
 
 
 def _volume(s):
@@ -133,7 +137,7 @@ def _check(case, solver, tol=DEPTH_TOL):
                 solver, (q0, u0, n0), (q1, u1, n1))
         else:
             diff = _profile_diff(cpu, gpu)
-            assert diff < tol, (case.__name__, solver, diff, _wet_max(cpu, gpu))
+            assert diff < tol, (case.__name__, solver, diff, _where(cpu, gpu))
         v0, v1 = _volume(s_cpu), _volume(s_gpu)
         assert abs(v0 - v1) <= VOLUME_TOL * max(v0, 1.0), (case.__name__, solver, v0, v1)
     finally:
