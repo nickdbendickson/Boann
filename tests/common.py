@@ -31,6 +31,13 @@ def kernel_source(name):
         return f.read()
 
 
+def need_osgeo():
+    try:
+        from osgeo import gdal  # noqa: F401
+    except ImportError:
+        raise Skip("no GDAL (osgeo) in this Python")
+
+
 def grid(folder, ext, root="run"):
     """A result grid (rows top to bottom) as float64, NoData kept as -9999."""
     with open(os.path.join(folder, "results", root + "." + ext)) as f:
