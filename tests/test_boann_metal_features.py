@@ -1,11 +1,15 @@
 """On a Mac with a Metal GPU: the structure features run on the GPU and agree with the CPU build.
 
 Each feature (culverts, bridges, weirs, gates, breaklines) is run on the same deck with the CPU
-build (float64) and on Metal (float32), on every solver that runs it. The cross-channel mean depth
-along the channel agrees within 5 cm (the culvert's settled flow within 5 % and its two levels
-within 10 cm) and the stored volume within 0.5 %. Each feature is also checked to matter: on the
-ACC CPU build the deck with the feature differs from the deck without it, so the comparison is
-not of two runs that never touch it. A test names every solver that disagrees, not just the first.
+build (float64) and on Metal (float32), on every solver that runs it, and compared by what the
+feature does rather than cell by cell, since a front, a jet or a standing wave moves by a cell
+between builds: the cross-channel mean depth along the channel within 5 cm (bridge, gate,
+breakline); the culvert's settled flow within 5 % and its two levels within 10 cm (the 1 m culvert
+channel), or the two sides' mean depth within 5 cm (the closed culvert box); the weir's upstream and
+downstream pools within 3 cm, and the weir law at each build's pools giving back the inflow within
+4 %. The stored volume agrees within 0.5 % everywhere. Each feature is also checked to matter: on the
+ACC CPU build the deck with the feature differs from the deck without it, so the comparison is not of
+two runs that never touch it. A test names every solver that disagrees, not just the first.
 
 The feature rules themselves are held on the CPU build by test_boann_culvert, test_boann_bridge,
 test_boann_structure, test_boann_breakline and test_boann_subfv_structures; this file holds the
@@ -21,6 +25,7 @@ import numpy as np
 from boann.hydro import culvert_cases as cc
 from boann.hydro.cases import read_asc
 from boann.hydro import cli
+from boann.hydro import structure as stc
 import test_boann_breakline as tbl
 import test_boann_structure as tst
 from common import need_cpu_build, need_metal
@@ -65,6 +70,17 @@ def _set_free_east(d):
 def _culvert(d, solver, feature=True):
     extra = ["subgrid 2"] if solver == "nit" else ["theta 0.7"] if solver == "acc" else []
     return cc.g1_channel(d, 1.0, sim=900.0, massint=5.0, culvert=feature, extra=extra)
+
+
+def _culvert_box(d, solver, feature=True):
+    extra = ["subgrid 2"] if solver == "nit" else []
+    par = cc.u2_box(d, dx=1.0, sim=600.0, extra=extra)
+    if not feature:
+        with open(par) as f:
+            lines = [ln for ln in f if not ln.startswith("culvertfile")]
+        with open(par, "w") as f:
+            f.writelines(lines)
+    return par
 
 
 def _bridge(d, solver, feature=True):
@@ -124,13 +140,44 @@ def _culvert_series(d):
     return a[:, 1].mean(), a[:, 2].mean(), a[:, 3].mean()
 
 
+def _box_sides(h):
+    """Mean depth west and east of the wall in the closed culvert box."""
+    xc = np.arange(h.shape[1]) + 0.5
+    return float(h[:, xc < 19.0].mean()), float(h[:, xc > 21.0].mean())
+
+
+def _weir_pools(h):
+    """(upstream, downstream) water level over the weir channel: depths 40-70 m and 90-110 m
+    from the west end, the downstream bed 2 m down."""
+    xc = tst._xc(h.shape[1])
+    return float(h[:, (xc > 40) & (xc < 70)].mean()), float(h[:, (xc > 90) & (xc < 110)].mean()) - 2.0
+
+
+def _weir_law(h):
+    """The weir law's flow at the modelled pools (the crest at 1 m), for the 1 m2/s inflow."""
+    up, dn = _weir_pools(h)
+    energy = up + (1.0 / up) ** 2 / (2.0 * tst.G)
+    return stc.weir_q(energy - 1.0, dn - 1.0)
+
+
 def _check(case, solver, tol=DEPTH_TOL):
     tmp = tempfile.mkdtemp(prefix="boann_metal_feat_")
     try:
         cpu, s_cpu, d_cpu = _run(case, solver, "cpu", tmp)
         gpu, s_gpu, d_gpu = _run(case, solver, GPU, tmp)
         assert s_gpu["backend"] == GPU, (solver, s_gpu["backend"])
-        if case is _culvert:
+        if case is _culvert_box:
+            w0, e0 = _box_sides(cpu)
+            w1, e1 = _box_sides(gpu)
+            assert abs(w0 - w1) < tol and abs(e0 - e1) < tol, (solver, (w0, e0), (w1, e1))
+        elif case is _weir:
+            for tag, h in (("cpu", cpu), ("gpu", gpu)):
+                law = _weir_law(h)
+                assert abs(law - 1.0) < 0.04, (solver, tag, "weir law flow for an inflow of 1", law)
+            up0, dn0 = _weir_pools(cpu)
+            up1, dn1 = _weir_pools(gpu)
+            assert abs(up0 - up1) < tol and abs(dn0 - dn1) < tol, (solver, (up0, dn0), (up1, dn1))
+        elif case is _culvert:
             q0, u0, n0 = _culvert_series(d_cpu)
             q1, u1, n1 = _culvert_series(d_gpu)
             assert abs(q0 - q1) < 0.05 * q0 and abs(u0 - u1) < tol and abs(n0 - n1) < tol, (
@@ -169,7 +216,11 @@ def _feature(case, solvers, tol=DEPTH_TOL):
 
 
 def test_boann_metal_culvert_matches_cpu_build():
-    _feature(_culvert, ("acc", "nit", "fv", "fv2", "dg2"), tol=0.1)
+    _feature(_culvert, ("acc", "fv", "fv2", "dg2"), tol=0.1)
+
+
+def test_boann_metal_culvert_box_matches_cpu_build():
+    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "dg2"), tol=0.05)
 
 
 def test_boann_metal_bridge_matches_cpu_build():
@@ -177,7 +228,7 @@ def test_boann_metal_bridge_matches_cpu_build():
 
 
 def test_boann_metal_weir_matches_cpu_build():
-    _feature(_weir, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
+    _feature(_weir, ("acc", "nit", "fv", "fv2", "dg2", "subfv"), tol=0.03)
 
 
 def test_boann_metal_gate_matches_cpu_build():
