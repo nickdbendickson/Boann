@@ -31,13 +31,10 @@ from common import Skip
 
 OLD_EXTS = ("max", "maxVc", "inittm", "maxtm", "mxe", "mass")
 SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
-# Result files a Boann release MEANT to move, so they are not held byte-identical to origin/main
-# while the change is on its branch (once it is on main the two trees agree again and this set
-# changes nothing). Boann 8.0.0: the ACC family runs at CFL 0.6 when the deck names none (every
-# ACC and sub-grid local-inertial file moves; Boann 8.8.0 retired SGC). Boann 8.9.0: FV1, FV2, DG2
-# and sub-grid FV solve Manning friction implicitly (every FV-family file moves a little).
-MOVED = {"acc": set(OLD_EXTS), "subli": set(OLD_EXTS),
-         "fv": set(OLD_EXTS), "fv2": set(OLD_EXTS), "dg2": set(OLD_EXTS), "subfv": set(OLD_EXTS)}
+# Result files a Boann change MEANT to move, so they are not held byte-identical to origin/main.
+# Empty: this checkout's boann/ is main's, so every older output stays byte-identical. Name a
+# solver here only while a branch changes its outputs on purpose.
+MOVED = {}
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
 ROUND = 0.0005
 

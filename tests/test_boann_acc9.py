@@ -319,6 +319,7 @@ def test_boann9_acc_float32_cpu_build_matches_float64():
 
 
 def test_boann9_acc_opencl_matches_float64():
+    need_cpu_build()
     from boann.hydro import opencl_backend as ob
     try:
         if not ob.devices():
@@ -331,6 +332,7 @@ def test_boann9_acc_opencl_matches_float64():
 
 
 def test_boann9_acc_metal_matches_float64():
+    need_cpu_build()
     from boann.hydro import backends as be
     ok, why = be.metal_available()
     if not ok:
