@@ -5,6 +5,8 @@ import numpy as np
 
 from boann.hydro import backends as be
 
+KERNEL_DIR = os.path.dirname(os.path.abspath(be.__file__))
+
 
 class Skip(Exception):
     pass
@@ -21,6 +23,12 @@ def need_metal():
     ok, why = be.metal_available()
     if not ok:
         raise Skip("no Metal GPU here ({})".format(why))
+
+
+def kernel_source(name):
+    """Text of a Metal kernel file shipped in boann/hydro."""
+    with open(os.path.join(KERNEL_DIR, name), encoding="utf-8") as f:
+        return f.read()
 
 
 def grid(folder, ext, root="run"):

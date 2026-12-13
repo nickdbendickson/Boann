@@ -15,10 +15,6 @@ closed one nothing; a gate whose opening is a time series passes nothing while s
 once open; a pump moves its water mass-exact to float32; still pools stay still; an empty
 structure file writes the same files as none; its structure rules are FV1's byte for byte."""
 
-# Not ported (each reads kernel sources through DamSafety_Runner core/lisflood.py):
-#   boann_structure_dg2_rules_are_fv1s_byte_for_byte
-#   boann_structure_fv2_laws_are_fv1s_byte_for_byte
-
 import glob
 import json
 import os
@@ -35,7 +31,7 @@ from boann.hydro import engine_nit as en
 from boann.hydro import structure as stc
 from boann.hydro.cases import read_asc
 from boann.hydro.culvert_cases import _asc
-from common import need_cpu_build
+from common import kernel_source, need_cpu_build
 
 G = 9.80665
 
@@ -451,3 +447,31 @@ def test_boann_structure_dg2_empty_file_is_byte_identical():
                 assert out[0][k] == out[1][k], (engine, k)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_structure_dg2_rules_are_fv1s_byte_for_byte():
+    """kernels_dg2.metal carries copies of kernels_fv.metal's structure rules (MF_SBLK to the end
+    of mf_structure) and pump (mf_pump): each kernel file is compiled alone, so they cannot share
+    one. The copies must stay byte-identical, so a change to one is a change to both."""
+    def block(t, start, fn):
+        a = t.index(start)
+        return t[a:t.index("\n}\n", t.index(fn)) + 3]
+
+    fv, dg = kernel_source("kernels_fv.metal"), kernel_source("kernels_dg2.metal")
+    rules = [("#define MF_SBLK 8u", "inline BF mf_structure("),
+             ("inline float mf_pump(", "inline float mf_pump(")]
+    for start, fn in rules:
+        a, b = block(fv, start, fn), block(dg, start, fn)
+        assert len(a) > 500 and a == b, start
+
+
+def test_boann_structure_fv2_laws_are_fv1s_byte_for_byte():
+    """kernels_fv2.metal (Boann 14.10.0) carries a copy of kernels_fv.metal's structure laws
+    (MF_SBLK to the end of mf_structure): each kernel file compiles alone, so the copies must stay
+    byte-identical."""
+    def block(name):
+        t = kernel_source(name)
+        a = t.index("#define MF_SBLK 8u")
+        return t[a:t.index("\n}\n", t.index("inline BF mf_structure(")) + 3]
+    fv, f2 = block("kernels_fv.metal"), block("kernels_fv2.metal")
+    assert len(fv) > 3000 and fv == f2
