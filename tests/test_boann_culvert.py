@@ -5,10 +5,6 @@ culvert file running exactly as one with none, and the flat-channel test (a fill
 culvert, 3 m3/s) holding the upstream pool at the HDS-5 headwater, on the float64 and float32
 CPU builds."""
 
-# Not ported (each reads kernel sources through DamSafety_Runner core/lisflood.py):
-#   boann_culvert_fv2_link_is_fv1s_byte_for_byte
-#   boann_culvert_dg2_rating_lookup_is_fv1s_byte_for_byte
-
 import os
 import shutil
 import tempfile
@@ -18,7 +14,7 @@ import numpy as np
 from boann.hydro import culvert as cv
 from boann.hydro import culvert_cases as cc
 from boann.hydro import engine_acc9 as e9
-from common import need_cpu_build
+from common import kernel_source, need_cpu_build
 
 
 def _quiet(*_a, **_k):
@@ -531,3 +527,29 @@ def test_boann_culvert_energy_blockage_raises_the_pool_to_the_blocked_hds5():
             assert s["culverts"][0]["blockage_method"] == "energy", s["culverts"][0]
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_culvert_fv2_link_is_fv1s_byte_for_byte():
+    """kernels_fv2.metal (Boann 14.10.0) carries copies of kernels_fv.metal's whole culvert and pump
+    link (MF_CBLK to the end of mf_culvert_apply): each kernel file is compiled alone, so they
+    cannot share one. The code of the copy (every line but the comment lines between the
+    functions) must stay byte-identical."""
+    def code(name):
+        s = kernel_source(name)
+        s = s[s.index("#define MF_CBLK"):s.index("\n}\n", s.index("inline float mf_culvert_apply(")) + 3]
+        return [ln for ln in s.split("\n") if not ln.startswith("//")]
+    fv, f2 = code("kernels_fv.metal"), code("kernels_fv2.metal")
+    assert len(fv) > 180 and fv == f2
+
+
+def test_boann_culvert_dg2_rating_lookup_is_fv1s_byte_for_byte():
+    """kernels_dg2.metal carries copies of kernels_fv.metal's culvert table lookup (mf_ctab) and
+    patch clear (mf_culvert_clear): each kernel file is compiled alone, so they cannot share one.
+    The copies must stay byte-identical, so a change to one is a change to both."""
+    def block(name, fn):
+        s = kernel_source(name)
+        a = s.index("inline " + fn)
+        return s[a:s.index("\n}\n", a) + 3]
+    for fn in ("float mf_ctab(", "void mf_culvert_clear(", "uint mf_cbase(", "uint mf_ctail("):
+        fv, dg = block("kernels_fv.metal", fn), block("kernels_dg2.metal", fn)
+        assert len(fv) > 40 and fv == dg, fn

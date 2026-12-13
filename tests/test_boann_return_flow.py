@@ -1,0 +1,156 @@
+"""Boann 13.3.0 return flow (losses.py: return_frac, return_k_h): the share of the soaked-in water
+that comes back onto the grid through a linear store, on ACC, FV1 and NIT. Off unless the deck
+asks; with it off a run writes the same files as before.
+
+Checked on the CPU builds: the store's balance (what came back + what is left = the share of what
+soaked in), the store's exact exponential drain after the rain, the closed-box volume and the mass
+check, a two-burst storm whose flow between the bursts rises with return flow, the restart, and
+the refusals."""
+import math
+import os
+import shutil
+import tempfile
+
+import numpy as np
+
+from boann.hydro import losses, outputs
+from common import need_cpu_build
+from test_boann_losses import RAIN, _engines
+from test_boann_rain import _deck, _slope
+
+B, K_H = 0.4, 2.0
+RET = ("return_frac {}".format(B), "return_k_h {}".format(K_H))
+
+
+def test_boann_return_flow_store_balance_and_drain():
+    """CN 70 under 36 mm in 1 h on a closed flat box. Whatever came back plus what is still in
+    the store is B x what soaked in; after the rain the store drains as exp(-dt / K) exactly
+    (two runs, 1.5 h and 4 h); the box holds the net rain plus the return; the mass check
+    closes."""
+    need_cpu_build()
+    z = np.full((8, 10), 50.0)
+    area = z.size * 100.0
+    for name, run, extra in _engines():
+        d = tempfile.mkdtemp(prefix="ret_box_" + name + "_")
+        try:
+            out = {}
+            for sim in (5400, 14400):
+                st = run(_deck(os.path.join(d, str(sim)), z, rain=RAIN, sim=sim,
+                               extra=extra + ("losses scs", "cn 70") + RET), backend="cpu")
+                out[sim] = st
+                assert st["return_m3"] > 0.0, (name, st)
+                tot = st["return_m3"] + st["soil_store_m3"]
+                assert abs(tot - B * st["loss_m3"]) < 1e-6 * st["loss_m3"] + 1e-6, (name, st)
+                assert abs(st["mass_error_m3"]) < 1e-4 * st["rain_gross_m3"], (name, st)
+                assert abs(st["final_volume_m3"] - (st["rain_gross_m3"] - st["loss_m3"]
+                                                    + st["return_m3"])) \
+                    < 1e-4 * st["rain_gross_m3"], (name, st)
+                assert st["losses"]["return_k_s"] == K_H * 3600.0
+            s1, s2 = out[5400]["soil_store_m3"], out[14400]["soil_store_m3"]
+            want = s1 * math.exp(-(14400 - 5400) / (K_H * 3600.0))
+            assert abs(s2 - want) < 1e-5 * s1, (name, s1, s2, want)
+            assert abs(out[5400]["loss_m3"] - out[14400]["loss_m3"]) < 1e-6 * area
+        finally:
+            shutil.rmtree(d, True)
+
+
+def test_boann_return_flow_lifts_the_flow_between_two_bursts():
+    """Two 1 h bursts of 30 mm/h, 3 h apart, on a sloping plane with a free east edge, CN 75.
+    With return flow the outflow in the gap is higher, the total outflow is higher, and the
+    extra outflow is no more than what came back."""
+    need_cpu_build()
+    rain = ((30.0, 0.0), (30.0, 0.9999), (0.0, 1.0), (0.0, 3.9999), (30.0, 4.0), (30.0, 4.9999),
+            (0.0, 5.0), (0.0, 8.0))
+    for name, run, extra in _engines():
+        d = tempfile.mkdtemp(prefix="ret_two_" + name + "_")
+        try:
+            res = {}
+            for tag, ex in (("off", ()), ("on", ("return_frac 0.5", "return_k_h 1.5"))):
+                f = os.path.join(d, tag)
+                st = run(_deck(f, _slope(), free="E", rain=rain, sim=8 * 3600,
+                               extra=extra + ("losses scs", "cn 75") + ex), backend="cpu")
+                m = outputs.read_mass(os.path.join(f, "results", "run.mass"))
+                gap = (m[:, 0] > 2.5 * 3600) & (m[:, 0] < 3.9 * 3600)
+                res[tag] = (st, float(m[gap, 8].mean()))
+            (s0, q0), (s1, q1) = res["off"], res["on"]
+            assert s1["return_m3"] > 0.0 and "return_m3" not in s0, name
+            assert q1 > q0 * 1.2 + 1e-6, (name, q0, q1)
+            more = s1["outflow_m3"] - s0["outflow_m3"]
+            assert 0.0 < more <= s1["return_m3"] * 1.001, (name, more, s1["return_m3"])
+            # (float32 FV1 on this plane: about 1e-4 of the rain without return flow too)
+            assert abs(s1["mass_error_m3"]) < 5e-4 * s1["rain_gross_m3"], (name, s1)
+        finally:
+            shutil.rmtree(d, True)
+
+
+def test_boann_return_flow_zero_writes_the_same_files():
+    """return_frac 0 is off: the run writes the same depth, mass and infiltration files as a
+    deck without the words."""
+    need_cpu_build()
+    for name, run, extra in _engines():
+        d = tempfile.mkdtemp(prefix="ret_zero_" + name + "_")
+        try:
+            for tag, ex in (("a", ()), ("b", ("return_frac 0", "return_k_h 3"))):
+                run(_deck(os.path.join(d, tag), _slope(), free="E", sim=2 * 3600,
+                          extra=extra + ("losses scs", "cn 75") + ex), backend="cpu")
+            for ext in ("max", "mass", "infil"):
+                a = open(os.path.join(d, "a", "results", "run." + ext), "rb").read()
+                b = open(os.path.join(d, "b", "results", "run." + ext), "rb").read()
+                if ext == "mass":
+                    a, b = a.splitlines()[1:], b.splitlines()[1:]
+                assert a == b, (name, ext)
+        finally:
+            shutil.rmtree(d, True)
+
+
+def test_boann_return_flow_restart_resumes_bit_for_bit():
+    """Return flow resumed from a restart file writes the same files as the uninterrupted run
+    (the store is in the restart file), ACC, FV1 and NIT."""
+    need_cpu_build()
+    from boann.hydro import cli
+    from boann.hydro.cases import valley_deck
+    from test_boann_rain import _compare, _write_rain
+    tmp = tempfile.mkdtemp(prefix="boann_ret_restart_")
+    try:
+        for solver, ex in (("acc", ()), ("fv", ()), ("nit", ("subgrid 2",))):
+            ex = list(ex) + ["rainfall run.rain", "losses scs", "cn 70", "lossint 90",
+                             "return_frac 0.5", "return_k_h 0.5"]
+            a = valley_deck(os.path.join(tmp, solver, "A"), sim_s=5400.0, extra=ex)
+            b = valley_deck(os.path.join(tmp, solver, "B"), sim_s=5400.0,
+                            extra=ex + ["restartint 2000"])
+            for par in (a, b):
+                _write_rain(os.path.join(os.path.dirname(par), "run.rain"),
+                            ((30.0, 0.0), (30.0, 0.5), (0.0, 0.51), (0.0, 2.0)))
+            cli.run(a, solver=solver, backend="cpu", quiet=True, products="none")
+            cli.run(b, solver=solver, backend="cpu", quiet=True, products="none")
+            ra = os.path.join(tmp, solver, "A", "results")
+            rb = os.path.join(tmp, solver, "B", "results")
+            assert not _compare(ra, rb), (solver, _compare(ra, rb))
+            keep = os.path.join(tmp, solver, "ck.npz")
+            shutil.copy(os.path.join(rb, "run.restart.npz"), keep)
+            for n in os.listdir(rb):
+                if n.startswith("run.max") or n == "run.infil":
+                    os.remove(os.path.join(rb, n))
+            cli.run(b, solver=solver, backend="cpu", quiet=True, products="none",
+                    restart_from=keep)
+            diff = _compare(ra, rb)
+            assert not diff, (solver, "resumed run differs", diff)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_return_flow_refusals():
+    """return_frac outside [0, 1], return_frac without return_k_h, return_k_h alone, and return
+    flow with no losses method are refused with a message."""
+    v = np.ones((3, 3), bool)
+    for par, word in (({"losses": "scs", "cn": "70", "return_frac": "1.5", "return_k_h": "2"},
+                       "[0, 1]"),
+                      ({"losses": "scs", "cn": "70", "return_frac": "0.5"}, "return_k_h"),
+                      ({"losses": "scs", "cn": "70", "return_k_h": "2"}, "return_frac"),
+                      ({"return_frac": "0.5", "return_k_h": "2"}, "losses method")):
+        try:
+            losses.from_par(par, ".", v.shape, v)
+        except losses.EngineError as e:
+            assert word in str(e), (par, e)
+        else:
+            raise AssertionError("not refused: {}".format(par))
