@@ -9,10 +9,6 @@ the engines that do not run bridges yet refusing the file. NIT (10.11.0) runs th
 coarse faces and must match ACC on B1; FV1 (10.11.0) caps the HLLC mass flux and puts the pier drag
 on the face's two cells, so it is held to the rules' own equations."""
 
-# Not ported (each reads kernel sources through DamSafety_Runner core/lisflood.py):
-#   boann_bridge_fv2_rules_are_fv1s_byte_for_byte
-#   boann_bridge_dg2_rules_are_fv1s_byte_for_byte
-
 import glob
 import math
 import os
@@ -28,7 +24,7 @@ from boann.hydro import engine_fv as ef
 from boann.hydro import engine_nit as en
 from boann.hydro import bc9
 from boann.hydro.cases import read_asc
-from common import need_cpu_build
+from common import kernel_source, need_cpu_build
 
 G = 9.80665
 
@@ -388,3 +384,26 @@ def test_boann_bridge_pressure_flow_matches_hecras():
                 assert abs(got - want) < tol, (engine, q, tail, got, want)
             finally:
                 shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_bridge_fv2_rules_are_fv1s_byte_for_byte():
+    """kernels_fv2.metal carries the same copy of kernels_fv.metal's bridge rules (MF_OK_BX to
+    the end of mf_bdrag) as DG2."""
+    def block(name):
+        t = kernel_source(name)
+        a = t.index("#define MF_OK_BX 8u")
+        return t[a:t.index("\n}\n", t.index("inline float mf_bdrag(")) + 3]
+    fv, f2 = block("kernels_fv.metal"), block("kernels_fv2.metal")
+    assert len(fv) > 3000 and fv == f2
+
+
+def test_boann_bridge_dg2_rules_are_fv1s_byte_for_byte():
+    """kernels_dg2.metal carries a copy of kernels_fv.metal's bridge rules (MF_OK_BX to the end of
+    mf_bdrag): each kernel file is compiled alone, so they cannot share one. The copies must stay
+    byte-identical, so a change to one is a change to both."""
+    def block(name):
+        t = kernel_source(name)
+        a = t.index("#define MF_OK_BX 8u")
+        return t[a:t.index("\n}\n", t.index("inline float mf_bdrag(")) + 3]
+    fv, dg = block("kernels_fv.metal"), block("kernels_dg2.metal")
+    assert len(fv) > 3000 and fv == dg
