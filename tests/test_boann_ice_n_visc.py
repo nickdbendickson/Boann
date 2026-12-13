@@ -554,9 +554,9 @@ def test_boann_ice_n_visc_refusals():
 
 def _gpu_backends():
     """The GPU backends this machine has: metal on macOS, opencl where a device is listed."""
-    import sys
+    from boann.hydro import backends as be
     out = []
-    if sys.platform == "darwin":
+    if be.metal_available()[0]:
         out.append("metal")
     try:
         from boann.hydro import opencl_backend as ob
