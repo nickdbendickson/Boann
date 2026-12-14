@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Run Boann's own tests: python3 tests/run_tests.py [name-substring ...]
 
-BOANN_TEST_SHARD=K/N runs the K-th of N slices of the test files (CI splits the suite this way).
-
 Every test_*.py here defines functions named test_*; a test that cannot run here (no C++
 compiler, no Metal GPU) raises Skip. Exit code 1 when any test fails."""
 import importlib.util
@@ -19,13 +17,9 @@ from common import Skip  # noqa: E402
 
 def main(argv):
     want = argv[1:]
-    shard = os.environ.get("BOANN_TEST_SHARD", "")
-    k, n = (int(v) for v in shard.split("/")) if shard else (1, 1)
-    assert 1 <= k <= n, "BOANN_TEST_SHARD must be K/N with 1 <= K <= N"
     failed = ran = skipped = 0
-    files = sorted(n for n in os.listdir(HERE) if n.startswith("test_") and n.endswith(".py"))
-    for i, name in enumerate(files):
-        if i % n != k - 1:
+    for name in sorted(os.listdir(HERE)):
+        if not (name.startswith("test_") and name.endswith(".py")):
             continue
         spec = importlib.util.spec_from_file_location(name[:-3], os.path.join(HERE, name))
         mod = importlib.util.module_from_spec(spec)

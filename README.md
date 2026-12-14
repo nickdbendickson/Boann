@@ -26,11 +26,9 @@ the version, so a vendored copy can be checked.
 ## Tests
 
 `python3 tests/run_tests.py [substring ...]` runs every `tests/test_*.py`. A test that cannot run
-here (no C++ compiler, no Metal GPU, no GDAL) skips and says why. `BOANN_TEST_SHARD=K/N` runs the
-K-th of N slices of the files; CI splits the Linux and macOS jobs this way and caches the compiled
-CPU kernels. The macOS runner has a real Metal device, so the Metal-versus-CPU tests
-(`test_boann_metal_*.py`) run there; no CI runner has an OpenCL device, so OpenCL is only covered
-by tests that do not need one.
+here (no C++ compiler, no Metal GPU, no GDAL) skips and says why. The macOS runner has a real
+Metal device, so the Metal-versus-CPU tests (`test_boann_metal_*.py`) run there; no CI runner has
+an OpenCL device, so OpenCL is only covered by tests that do not need one.
 
 Most engine tests were ported from the Runner's `DamSafety_Runner/tests/` (culverts, bridges,
 structures, breaklines, sub-grid structures, losses, rain, restart, outputs and more), with the
