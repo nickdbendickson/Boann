@@ -7,6 +7,12 @@ permissions:
   contents: read
 jobs:
   linux:
+    # The suite takes about 30 minutes in one job; three runners each take every third test.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    name: linux (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,12 +22,17 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
-      - run: python tests/run_tests.py
+      - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
   linux-gdal:
     # Pinned to 24.04 (GDAL 3.8 / PROJ 9.4) on purpose: the CRS tests check
     # Boann's ESRI-code table against PROJ's registry and are documented as
     # "PROJ 9.4 to 9.8.1". ubuntu-latest now ships PROJ 9.9+, which adds codes
     # (e.g. ESRI:10820) the table does not list yet.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    name: linux-gdal (${{ matrix.shard }}/2)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -38,8 +49,13 @@ jobs:
       # job keeps current NumPy, so NumPy 2.x is still covered.
       - run: pip install "numpy<2" setuptools wheel
       - run: pip install --no-build-isolation "gdal==$(gdal-config --version)"
-      - run: python tests/run_tests.py
+      - run: python tests/run_tests.py --shard ${{ matrix.shard }}/2
   macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    name: macos (${{ matrix.shard }}/3)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +65,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
-      - run: python tests/run_tests.py
+      - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
   windows-oldpython:
     runs-on: windows-latest
     steps:
@@ -61,3 +77,22 @@ jobs:
           python-version: "3.9"
       - run: pip install numpy
       - run: python tests/run_tests.py test_package
+  windows:
+    # The whole suite on Windows: the runner image's MinGW g++ makes the CPU build (-static, as a
+    # release's prebuilt library), so the engine tests run here too, not only test_package.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    name: windows (${{ matrix.shard }}/3)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - run: g++ --version
+      - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3

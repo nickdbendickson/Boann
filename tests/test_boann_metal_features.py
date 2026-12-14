@@ -67,16 +67,24 @@ def _set_free_east(d):
         f.write(re.sub(r"HFIX [0-9.]+", "FREE", text))
 
 
+def _extra(solver):
+    """Words a solver needs on these small decks: the sub-grid engines a sub-grid factor, ACC a
+    damped theta."""
+    return ["subgrid 2"] if solver in ("nit", "subfv") else ["theta 0.7"] if solver == "acc" else []
+
+
 def _culvert(d, solver, feature=True):
-    extra = ["subgrid 2"] if solver == "nit" else ["theta 0.7"] if solver == "acc" else []
-    return cc.g1_channel(d, 1.0, sim=900.0, massint=5.0, culvert=feature, extra=extra)
+    par = cc.g1_channel(d, 1.0, sim=900.0, massint=5.0, culvert=feature, extra=_extra(solver))
+    if solver == "subfv":
+        _set_free_east(d)       # the sub-grid engine does not hold water levels
+    return par
 
 
 def _culvert_box(d, solver, feature=True):
     """The closed box, saved every 60 s so the comparison can average a window. ACC gets theta 0.7:
     without it the undamped box is still swinging by about 2 cm per side at 600 s, and the two
     builds could sit at different phases of that swing; with it the swing is under 1 cm."""
-    extra = ["subgrid 2"] if solver == "nit" else ["theta 0.7"] if solver == "acc" else []
+    extra = _extra(solver)
     par = cc.u2_box(d, dx=1.0, sim=600.0, extra=extra)
     with open(par) as f:
         lines = [ln for ln in f if feature or not ln.startswith("culvertfile")]
@@ -173,6 +181,8 @@ def _weir_law(h):
 
 
 def _check(case, solver, tol=DEPTH_TOL):
+    """Run case on the CPU build and the GPU and hold them together; returns what was measured,
+    which the test prints, so each run shows how close the builds came, not only that they passed."""
     tmp = tempfile.mkdtemp(prefix="boann_metal_feat_")
     try:
         cpu, s_cpu, d_cpu = _run(case, solver, "cpu", tmp)
@@ -181,24 +191,32 @@ def _check(case, solver, tol=DEPTH_TOL):
         if case is _culvert_box:
             w0, e0 = _box_window(d_cpu)
             w1, e1 = _box_window(d_gpu)
+            got = {"west": abs(w0 - w1), "east": abs(e0 - e1)}
             assert abs(w0 - w1) < tol and abs(e0 - e1) < tol, (solver, (w0, e0), (w1, e1))
         elif case is _weir:
+            got = {}
             for tag, h in (("cpu", cpu), ("gpu", gpu)):
                 law = _weir_law(h)
+                got["law_" + tag] = abs(law - 1.0)
                 assert abs(law - 1.0) < 0.04, (solver, tag, "weir law flow for an inflow of 1", law)
             up0, dn0 = _weir_pools(cpu)
             up1, dn1 = _weir_pools(gpu)
+            got.update(up=abs(up0 - up1), down=abs(dn0 - dn1))
             assert abs(up0 - up1) < tol and abs(dn0 - dn1) < tol, (solver, (up0, dn0), (up1, dn1))
         elif case is _culvert:
             q0, u0, n0 = _culvert_series(d_cpu)
             q1, u1, n1 = _culvert_series(d_gpu)
+            got = {"flow": abs(q0 - q1) / max(q0, 1e-9), "up": abs(u0 - u1), "down": abs(n0 - n1)}
             assert abs(q0 - q1) < 0.05 * q0 and abs(u0 - u1) < tol and abs(n0 - n1) < tol, (
                 solver, (q0, u0, n0), (q1, u1, n1))
         else:
             diff = _profile_diff(cpu, gpu)
+            got = {"profile": diff}
             assert diff < tol, (case.__name__, solver, diff, _where(cpu, gpu))
         v0, v1 = _volume(s_cpu), _volume(s_gpu)
+        got["volume"] = abs(v0 - v1) / max(v0, 1.0)
         assert abs(v0 - v1) <= VOLUME_TOL * max(v0, 1.0), (case.__name__, solver, v0, v1)
+        return got
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -221,18 +239,20 @@ def _feature(case, solvers, tol=DEPTH_TOL):
     failed = []
     for solver in solvers:
         try:
-            _check(case, solver, tol)
+            got = _check(case, solver, tol)
+            print("  {} {}: {}".format(case.__name__.strip("_"), solver, ", ".join(
+                "{} {:.4f}".format(k, v) for k, v in sorted(got.items()))), flush=True)
         except AssertionError as e:
             failed.append("{}: {}".format(solver, e))
     assert not failed, "; ".join(failed)
 
 
 def test_boann_metal_culvert_matches_cpu_build():
-    _feature(_culvert, ("acc", "fv", "fv2", "dg2"), tol=0.1)
+    _feature(_culvert, ("acc", "fv", "fv2", "dg2", "subfv"), tol=0.1)
 
 
 def test_boann_metal_culvert_box_matches_cpu_build():
-    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "dg2"), tol=0.05)
+    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "dg2", "subfv"), tol=0.05)
 
 
 def test_boann_metal_bridge_matches_cpu_build():
@@ -248,4 +268,4 @@ def test_boann_metal_gate_matches_cpu_build():
 
 
 def test_boann_metal_breakline_matches_cpu_build():
-    _feature(_breakline, ("acc", "fv", "fv2", "dg2", "subfv"))
+    _feature(_breakline, ("acc", "fv", "fv2", "dg2", "subfv", "accq", "fvq"))
