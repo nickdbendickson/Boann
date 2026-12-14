@@ -101,7 +101,8 @@ def _weir(d, solver, feature=True):
     structs = [({"type": "weir", "name": "w1", "crest_z": 1.0},
                 [[81.0, -5.0], [81.0, W + 5.0]])] if feature else []
     extra = ("subgrid 2",) if solver == "nit" else ()
-    return tst._channel(d, structs, 1.0, z, W=W, extra=extra, sim=900.0)
+    # 1500 s, as the weir-law checks in test_boann_structure run this channel: the pools are steady
+    return tst._channel(d, structs, 1.0, z, W=W, extra=extra, sim=1500.0)
 
 
 def _gate(d, solver, feature=True):
