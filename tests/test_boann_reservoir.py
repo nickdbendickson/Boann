@@ -44,8 +44,6 @@ def _need_cpu_build():
     from boann.hydro import backends as mfb
     if mfb.prebuilt_available():
         return
-    if os.name == "nt":
-        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
     if not mfb.find_compiler():
         raise Skip("no C++ compiler for the engine's CPU build")
 

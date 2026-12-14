@@ -39,8 +39,6 @@ class _Env:
 
 
 def _need_omp_build():
-    if os.name == "nt" and not mfb.prebuilt_available():
-        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
     if not mfb.prebuilt_available() and not mfb.find_compiler():
         raise Skip("no C++ compiler for the engine's CPU build")
     with _Env(DAMSAFETY_MF_OPENMP="1"):

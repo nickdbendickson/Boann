@@ -3,11 +3,14 @@
 Each feature (culverts, bridges, weirs, gates, breaklines) is run on the same deck with the CPU
 build (float64) and on Metal (float32), on every solver that runs it, and compared by what the
 feature does rather than cell by cell, since a front, a jet or a standing wave moves by a cell
-between builds: the cross-channel mean depth along the channel within 5 cm (bridge, gate,
-breakline); the culvert's settled flow within 5 % and its two levels within 10 cm (the 1 m culvert
-channel), or the two sides' mean depth, averaged over the last 240 s, within 5 cm (the closed
-culvert box); the weir's upstream and downstream pools within 3 cm, and the weir law at each build's pools giving back the inflow within
-4 %. The stored volume agrees within 0.5 % everywhere. Each feature is also checked to matter: on the
+between builds: the cross-channel mean depth along the channel within 1 cm (bridge, gate,
+breakline); the culvert's settled flow within 1 % and its two levels within 1 cm (the 1 m culvert
+channel), or the two sides' mean depth, averaged over the last 240 s, within 1 cm (the closed
+culvert box); the weir's upstream and downstream pools within 1 cm, and the weir law at each
+build's pools giving back the inflow within 2 %. The stored volume agrees within 0.3 % everywhere.
+These limits sit about twice above the largest gap the macOS CI runner showed (2026-12-14: 4.6 mm
+on DG2's weir tailwater, 0.13 % ACC culvert flow, 1.1 % weir law, 0.12 % volume); each run prints
+its own gaps. Each feature is also checked to matter: on the
 ACC CPU build the deck with the feature differs from the deck without it, so the comparison is not of
 two runs that never touch it. A test names every solver that disagrees, not just the first.
 
@@ -31,8 +34,10 @@ import test_boann_structure as tst
 from common import need_cpu_build, need_metal
 
 GPU = "metal"
-DEPTH_TOL = 0.05
-VOLUME_TOL = 5e-3
+DEPTH_TOL = 0.01
+VOLUME_TOL = 3e-3
+FLOW_TOL = 0.01
+LAW_TOL = 0.02
 
 
 def _last(d):
@@ -198,7 +203,7 @@ def _check(case, solver, tol=DEPTH_TOL):
             for tag, h in (("cpu", cpu), ("gpu", gpu)):
                 law = _weir_law(h)
                 got["law_" + tag] = abs(law - 1.0)
-                assert abs(law - 1.0) < 0.04, (solver, tag, "weir law flow for an inflow of 1", law)
+                assert abs(law - 1.0) < LAW_TOL, (solver, tag, "weir law flow for an inflow of 1", law)
             up0, dn0 = _weir_pools(cpu)
             up1, dn1 = _weir_pools(gpu)
             got.update(up=abs(up0 - up1), down=abs(dn0 - dn1))
@@ -207,7 +212,7 @@ def _check(case, solver, tol=DEPTH_TOL):
             q0, u0, n0 = _culvert_series(d_cpu)
             q1, u1, n1 = _culvert_series(d_gpu)
             got = {"flow": abs(q0 - q1) / max(q0, 1e-9), "up": abs(u0 - u1), "down": abs(n0 - n1)}
-            assert abs(q0 - q1) < 0.05 * q0 and abs(u0 - u1) < tol and abs(n0 - n1) < tol, (
+            assert abs(q0 - q1) < FLOW_TOL * q0 and abs(u0 - u1) < tol and abs(n0 - n1) < tol, (
                 solver, (q0, u0, n0), (q1, u1, n1))
         else:
             diff = _profile_diff(cpu, gpu)
@@ -248,11 +253,11 @@ def _feature(case, solvers, tol=DEPTH_TOL):
 
 
 def test_boann_metal_culvert_matches_cpu_build():
-    _feature(_culvert, ("acc", "fv", "fv2", "dg2", "subfv"), tol=0.1)
+    _feature(_culvert, ("acc", "fv", "fv2", "dg2", "subfv"))
 
 
 def test_boann_metal_culvert_box_matches_cpu_build():
-    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "dg2", "subfv"), tol=0.05)
+    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
 
 
 def test_boann_metal_bridge_matches_cpu_build():
@@ -260,7 +265,7 @@ def test_boann_metal_bridge_matches_cpu_build():
 
 
 def test_boann_metal_weir_matches_cpu_build():
-    _feature(_weir, ("acc", "nit", "fv", "fv2", "dg2", "subfv"), tol=0.03)
+    _feature(_weir, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
 
 
 def test_boann_metal_gate_matches_cpu_build():

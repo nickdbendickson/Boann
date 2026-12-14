@@ -47,8 +47,6 @@ def _quiet(*_a, **_k):
 def _need_cpu_build():
     if mfb.prebuilt_available(ab.ACCQ_SPEC) and mfb.prebuilt_available(ab.ACC9_SPEC):
         return
-    if os.name == "nt":
-        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
     if not mfb.find_compiler():
         raise Skip("no C++ compiler for the engine's CPU build")
 
