@@ -1,0 +1,124 @@
+"""Boann 10.4.0: `boann ensemble` (boann/hydro/ensemble.py).
+
+- boann_ensemble_maps_the_spread: three FV1 members of the valley case (inflow x0.75, x1, x1.25)
+  write probability maps between 0 and 1 that fall as the depth rises, peak-depth percentiles in
+  order (P10 <= P50 <= P90 <= max), arrival P10 <= P90, and the x1 member's peak depth equals a
+  plain run of the case byte for byte; ensemble.json lists the members.
+  A TOML case runs as well (its [solver] name used).
+- boann_ensemble_member_files: nscale scales fpfric and the Manning grid, qscale scales only the
+  QVAR inflow series, a members CSV gives the members directly, and a bad --vary is refused."""
+import json
+import os
+import shutil
+import tempfile
+
+import numpy as np
+
+from boann.hydro import cli, ensemble, outputs
+from boann.hydro.cases import valley_deck
+from boann.hydro.deckio import read_par, read_bdy
+from common import Skip
+
+
+def _need_cpu_build():
+    from boann.hydro import backends as mfb
+    if mfb.prebuilt_available():
+        return
+    if os.name == "nt":
+        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
+    if not mfb.find_compiler():
+        raise Skip("no C++ compiler for the engine's CPU build")
+
+
+def _tif(path):
+    from test_boann_outputs import _read_tiff
+    a = _read_tiff(path)[0].astype(np.float64)
+    return np.where(a == outputs.NODATA, np.nan, a)
+
+
+def test_boann_ensemble_maps_the_spread():
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_ens_")
+    try:
+        case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=3600.0,
+                           extra=["crs EPSG:26914"])
+        out = os.path.join(tmp, "ens")
+        rc = cli.main(["boann", "ensemble", case, "--vary", "qscale=0.75,1,1.25", "--solver",
+                       "fv", "--backend", "cpu", "--out", out, "--depths", "0.001,0.3,1",
+                       "--quiet"])
+        assert rc == 0, rc
+        js = json.load(open(os.path.join(out, "ensemble.json")))
+        assert [m["settings"]["qscale"] for m in js["members"]] == ["0.75", "1", "1.25"]
+        probs = [_tif(os.path.join(out, "ensemble_prob_{}m.tif".format(d)))
+                 for d in ("0.001", "0.3", "1")]
+        for p in probs:
+            v = p[np.isfinite(p)]
+            assert v.min() >= 0.0 and v.max() <= 1.0
+            assert set(np.unique(np.round(v * 3)).tolist()) <= {0.0, 1.0, 2.0, 3.0}
+        assert np.all(np.nan_to_num(probs[0]) >= np.nan_to_num(probs[1]))
+        assert np.all(np.nan_to_num(probs[1]) >= np.nan_to_num(probs[2]))
+        assert np.any((probs[0] > 0) & (probs[0] < 1)), "inflow scaling moved no edge"
+        q = {n: np.nan_to_num(_tif(os.path.join(out, "ensemble_peak_depth_{}.tif".format(n))))
+             for n in ("p10", "p50", "p90", "max")}
+        assert np.all(q["p10"] <= q["p50"] + 1e-6) and np.all(q["p50"] <= q["p90"] + 1e-6)
+        assert np.all(q["p90"] <= q["max"] + 1e-6)
+        a10 = _tif(os.path.join(out, "ensemble_arrival_p10.tif"))
+        a90 = _tif(os.path.join(out, "ensemble_arrival_p90.tif"))
+        both = np.isfinite(a10) & np.isfinite(a90)
+        assert both.any() and np.all(a10[both] <= a90[both] + 1e-6)
+        assert np.count_nonzero(np.isfinite(a10)) >= np.count_nonzero(np.isfinite(a90))
+        cli.run(case, solver="fv", backend="cpu", quiet=True, products="none")
+        mid = [m["name"] for m in js["members"]][1]
+        with open(os.path.join(os.path.dirname(case), "results", "run.max"), "rb") as f:
+            plain = f.read()
+        with open(os.path.join(out, mid, "results", "run.max"), "rb") as f:
+            member = f.read()
+        assert plain == member, "the x1 member differs from a plain run"
+        # a TOML case runs too, with the solver from its [solver] table
+        with open(os.path.join(os.path.dirname(case), "case.toml"), "w") as f:
+            f.write('[domain]\ndem = "run.dem.asc"\nroughness_file = "run.n.asc"\n'
+                    'crs = "EPSG:26914"\n[time]\nsim_time = 600.0\n[sources]\n'
+                    'bci = "run.bci"\nbdy = "run.bdy"\n[solver]\nname = "fv"\n')
+        out2 = os.path.join(tmp, "ens_toml")
+        js2 = ensemble.run(os.path.join(os.path.dirname(case), "case.toml"),
+                           vary=["nscale=0.8,1.2"], backend="cpu", out_dir=out2, quiet=True)
+        assert js2["solver"] == "fv" and len(js2["members"]) == 2, js2
+        assert os.path.isfile(os.path.join(out2, "ensemble_peak_depth_max.tif"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_ensemble_member_files():
+    tmp = tempfile.mkdtemp(prefix="boann_ensm_")
+    try:
+        case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=600.0)
+        base = os.path.dirname(case)
+        p = ensemble.write_member(case, {"name": "a", "nscale": "1.2", "qscale": "2"},
+                                  os.path.join(tmp, "a"))
+        par = read_par(p)
+        assert abs(float(par["fpfric"]) - 0.06) < 1e-9
+        n0 = outputs.read_grid(os.path.join(base, "run.n.asc"))[0]
+        n1 = outputs.read_grid(par["manningfile"])[0]
+        ok = np.isfinite(n0)
+        assert np.allclose(n1[ok], n0[ok] * 1.2, rtol=1e-5)
+        s0 = read_bdy(os.path.join(base, "run.bdy"))
+        s1 = read_bdy(par["bdyfile"])
+        assert np.allclose(s1["breach"][1], np.asarray(s0["breach"][1]) * 2.0)
+        assert np.allclose(s1["breach"][0], s0["breach"][0])
+        assert os.path.isabs(par["demfile"]) and par["dirroot"] == "results"
+        csvp = os.path.join(tmp, "m.csv")
+        with open(csvp, "w") as f:
+            f.write("name,fpfric\nlow,0.03\nhigh,0.08\n")
+        ms = ensemble.members_from([], csvp)
+        assert [m["name"] for m in ms] == ["low", "high"] and ms[1]["fpfric"] == "0.08"
+        p2 = ensemble.write_member(case, ms[1], os.path.join(tmp, "high"))
+        assert abs(float(read_par(p2)["fpfric"]) - 0.08) < 1e-9
+        for bad in (["nscale"], ["nscale="]):
+            try:
+                ensemble.parse_vary(bad)
+            except ensemble.EnsembleError:
+                pass
+            else:
+                raise AssertionError("accepted --vary {}".format(bad))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -1,0 +1,238 @@
+"""Boann 10.1.0: the TOML case file (boann/hydro/tomldeck.py).
+
+- a TOML case runs bit for bit as the .par deck it describes (ACC and FV1, CPU build);
+- `boann convert` writes that .par, and `boann run CASE.toml` takes the solver from [solver];
+- the small TOML reader for Pythons without tomllib reads what tomllib reads;
+- an unknown table or key, a [terrain] table and a bad value stop with a message."""
+import filecmp
+import json
+import os
+import shutil
+import tempfile
+
+from boann.hydro import cli
+from boann.hydro import engine_fv
+from boann.hydro import engine_acc9
+from boann.hydro import tomldeck
+from boann.hydro.cases import valley_deck
+from test_boann_cli import _need_cpu_build
+
+CASE = """# the valley deck as a TOML case
+[domain]
+dem = "run.dem.asc"
+roughness = 0.05
+roughness_file = "run.n.asc"
+start = "run.start"
+crs = "EPSG:26914"
+
+[time]
+sim_time = 900.0
+initial_tstep = 10.0
+massint = 300.0
+
+[sources]
+bci = "run.bci"
+bdy = "run.bdy"
+gauges = "run.gauge"
+
+[output]
+dirroot = "toml_results"
+resroot = "run"
+saveint = 910.0
+
+[solver]
+name = "{solver}"
+acceleration = true
+"""
+
+
+def _same(a, b):
+    names = sorted(n for n in os.listdir(a) if not n.endswith(".par"))
+    # b (the command line's run) also holds the standalone products (run_*, Boann 10.2.0)
+    assert names == sorted(n for n in os.listdir(b) if not n.endswith(".par")
+                           and not n.startswith("run_")), (names, os.listdir(b))
+    assert "run.max" in names and "run.mass" in names, names
+    diff = [n for n in names if not filecmp.cmp(os.path.join(a, n), os.path.join(b, n),
+                                                shallow=False)]
+    assert not diff, diff
+
+
+def test_boann_toml_case_runs_as_its_par_deck():
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_toml_")
+    try:
+        for solver, run in (("acc", lambda p: engine_acc9.run_par(p, backend="cpu")),
+                            ("fv", lambda p: engine_fv.run_par(p, backend="cpu", order=1))):
+            d = os.path.join(tmp, solver)
+            par = valley_deck(d, sim_s=900.0)
+            run(par)
+            toml = os.path.join(d, "case.toml")
+            with open(toml, "w") as f:
+                f.write(CASE.format(solver=solver))
+            out = []
+            st = cli.run(toml, backend="cpu", out=out.append)
+            assert st["solver"] == solver, st
+            assert any("TOML case" in s for s in out), out
+            _same(os.path.join(d, "results"), os.path.join(d, "toml_results"))
+            # the deck that ran sits with its results; paths relative to it
+            ran = open(os.path.join(d, "toml_results", "run.par")).read()
+            assert "DEMfile ../run.dem.asc" not in ran       # outside its folder: absolute
+            assert "crs EPSG:26914" in ran and "acceleration" in ran, ran
+            rj = json.load(open(os.path.join(d, "toml_results", "run_run.json")))
+            assert rj["crs"]["epsg"] == 26914, rj["crs"]
+            assert os.path.isfile(os.path.join(d, "toml_results", "run_peak_depth.tif"))
+            # --solver on the command line wins over [solver] name
+            if solver == "acc":
+                st = cli.run(toml, solver="fv", backend="cpu", quiet=True)
+                assert st["solver"] == "fv", st
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+def test_boann_toml_convert_writes_the_par():
+    tmp = tempfile.mkdtemp(prefix="boann_toml_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        toml = os.path.join(tmp, "case.toml")
+        with open(toml, "w") as f:
+            f.write(CASE.format(solver="fv2"))
+        assert cli.main(["boann", "convert", toml]) == 0
+        par = open(os.path.join(tmp, "case.par")).read().splitlines()
+        assert "DEMfile run.dem.asc" in par and "dirroot toml_results" in par, par
+        assert "sim_time 900.0" in par and "fpfric 0.05" in par and "gaugefile run.gauge" in par
+        assert not any(p.startswith("name") for p in par), par
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+def test_boann_toml_small_reader_matches_tomllib():
+    text = CASE.format(solver="nit") + """
+[output2]
+a = [1, 2.5, "x # not a comment", [3, 4]]   # a comment
+b = 'lit\\eral'
+c = "q\\"uote"
+d = -1_000
+e = false
+"""
+    mine = tomldeck._mini_toml(text, "case.toml")
+    try:
+        import tomllib
+    except ImportError:
+        return
+    assert mine == tomllib.loads(text), (mine, tomllib.loads(text))
+
+
+def test_boann_toml_refuses_what_it_cannot_run():
+    tmp = tempfile.mkdtemp(prefix="boann_toml_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        cases = {
+            "unknown table": (CASE + "\n[domian]\ndem = 'x'\n", "unknown table"),
+            "unknown key": (CASE.replace("roughness = 0.05", "roughnes = 0.05"), "unknown key"),
+            "terrain": (CASE + "\n[terrain]\nburn = 'roads.gpkg'\n", "[terrain]"),
+            "bad number": (CASE.replace("sim_time = 900.0", 'sim_time = "15 min"'),
+                           "must be a number"),
+            "no dem": (CASE.replace('dem = "run.dem.asc"', ""), "needs dem"),
+            "fine without r": (CASE.replace('crs = "EPSG:26914"', 'dem_fine = "run.dem.asc"'),
+                               "needs r"),
+            # resroot names files inside dirroot: no folder part, so nothing lands outside it
+            "resroot up": (CASE.replace('resroot = "run"', 'resroot = "../../x"'),
+                           "plain file name"),
+            "resroot folder": (CASE.replace('resroot = "run"', 'resroot = "sub/run"'),
+                               "plain file name"),
+            # a carriage return or line feed in a value would add a deck line
+            "CR in a word": (CASE.replace('resroot = "run"', 'resroot = "run\\rsim_time 5"'),
+                             "plain name"),
+            "CR in a path": (CASE.replace('start = "run.start"',
+                                          'start = "run.start\\rsim_time 5"'), "one-line"),
+            "LF in a solver word": (CASE + 'theta = "0.7\\nsim_time 5"\n', "cannot write"),
+        }
+        for what, (text, want) in cases.items():
+            toml = os.path.join(tmp, "bad.toml")
+            with open(toml, "w") as f:
+                f.write(text.replace("{solver}", "acc"))
+            try:
+                cli.run(toml, backend="cpu", quiet=True)
+                raise AssertionError("{}: ran".format(what))
+            except cli.CliError as e:
+                assert want in str(e), (what, str(e))
+        # the small reader decodes escapes as tomllib does, so the same values are refused
+        assert tomldeck._mini_toml('[a]\nb = "x\\ry\\t\\u00e9\\\\"\n', "t") == \
+            {"a": {"b": "x\ry\t\u00e9\\"}}
+        # dem_fine with r: the fine DEM is the deck's DEM, run with subgrid r
+        toml = os.path.join(tmp, "fine.toml")
+        with open(toml, "w") as f:
+            f.write(CASE.format(solver="nit").replace('crs = "EPSG:26914"',
+                                                      'dem_fine = "run.dem.asc"\nr = 3'))
+        lines, name, _b, notes = tomldeck.read_case(toml)
+        d = dict(lines)
+        assert name == "nit" and d["subgrid"] == "3", lines
+        assert d["DEMfile"].endswith("run.dem.asc") and any("dem_fine" in n for n in notes)
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+
+
+def test_boann_toml_output_keys_reach_the_deck():
+    """Boann 10.2.0: the [output] product keys and [domain] crs are written into the deck (file
+    keys as paths), with no 'not used yet' note."""
+    tmp = tempfile.mkdtemp(prefix="boann_toml_out_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        with open(os.path.join(tmp, "zone.prj"), "w") as f:
+            f.write('PROJCS["x"]')
+        case = CASE.format(solver="fv").replace('crs = "EPSG:26914"', 'crs = "zone.prj"')
+        case = case.replace('saveint = 910.0\n', 'saveint = 910.0\noutputs = "all"\n'
+                            'extent_depths = [0.1, 1]\narrival_bands = [0.5, 1]\n'
+                            'arrival_depths = [0.01, 0.5]\nsampleint = 30\nncint = 300\n'
+                            'pointfile = "pts.csv"\nflowlines = "lines.txt"\n'
+                            'restartint = 600\nrestartfile = "old/run.restart.npz"\n')
+        toml = os.path.join(tmp, "case.toml")
+        with open(toml, "w") as f:
+            f.write(case)
+        lines, _n, _b, notes = tomldeck.read_case(toml)
+        d = dict(lines)
+        assert not any("not used" in n for n in notes), notes
+        assert d["outputs"] == "all" and d["extent_depths"] == "0.1 1.0", d
+        assert d["arrival_depths"] == "0.01 0.5" and float(d["sampleint"]) == 30.0, d
+        assert float(d["ncint"]) == 300.0 and float(d["restartint"]) == 600.0, d
+        for k, name in (("crs", "zone.prj"), ("pointfile", "pts.csv"),
+                        ("flowlines", "lines.txt"), ("restartfile", "old/run.restart.npz")):
+            assert os.path.normpath(d[k]) == os.path.normpath(os.path.join(tmp, name)), (k, d[k])
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+def test_boann_toml_carries_culverts_and_bridges():
+    """Boann 10.9.0: [sources] culverts / bridges are the deck's culvertfile / bridgefile, and a
+    TOML case with them runs bit for bit as its .par (ACC, CPU build)."""
+    _need_cpu_build()
+    from boann.hydro import culvert_cases as cc
+    tmp = tempfile.mkdtemp(prefix="boann_toml_cb_")
+    try:
+        for name, make, src in (
+                ("culvert", lambda d: cc.u2_box(d, dx=1.0, sim=300.0), 'culverts = "run.culvert"'),
+                ("bridge", lambda d: cc.b1_channel(d, dx=2.0, sim=300.0),
+                 'bci = "run.bci"\nbdy = "run.bdy"\nbridges = "run.bridge"')):
+            d = os.path.join(tmp, name)
+            par = make(d)
+            cli.run(par, solver="acc", backend="cpu", quiet=True)
+            words = dict(l.split(None, 1) for l in open(par) if " " in l.strip())
+            fric, mint = words["fpfric"].strip(), words["massint"].strip()
+            toml = os.path.join(d, "case.toml")
+            with open(toml, "w") as f:
+                f.write('[domain]\ndem = "dem.asc"\nstart = "start.asc"\nroughness = {}\n'
+                        '[time]\nsim_time = 300.0\ninitial_tstep = 1.0\nmassint = {}\n'
+                        '[sources]\n{}\n[output]\ndirroot = "toml_res"\nresroot = "run"\n'
+                        'saveint = 300.0\n[solver]\nname = "acc"\n'.format(fric, mint, src))
+            d_lines = dict(tomldeck.read_case(toml)[0])
+            key = "culvertfile" if name == "culvert" else "bridgefile"
+            assert os.path.basename(d_lines[key]) == "run." + name, d_lines
+            cli.run(toml, backend="cpu", quiet=True)
+            for ext in ("max", "mass"):
+                assert filecmp.cmp(os.path.join(d, "res", "run." + ext),
+                                   os.path.join(d, "toml_res", "run." + ext), shallow=False), \
+                    (name, ext)
+    finally:
+        shutil.rmtree(tmp, True)

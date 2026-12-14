@@ -1,0 +1,240 @@
+"""Boann quadtree mesh builder (boann/hydro/qtbuild.py, the TOML [mesh] table and
+`boann mesh`; Boann quadtree design phase Q4, 2026-12-07):
+
+the box dilation and the polygon fill agree with brute force; each refinement rule refines what
+it says (main channel by flow accumulation, inflow points within their radius, area polygons to
+their cell_m, the cells along a breakline) and leaves a flat floodplain coarse; the block map is
+written as .asc / .tif / .geojson and read back gives the same tiles; the [mesh] table writes the
+qt_* words, runs the quadtree FV1 and refuses what it cannot run; `boann mesh` builds and writes
+the block map without running."""
+import json
+import os
+import shutil
+import tempfile
+import types
+
+import numpy as np
+
+from boann.hydro import cli
+from boann.hydro import qtbuild
+from boann.hydro import qtmesh
+from boann.hydro import tomldeck
+from boann.hydro.culvert_cases import _asc
+from test_boann_fvq import _need_cpu_build
+
+
+def _quiet(*_a, **_k):
+    pass
+
+
+def test_boann_qtbuild_dilate_and_polygon_match_brute_force():
+    rng = np.random.default_rng(3)
+    m = rng.random((37, 53)) > 0.97
+    for k in (0, 1, 3, 7):
+        want = np.zeros_like(m)
+        for r, c in zip(*np.nonzero(m)):
+            want[max(0, r - k):r + k + 1, max(0, c - k):c + k + 1] = True
+        if not np.array_equal(qtbuild.dilate(m, k), want):
+            raise AssertionError("dilate by {} differs".format(k))
+    # a 20 x 20 m square with a 6 x 6 m hole, on 1 m cells from (0, 0) (row 0 north, 40 rows)
+    sq = [[[5, 5], [25, 5], [25, 25], [5, 25], [5, 5]],
+          [[12, 12], [18, 12], [18, 18], [12, 18], [12, 12]]]
+    got = qtbuild.polygon_cells(sq, 40, 40, 1.0, 0.0, 0.0)
+    yy, xx = np.mgrid[0:40, 0:40]
+    x, y = xx + 0.5, 40 - (yy + 0.5)
+    want = (x > 5) & (x < 25) & (y > 5) & (y < 25) & ~((x > 12) & (x < 18) & (y > 12) & (y < 18))
+    if not np.array_equal(got, want):
+        raise AssertionError("polygon fill differs in {} cells".format(int((got != want).sum())))
+
+
+def _deck_obj(z, dx=2.0, par=None, src=(), crest=None, h0=None):
+    ny, nx = z.shape
+    d = types.SimpleNamespace(z=z, valid=np.isfinite(z), ny=ny, nx=nx, dx=dx, xll=0.0, yll=0.0,
+                              par=dict(par or {}), src_cells=list(src), gauges=[],
+                              crest=crest or {}, h0=np.zeros_like(z) if h0 is None else h0,
+                              boann_par_path=os.path.join(tempfile.gettempdir(), "x.par"),
+                              root=os.path.join(tempfile.gettempdir(), "x"))
+    d.z = np.where(d.valid, z, 0.0)
+    return d
+
+
+def _plain(ny=128, nx=192):
+    """a gently tilted floodplain (coarse by relief) with a 3-cell channel along row 64"""
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    z = 100.0 - 0.0005 * xx + 0.002 * np.abs(yy - 64)
+    z[63:66, :] -= 0.05
+    return z
+
+
+def test_boann_qtbuild_rules_refine_what_they_say():
+    _need_cpu_build()
+    z = _plain()
+    d = _deck_obj(z, par={"qt_tol": "0.2"})
+    _t, lv0, _n = qtbuild.levels_for_deck(d)
+    if lv0.max() != 3 or (lv0 == 3).mean() < 0.8:
+        raise AssertionError("the plain floodplain is not coarse: {}".format(np.unique(lv0)))
+    # channel: drainage over 0.01 km2 refines the channel row
+    d = _deck_obj(z, par={"qt_tol": "0.2", "qt_channels": True, "qt_channel_km2": "0.01",
+                          "qt_channel_buffer": "4"})
+    _t, lv, notes = qtbuild.levels_for_deck(d)
+    if notes.get("channel_cells", 0) < 100 or lv[64 // 16, 150 // 16] != 0:
+        raise AssertionError("the channel was not refined: {} {}".format(notes, lv[4]))
+    if not ((lv[0] == 3).all() and (lv[-1] == 3).all()):
+        raise AssertionError("the channel rule refined the far floodplain too: {}".format(lv))
+    # inflow point: tiles within 50 m (25 cells) of (20, 20) fine, the next tile out not
+    d = _deck_obj(z, par={"qt_tol": "0.2", "qt_point_radius": "50"}, src=[(20, 20, 0)])
+    _t, lv, _n = qtbuild.levels_for_deck(d)
+    if lv[1, 1] != 0 or lv[0, 2] != 0 or lv[0, 3] == 0 or lv[0, 6] != 3:
+        raise AssertionError("inflow radius: {}".format(lv[:3, :8]))
+    # area polygon with cell_m 4 (level 1) over the east half; one with no cell_m, finest
+    d0 = tempfile.mkdtemp(prefix="qtb_")
+    try:
+        p = os.path.join(d0, "areas.geojson")
+        with open(p, "w") as f:
+            json.dump({"type": "FeatureCollection", "features": [
+                {"type": "Feature", "properties": {"cell_m": 4},
+                 "geometry": {"type": "Polygon", "coordinates": [[[192, 0], [384, 0], [384, 256],
+                                                                  [192, 256], [192, 0]]]}},
+                {"type": "Feature", "properties": {},
+                 "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [32, 0], [32, 32],
+                                                                  [0, 32], [0, 0]]]}}]}, f)
+        d = _deck_obj(z, par={"qt_tol": "0.2", "qt_areas": p})
+        _t, lv, _n = qtbuild.levels_for_deck(d)
+        east = lv[:, 7:]
+        if east.max() > 1 or lv[7, 0] != 0 or lv[2, 3] != 3:
+            raise AssertionError("areas: {}".format(lv))
+    finally:
+        shutil.rmtree(d0, ignore_errors=True)
+    # breakline: cells along it and line_buffer metres each side fine
+    crest = {(0, 40 * 193 + 100): 101.0}
+    d = _deck_obj(z, par={"qt_tol": "0.2", "qt_line_buffer": "40"}, crest=crest)
+    _t, lv, _n = qtbuild.levels_for_deck(d)
+    if lv[40 // 16, 100 // 16] != 0 or lv[40 // 16, (100 + 18) // 16] != 0:
+        raise AssertionError("breakline buffer: {}".format(lv[2]))
+
+
+def test_boann_qtbuild_block_map_round_trip():
+    """write_block_map's .asc read back as qt_levels gives the same tiles; .tif and .geojson
+    are written beside it"""
+    z = _plain()
+    d = _deck_obj(z, par={"qt_tol": "0.2", "qt_point_radius": "60"}, src=[(70, 90, 0)])
+    tile, lv, _n = qtbuild.levels_for_deck(d)
+    d0 = tempfile.mkdtemp(prefix="qtbm_")
+    try:
+        paths = qtbuild.write_block_map(os.path.join(d0, "blocks"), lv, d, tile)
+        for ext in (".asc", ".tif", ".geojson"):
+            if not os.path.isfile(os.path.join(d0, "blocks" + ext)):
+                raise AssertionError("no blocks" + ext)
+        with open(paths[2]) as f:
+            gj = json.load(f)
+        if sorted(ft["properties"]["level"] for ft in gj["features"]) != sorted(
+                int(k) for k in np.unique(lv)):
+            raise AssertionError("geojson levels")
+        d2 = _deck_obj(z, par={"qt_levels": paths[0]})
+        _t, lv2, notes = qtbuild.levels_for_deck(d2)
+        if not np.array_equal(lv, lv2) or "block_map" not in notes:
+            raise AssertionError("the block map did not read back")
+    finally:
+        shutil.rmtree(d0, ignore_errors=True)
+
+
+def test_boann_qtbuild_block_map_keeps_the_inflow_cell_fine():
+    """A block map given back (qt_levels) that makes the inflow (breach) cell coarse: its own tile
+    is made fine (review fix 2026-12-07), then the 2:1 rule; the point_radius neighbourhood is a
+    rule of the generated map only, so tiles far from it keep the map's level."""
+    z = _plain()
+    d = _deck_obj(z, par={"qt_tol": "5", "qt_point_radius": "0"})
+    tile, lv, _n = qtbuild.levels_for_deck(d)
+    if lv.max() < 2:
+        raise AssertionError("the plain should coarsen: {}".format(np.unique(lv)))
+    d0 = tempfile.mkdtemp(prefix="qtpin_")
+    try:
+        paths = qtbuild.write_block_map(os.path.join(d0, "blocks"), lv, d, tile)
+        d2 = _deck_obj(z, par={"qt_levels": paths[0], "qt_point_radius": "300"},
+                       src=[(70, 90, 0)])
+        _t, lv2, _n2 = qtbuild.levels_for_deck(d2)
+        if lv2[70 // tile, 90 // tile] != 0:
+            raise AssertionError("the inflow cell's tile is level {}".format(
+                lv2[70 // tile, 90 // tile]))
+        if lv2[0, 0] != lv[0, 0] or lv2[0, 0] == 0:
+            raise AssertionError("a far tile changed: {} -> {}".format(lv[0, 0], lv2[0, 0]))
+    finally:
+        shutil.rmtree(d0, ignore_errors=True)
+
+
+def _toml_case(d, mesh, solver=None):
+    ny, nx, dx = 48, 96, 5.0
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    z = 0.004 * (nx - xx) * dx + 0.01 * np.abs(yy - 24) * dx
+    h = np.where(xx < 10, np.maximum(z[24, 0] + 2 - z, 0), 0.0)
+    _asc(os.path.join(d, "dem.asc"), z, dx)
+    _asc(os.path.join(d, "start.asc"), h, dx)
+    lines = ['[domain]', 'dem = "dem.asc"', 'start = "start.asc"', 'roughness = 0.035',
+             '[time]', 'sim_time = 300.0', '[output]', 'saveint = 300.0', 'outputs = "none"',
+             '[mesh]'] + mesh
+    if solver:
+        lines += ['[solver]', 'name = "{}"'.format(solver)]
+    p = os.path.join(d, "case.toml")
+    with open(p, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return p
+
+
+def test_boann_qtbuild_toml_mesh_table():
+    d = tempfile.mkdtemp(prefix="qtbt_")
+    try:
+        p = _toml_case(d, ['kind = "quadtree"', 'finest = 5.0', 'coarsest = 20.0', 'tol = 0.3',
+                           'refine_channels = false', 'point_radius = 100.0',
+                           'block_map = "results/blocks"'])
+        lines, name, _b, _n = tomldeck.read_case(p)
+        kw = dict(lines)
+        if name != "fvq" or kw.get("qt_coarsest") != "20.0" or "qt_channels" in kw \
+                or not kw.get("qt_blockmap", "").endswith("blocks"):
+            raise AssertionError("{} {}".format(name, kw))
+        for mesh, solver, word, want in (([], "acc", None, "acc"),
+                                         (['kind = "quadtree"'], "acc", None, "accq"),
+                                         (['kind = "quadtree"'], "nit", "FV1 or the ACC", None),
+                                         (['tol = 0.2'], None, "quadtree", None),
+                                         (['kind = "octree"'], None, "kind", None)):
+            p = _toml_case(d, mesh, solver)
+            try:
+                lines, name, _b, _n = tomldeck.read_case(p)
+                if word is not None:
+                    raise AssertionError("accepted {}".format(mesh))
+                if name != want:
+                    raise AssertionError(name)
+            except tomldeck.TomlError as e:
+                if word is None or word not in str(e):
+                    raise AssertionError(str(e))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_qtbuild_mesh_command_and_run():
+    """`boann mesh` writes the block map without running; `boann run` on the same case runs the
+    quadtree FV1 and its stats name the block map; a finest that is not the DEM's cell stops"""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="qtbc_")
+    try:
+        p = _toml_case(d, ['kind = "quadtree"', 'finest = 5.0', 'coarsest = 20.0', 'tol = 0.3',
+                           'block_map = "results/blocks"'])
+        if cli.main(["boann", "mesh", p]) != 0:
+            raise AssertionError("boann mesh failed")
+        res = os.path.join(d, "results")
+        for ext in (".asc", ".tif", ".geojson"):
+            if not os.path.isfile(os.path.join(res, "blocks" + ext)):
+                raise AssertionError("no blocks" + ext)
+        if os.path.isfile(os.path.join(res, "run.max")):
+            raise AssertionError("boann mesh ran the case")
+        sj = os.path.join(d, "stats.json")
+        if cli.main(["boann", "run", p, "--quiet", "--stats-json", sj]) != 0:
+            raise AssertionError("boann run failed")
+        with open(sj) as f:
+            st = json.load(f)
+        if st["solver"] != "fvq" or len(st["quadtree"]["cells_by_size"]) < 2:
+            raise AssertionError("{} {}".format(st["solver"], st.get("quadtree")))
+        p = _toml_case(d, ['kind = "quadtree"', 'finest = 2.0'])
+        if cli.main(["boann", "mesh", p]) == 0:
+            raise AssertionError("a finest that is not the DEM's cell was accepted")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

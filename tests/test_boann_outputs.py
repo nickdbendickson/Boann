@@ -1,0 +1,320 @@
+"""Boann 10.2.0: the standalone products (boann/hydro/outputs.py) that `boann run`
+writes beside the engine's own result grids. None of them changes a result number.
+
+- boann_geotiff_reads_back: the tiled, deflate GeoTIFF holds the grid value for value (NaN as the
+  nodata value), its corner and cell size, the EPSG code (projected and geographic) and, when GDAL's
+  command-line tools are installed, gdalinfo agrees.
+- boann_netcdf_frames_read_back: the NetCDF (classic, 64-bit offset) streams frames and fixed
+  grids that scipy reads back exactly, with CF names and the CRS WKT for a UTM zone.
+- boann_builtin_wkt_names_its_epsg: the WKT written for WGS 84 / NAD83 geographic and UTM codes
+  carries that EPSG code (and gdalsrsinfo identifies it, where installed).
+- boann_polygonize_is_exact_and_simple: on random masks the polygons cover exactly the masked
+  area, every ring is simple (corner-touching cells are split into separate loops), outer rings
+  run counter-clockwise and holes clockwise.
+- boann_mass_csv_running_totals: the .mass log as CSV with headers, running totals and the
+  cumulative error in per cent.
+- boann_mass_csv_reads_the_rain_column_as_a_running_total: the rain column is a running total,
+  read once (11.2.0, first numbered 11.0.1).
+- boann_cli_writes_products_and_run_json: `boann run` on a valley deck writes the GeoTIFFs, the
+  mass CSV, the extent and arrival GeoJSON and run.json (inputs with SHA-256, CRS, mass balance,
+  warnings); the engine's own files are byte-identical to a run without the products; the CRS
+  falls back to a .prj beside the DEM; --outputs none writes only run.json; a bad word stops."""
+import json
+import math
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import zlib
+
+import numpy as np
+
+from boann.hydro import cli
+from boann.hydro import outputs as o
+from boann.hydro.cases import valley_deck
+from common import Skip
+
+
+def _read_tiff(path):
+    """(grid float32, {tag: values}) of a little-endian tiled float32 TIFF / BigTIFF."""
+    b = open(path, "rb").read()
+    assert b[:2] == b"II"
+    ver = struct.unpack_from("<H", b, 2)[0]
+    big = ver == 43
+    off = struct.unpack_from("<Q" if big else "<I", b, 8 if big else 4)[0]
+    n = struct.unpack_from("<Q" if big else "<H", b, off)[0]
+    pos = off + (8 if big else 2)
+    fmt = {3: "H", 4: "I", 12: "d", 16: "Q", 2: "s"}
+    size = {3: 2, 4: 4, 12: 8, 16: 8, 2: 1}
+    tags = {}
+    for _ in range(n):
+        if big:
+            tag, typ, cnt = struct.unpack_from("<HHQ", b, pos)
+            vpos, inline, pos = pos + 12, 8, pos + 20
+        else:
+            tag, typ, cnt = struct.unpack_from("<HHI", b, pos)
+            vpos, inline, pos = pos + 8, 4, pos + 12
+        nbytes = cnt * size[typ]
+        if nbytes > inline:
+            vpos = struct.unpack_from("<Q" if big else "<I", b, vpos)[0]
+        raw = b[vpos:vpos + nbytes]
+        tags[tag] = raw[:-1].decode() if typ == 2 else list(struct.unpack("<" + fmt[typ] * cnt,
+                                                                          raw))
+    nx, ny, tw, th = tags[256][0], tags[257][0], tags[322][0], tags[323][0]
+    assert tags[259] == [8] and tags[339] == [3] and tags[258] == [32]
+    tx = -(-nx // tw)
+    a = np.zeros((-(-ny // th) * th, tx * tw), np.float32)
+    for k, (so, sc) in enumerate(zip(tags[324], tags[325])):
+        tile = np.frombuffer(zlib.decompress(b[so:so + sc]), "<f4").reshape(th, tw)
+        r, c = divmod(k, tx)
+        a[r * th:(r + 1) * th, c * tw:(c + 1) * tw] = tile
+    return a[:ny, :nx], tags
+
+
+def _geokey(tags, key):
+    k = tags[34735]
+    for i in range(4, len(k), 4):
+        if k[i] == key:
+            return k[i + 3]
+    return None
+
+
+def _has(tool):
+    return shutil.which(tool) is not None
+
+
+def test_boann_geotiff_reads_back():
+    tmp = tempfile.mkdtemp(prefix="boann_tif_")
+    try:
+        rng = np.random.default_rng(3)
+        a = rng.random((300, 517)) * 10.0
+        a[5:9, 7:11] = np.nan
+        p = os.path.join(tmp, "a.tif")
+        o.write_geotiff(p, a, 500000.0, 5200000.0, 2.0, o.parse_crs("EPSG:26914"), units="m",
+                        description="peak depth")
+        g, tags = _read_tiff(p)
+        want = np.where(np.isfinite(a), a, o.NODATA).astype(np.float32)
+        assert np.array_equal(g, want)
+        assert tags[33550][:2] == [2.0, 2.0]
+        assert tags[33922][3:5] == [500000.0, 5200000.0 + 300 * 2.0]
+        assert _geokey(tags, 3072) == 26914 and _geokey(tags, 1024) == 1
+        assert tags[42113] == "-9999" and "units" in tags[42112]
+        q = os.path.join(tmp, "b.tif")
+        o.write_geotiff(q, a[:20, :30], -97.0, 46.0, 0.001, o.parse_crs("4269"))
+        _g, tags = _read_tiff(q)
+        assert _geokey(tags, 2048) == 4269 and _geokey(tags, 1024) == 2
+        if _has("gdalinfo"):
+            out = subprocess.run(["gdalinfo", "-stats", p], capture_output=True, text=True).stdout
+            assert 'ID["EPSG",26914]]' in out and "NoData Value=-9999" in out, out
+            assert "Origin = (500000.000000000000000,5200600.000000000000000)" in out, out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_netcdf_frames_read_back():
+    try:
+        from scipy.io import netcdf_file
+    except Exception:
+        raise Skip("scipy is not installed")
+    tmp = tempfile.mkdtemp(prefix="boann_nc_")
+    try:
+        rng = np.random.default_rng(4)
+        ny, nx = 37, 53
+        frames = [rng.random((ny, nx)) for _ in range(4)]
+        frames[2][3, 4] = np.nan
+        p = os.path.join(tmp, "r.nc")
+        nc = o.NetcdfFrames(p, nx, ny, 500000.0, 5200000.0, 5.0, o.parse_crs("EPSG:26914"),
+                            frame_vars=[("depth", "m", "water depth", None),
+                                        ("u", "m/s", "x velocity", None)],
+                            fixed_vars=[("peak_depth", "m", "peak water depth", None)])
+        for k, f in enumerate(frames):
+            nc.add(30.0 * k, {"depth": f, "u": -f})
+        nc.close({"peak_depth": frames[1]})
+        with netcdf_file(p, "r", mmap=False) as d:
+            assert d.version_byte == 2
+            assert list(d.variables["time"][:]) == [0.0, 30.0, 60.0, 90.0]
+            dep = d.variables["depth"][:].copy()
+            for k, f in enumerate(frames):
+                want = np.where(np.isfinite(f), f, o.NODATA).astype(np.float32)
+                assert np.array_equal(dep[k], want), k
+                assert np.array_equal(d.variables["u"][k], np.where(np.isfinite(f), -f, o.NODATA)
+                                      .astype(np.float32))
+            assert np.array_equal(d.variables["peak_depth"][:], frames[1].astype(np.float32))
+            assert abs(d.variables["x"][0] - 500002.5) < 1e-9
+            assert abs(d.variables["y"][0] - (5200000.0 + ny * 5.0 - 2.5)) < 1e-9
+            assert d.variables["depth"].grid_mapping == b"crs"
+            assert b'AUTHORITY["EPSG","26914"]' in d.variables["crs"].crs_wkt
+            assert d.Conventions == b"CF-1.8"
+        if _has("gdalinfo"):
+            out = subprocess.run(["gdalinfo", "NETCDF:{}:depth".format(p)], capture_output=True,
+                                 text=True)
+            assert 'ID["EPSG",26914]]' in out.stdout and "ERROR" not in out.stderr, out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_builtin_wkt_names_its_epsg():
+    for code in (4326, 4269, 32614, 32714, 26914, 26901, 26923):
+        w = o.builtin_wkt(code)
+        assert w and o._wkt_epsg(w) == code, code
+    assert o.builtin_wkt(2266) is None and o.builtin_wkt(None) is None
+    if _has("gdalsrsinfo"):
+        tmp = tempfile.mkdtemp(prefix="boann_wkt_")
+        try:
+            for code in (4326, 4269, 32614, 32714, 26914):
+                p = os.path.join(tmp, "w.prj")
+                open(p, "w").write(o.builtin_wkt(code))
+                out = subprocess.run(["gdalsrsinfo", "-e", p], capture_output=True,
+                                     text=True).stdout
+                assert "EPSG:{}".format(code) in out, (code, out)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_polygonize_is_exact_and_simple():
+    rng = np.random.default_rng(1)
+    for k in range(40):
+        m = rng.random((30, 41)) < rng.uniform(0.15, 0.85)
+        polys = o.polygonize(m, 1000.0, 2000.0, 2.0)
+        area = 0.0
+        for p in polys:
+            assert o._ring_area(p[0]) > 0
+            for h in p[1:]:
+                assert o._ring_area(h) < 0
+            for r in p:
+                assert tuple(r[0]) == tuple(r[-1])
+                v = [tuple(x) for x in r[:-1]]
+                assert len(v) == len(set(v)), "a ring passes a vertex twice"
+                area += o._ring_area(r)
+        assert abs(area - m.sum() * 4.0) < 1e-6, (k, area, m.sum() * 4.0)
+    # a checkerboard touches only at corners: every cell is its own polygon
+    cb = (np.add.outer(np.arange(4), np.arange(4)) % 2).astype(bool)
+    assert len(o.polygonize(cb, 0.0, 0.0, 1.0)) == 8
+    # a ring with a hole
+    ring = np.ones((5, 5), bool)
+    ring[2, 2] = False
+    p = o.polygonize(ring, 0.0, 0.0, 1.0)
+    assert len(p) == 1 and len(p[0]) == 2 and abs(o._ring_area(p[0][1]) + 1.0) < 1e-12
+    assert o.polygonize(np.zeros((3, 3), bool), 0.0, 0.0, 1.0) == []
+
+
+def test_boann_mass_csv_running_totals():
+    tmp = tempfile.mkdtemp(prefix="boann_mass_")
+    try:
+        m = os.path.join(tmp, "run.mass")
+        with open(m, "w") as f:
+            f.write("Time Tstep MinTstep NumTsteps Area Vol Qin Hds Qout Qerror Verror Rain\n")
+            f.write("100.0 1.0 0.5 100 400.0 1000.0 10.0 0.0 0.0 0.0 0.0 0.0\n")
+            f.write("200.0 1.0 0.5 200 800.0 1990.0 10.0 0.0 0.0 0.0 -10.0 0.0\n")
+        c = os.path.join(tmp, "run.csv")
+        pct = o.mass_csv(m, c, initial_volume=0.0)
+        rows = open(c).read().splitlines()
+        assert rows[0] == o.MASS_CSV_HEADER and len(rows) == 3
+        last = rows[2].split(",")
+        assert float(last[10]) == 2000.0 and float(last[13]) == -10.0
+        assert abs(pct - (-0.5)) < 1e-9 and abs(float(last[14]) + 0.5) < 1e-9
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_mass_csv_reads_the_rain_column_as_a_running_total():
+    """The .mass rain column (11) is the rain added so far (m3): rain_total_m3 is that column, the
+    rate is its change over the interval, and the per cent error is over start + rain (Boann
+    11.2.0, first numbered 11.0.1; it was summed again as a rate, 50 mm on 9 km2 read as 2.4e9 m3)."""
+    tmp = tempfile.mkdtemp(prefix="boann_mass_rain_")
+    try:
+        m = os.path.join(tmp, "run.mass")
+        with open(m, "w") as f:
+            f.write("Time Tstep MinTstep NumTsteps Area Vol Qin Hds Qout Qerror Verror Rain\n")
+            f.write("100.0 1.0 0.5 100 400.0 1500.0 0.0 0.0 0.0 0.0 0.0 500.0\n")
+            f.write("200.0 1.0 0.5 200 800.0 1990.0 0.0 0.0 0.0 0.0 -10.0 1000.0\n")
+            f.write("300.0 1.0 0.5 300 800.0 1990.0 0.0 0.0 0.0 0.0 0.0 1000.0\n")
+        c = os.path.join(tmp, "run.csv")
+        pct = o.mass_csv(m, c, initial_volume=1000.0)
+        rows = [r.split(",") for r in open(c).read().splitlines()[1:]]
+        assert [float(r[12]) for r in rows] == [500.0, 1000.0, 1000.0]       # rain_total_m3
+        assert [float(r[9]) for r in rows] == [5.0, 5.0, 0.0]                # rain_m3s
+        assert abs(pct - 100.0 * -10.0 / 2000.0) < 1e-12, pct
+        # with no initial volume given it is read back from the first row: 1500 - 500 of rain
+        assert abs(o.mass_csv(m, c) - 100.0 * -10.0 / 2000.0) < 1e-12
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _need_cpu_build():
+    from boann.hydro import backends as mfb
+    if mfb.prebuilt_available():
+        return
+    if os.name == "nt":
+        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
+    if not mfb.find_compiler():
+        raise Skip("no C++ compiler for the engine's CPU build")
+
+
+def test_boann_cli_writes_products_and_run_json():
+    _need_cpu_build()
+    from boann.hydro import engine_fv
+    tmp = tempfile.mkdtemp(prefix="boann_products_")
+    try:
+        a = valley_deck(os.path.join(tmp, "plain"), sim_s=1800.0)
+        b = valley_deck(os.path.join(tmp, "cli"), sim_s=1800.0, extra=["crs EPSG:26914"])
+        engine_fv.run_par(a, backend="cpu")
+        st = cli.run(b, solver="fv", backend="cpu", quiet=True)
+        ra, rb = os.path.join(tmp, "plain", "results"), os.path.join(tmp, "cli", "results")
+        for n in os.listdir(ra):
+            assert open(os.path.join(ra, n), "rb").read() == open(os.path.join(rb, n),
+                                                                  "rb").read(), n
+        names = set(os.listdir(rb))
+        for n in ("run_peak_depth.tif", "run_peak_speed.tif", "run_arrival_time.tif",
+                  "run_peak_wse.tif", "run_mass.csv", "run_extent.geojson",
+                  "run_arrival.geojson", "run_run.json"):
+            assert n in names, (n, sorted(names))
+        g, tags = _read_tiff(os.path.join(rb, "run_peak_depth.tif"))
+        mx, _x, _y, _d = o.read_grid(os.path.join(rb, "run.max"))
+        assert np.array_equal(g, np.where(np.isfinite(mx), mx, o.NODATA).astype(np.float32))
+        assert _geokey(tags, 3072) == 26914
+        run = json.load(open(os.path.join(rb, "run_run.json")))
+        assert run["solver"] == "fv" and run["crs"]["epsg"] == 26914
+        keys = [e["key"] for e in run["inputs"]]
+        assert keys[0] == "case" and "demfile" in keys and "bdyfile" in keys, keys
+        assert all(len(e["sha256"]) == 64 for e in run["inputs"] + run["outputs"])
+        assert abs(run["mass_balance"]["error_pct"]) < 1.0
+        # the deck declares no units (Boann 14.1.0): run.json records the assumption and says so
+        assumed = "metres (assumed; unverified)"
+        assert run["units"] == {"z": assumed, "xy": assumed}, run["units"]
+        assert len(run["warnings"]) == 1 and "declares no z_units or xy_units" in \
+            run["warnings"][0] and "z_units metres and xy_units metres" in \
+            run["warnings"][0], run["warnings"]
+        assert run["min_time_step_s"] > 0
+        assert st["run_json"].endswith("run_run.json")
+        ext = json.load(open(os.path.join(rb, "run_extent.geojson")))
+        tot = sum(f["properties"]["area_m2"] for f in ext["features"])
+        wet = np.count_nonzero(np.nan_to_num(mx) >= 0.001) * 20.0 * 20.0
+        assert abs(tot - wet) < 1e-6, (tot, wet)
+        assert ext["crs"]["properties"]["name"].endswith("26914")
+        # no crs key: the .prj beside the DEM; --outputs none: run.json only
+        c = valley_deck(os.path.join(tmp, "prj"), sim_s=600.0,
+                        extra=["z_units metres", "xy_units metres"])
+        open(os.path.join(tmp, "prj", "run.dem.prj"), "w").write(o.builtin_wkt(32614))
+        cli.run(c, solver="fv", backend="cpu", quiet=True, products="none")
+        rc = os.path.join(tmp, "prj", "results")
+        assert not [n for n in os.listdir(rc) if n.endswith((".tif", ".geojson", ".csv"))]
+        run = json.load(open(os.path.join(rc, "run_run.json")))
+        assert run["crs"]["epsg"] == 32614 and run["crs"]["source"].endswith("run.dem.prj")
+        assert run["units"] == {"z": "metres (declared)", "xy": "metres (declared)"}
+        assert run["warnings"] == [], run["warnings"]
+        # no crs at all: a warning, and the products still come out
+        d = valley_deck(os.path.join(tmp, "nocrs"), sim_s=600.0)
+        cli.run(d, solver="fv", backend="cpu", quiet=True, products="tif,nc")
+        run = json.load(open(os.path.join(tmp, "nocrs", "results", "run_run.json")))
+        assert os.path.isfile(os.path.join(tmp, "nocrs", "results", "run_results.nc"))
+        assert any("no coordinate system" in w for w in run["warnings"]), run["warnings"]
+        try:
+            cli.run(d, solver="fv", backend="cpu", quiet=True, products="tif,kmz")
+        except cli.CliError as e:
+            assert "kmz" in str(e)
+        else:
+            raise AssertionError("an unknown output kind ran")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
