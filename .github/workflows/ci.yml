@@ -31,7 +31,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
-      - run: pip install numpy "gdal==$(gdal-config --version)"
+      # GDAL 3.8's Python bindings predate NumPy 2.0, so gdal_array (ReadAsArray)
+      # needs NumPy 1.x; install it before building GDAL so the bindings see it.
+      # The main linux job keeps current NumPy, so NumPy 2.x is still covered.
+      - run: pip install "numpy<2"
+      - run: pip install "gdal==$(gdal-config --version)"
       - run: python tests/run_tests.py
   macos:
     runs-on: macos-latest
