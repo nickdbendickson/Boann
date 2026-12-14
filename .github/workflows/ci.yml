@@ -10,15 +10,41 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install numpy
       - run: python tests/run_tests.py
+  linux-gdal:
+    # Pinned to 24.04 (GDAL 3.8 / PROJ 9.4) on purpose: the CRS tests check
+    # Boann's ESRI-code table against PROJ's registry and are documented as
+    # "PROJ 9.4 to 9.8.1". ubuntu-latest now ships PROJ 9.9+, which adds codes
+    # (e.g. ESRI:10820) the table does not list yet.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
+      # GDAL 3.8's Python bindings predate NumPy 2.0, so gdal_array (ReadAsArray)
+      # needs NumPy 1.x. Build GDAL with --no-build-isolation so setup.py sees
+      # that NumPy and builds the _gdal_array extension (pip's isolated build env
+      # would hide it, and osgeo._gdal_array would be missing). The main linux
+      # job keeps current NumPy, so NumPy 2.x is still covered.
+      - run: pip install "numpy<2" setuptools wheel
+      - run: pip install --no-build-isolation "gdal==$(gdal-config --version)"
+      - run: python tests/run_tests.py
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,6 +54,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.9"
