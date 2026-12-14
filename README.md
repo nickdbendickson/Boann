@@ -22,3 +22,9 @@ be read as 10 m); reproject to a metre system first. Details in
 [boann/hydro/README.md](boann/hydro/README.md). The terrain conditioner is in
 [boann/grid/README.md](boann/grid/README.md). `boann/FILES.json` lists every file's sha256 and
 the version, so a vendored copy can be checked.
+
+## License
+
+Copyright (c) 2026 Nicholas Bendickson. All rights reserved. Boann is proprietary software: no use,
+copying, modification or distribution without the copyright holder's written permission. See
+[LICENSE](LICENSE).
