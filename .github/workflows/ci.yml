@@ -18,7 +18,11 @@ jobs:
       - run: pip install numpy
       - run: python tests/run_tests.py
   linux-gdal:
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 (GDAL 3.8 / PROJ 9.4) on purpose: the CRS tests check
+    # Boann's ESRI-code table against PROJ's registry and are documented as
+    # "PROJ 9.4 to 9.8.1". ubuntu-latest now ships PROJ 9.9+, which adds codes
+    # (e.g. ESRI:10820) the table does not list yet.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
