@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # compiled CPU kernels land here; each library is named by the hash of its sources, so a cached
+  # entry for changed sources is simply never used
+  DAMSAFETY_MF_CACHE: ${{ github.workspace }}/.mfcache
 jobs:
   linux:
     # The suite takes about 30 minutes in one job; three runners each take every third test.
@@ -21,7 +25,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy
+      - uses: actions/cache@v4
+        with:
+          path: .mfcache
+          key: mf-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('boann/hydro/*.cpp', 'boann/hydro/*.h', 'boann/hydro/backends.py') }}
+          restore-keys: mf-${{ runner.os }}-${{ matrix.shard }}-
+      - run: pip install numpy scipy
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
   linux-gdal:
     # Pinned to 24.04 (GDAL 3.8 / PROJ 9.4) on purpose: the CRS tests check
@@ -41,13 +50,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: .mfcache
+          key: mf-${{ runner.os }}-gdal-${{ matrix.shard }}-${{ hashFiles('boann/hydro/*.cpp', 'boann/hydro/*.h', 'boann/hydro/backends.py') }}
+          restore-keys: mf-${{ runner.os }}-gdal-${{ matrix.shard }}-
       - run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
       # GDAL 3.8's Python bindings predate NumPy 2.0, so gdal_array (ReadAsArray)
       # needs NumPy 1.x. Build GDAL with --no-build-isolation so setup.py sees
       # that NumPy and builds the _gdal_array extension (pip's isolated build env
       # would hide it, and osgeo._gdal_array would be missing). The main linux
       # job keeps current NumPy, so NumPy 2.x is still covered.
-      - run: pip install "numpy<2" setuptools wheel
+      - run: pip install "numpy<2" scipy setuptools wheel
       - run: pip install --no-build-isolation "gdal==$(gdal-config --version)"
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/2
   macos:
@@ -64,7 +78,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy
+      - uses: actions/cache@v4
+        with:
+          path: .mfcache
+          key: mf-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('boann/hydro/*.cpp', 'boann/hydro/*.h', 'boann/hydro/backends.py') }}
+          restore-keys: mf-${{ runner.os }}-${{ matrix.shard }}-
+      - run: pip install numpy scipy
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
   windows-oldpython:
     runs-on: windows-latest
@@ -93,6 +112,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy
+      - uses: actions/cache@v4
+        with:
+          path: .mfcache
+          key: mf-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('boann/hydro/*.cpp', 'boann/hydro/*.h', 'boann/hydro/backends.py') }}
+          restore-keys: mf-${{ runner.os }}-${{ matrix.shard }}-
+      - run: pip install numpy scipy
       - run: g++ --version
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
