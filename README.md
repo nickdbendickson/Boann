@@ -45,3 +45,9 @@ purpose, because what they test is not in Boann:
 | `test_v3121_boann_default` | The Runner's default-engine choice. |
 | `test_v3153_boann_breaklines`, `test_v3154_boann_breakline_runner` | The Runner's layer reading and crest sampling. The engine side is covered here by `test_boann_breakline_thin_fill` (a breach held behind a fill thinner than the cell) and `test_boann_breakline_units` (the 14.1.0 unit warnings and stops). |
 | `test_boann_culvert_links` | The Runner's culvert planning. The engine side, a link holding the pool a cut would drain, is `test_boann_culvert_link_pool`. |
+
+## License
+
+Copyright (c) 2026 Nicholas Bendickson. All rights reserved. Boann is proprietary software: no use,
+copying, modification or distribution without the copyright holder's written permission. See
+[LICENSE](LICENSE).
