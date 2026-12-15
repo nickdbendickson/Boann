@@ -1299,6 +1299,7 @@ DEM cells.
 |---|---|
 | `nit_tables.py` | Volume tables, face sills and crests from the fine DEM; the opt-in conveyance ladders (13.1.0) and their per-sub-edge roughness weights (14.2.0). |
 | `downscale.py` | Fine-terrain downscaling of a coarse peak surface (14.2.0): `nitdownscale` and `boann downscale`. |
+| `score.py` | Map skill scores (14.13.0, `boann score`): CSI, F1, MCC and the rest against a reference grid, labelled points or building footprints; no run changes. |
 | `nit_ref.py` | The float64 reference step (the kernels equal it to 1e-10 m). |
 | `kernels_nit.metal`, `cpu_kernels_nit.cpp`, `cpu_kernels_nit_f32.cpp` | The kernels. |
 | `nit_backend.py` | Params, buffer layout, dispatch plan; Metal float32, CPU float64. |
