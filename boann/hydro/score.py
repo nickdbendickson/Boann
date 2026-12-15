@@ -5,6 +5,11 @@ depth raster) and a reference, and counts hits, misses and false alarms three wa
 
   cells      against a reference flood map (a satellite map, another model's depth grid);
   points     against labelled points (wet / dry marked from aerial photos or field visits);
+  marks      against surveyed high-water marks: the model's value at each mark against the
+             mark's depth (or, with a water-level grid such as .mxe, its water level),
+             as RMSE, mean error, mean absolute error and correlation over the marks the
+             model wets, and how many it leaves dry (after Chen et al. 2021, J. Hydrometeor.
+             22, 1713: Hurricane Harvey scored at 50 USGS marks);
   buildings  against building footprints: a building is wet when any cell centre inside its
              footprint is wet (the cell under its first vertex when it is smaller than a cell),
              judged on the model grid and, for the reference, on the reference grid or a
@@ -24,6 +29,7 @@ Definitions (TP hit, FP false alarm, FN miss, TN agreed dry):
   false positive rate (POFD) FP/(FP+TN)
   CSI TP/(TP+FP+FN)    F1 2TP/(2TP+FP+FN)    bias (TP+FP)/(TP+FN)
   MCC (TP*TN - FP*FN) / sqrt((TP+FP)(TP+FN)(TN+FP)(TN+FN))
+  kappa (Cohen) (po - pe) / (1 - pe), po = (TP+TN)/n, pe = ((TP+FP)(TP+FN) + (FN+TN)(FP+TN))/n^2
 A ratio whose denominator is zero is reported as None (not 0, which would read as a score).
 Papers differ on "FAR": the Nikrou et al. tables use the false positive rate; here FAR is the
 false alarm ratio and the false positive rate is POFD, both printed.
@@ -37,6 +43,7 @@ GeoJSON in the grids' own coordinates (not longitude / latitude).
 
 Command line:
   boann score MODEL [--ref REF] [--points PTS.geojson] [--buildings FOOTPRINTS.geojson]
+              [--marks HWM.geojson --mark-field FIELD [--levels]]
               [--threshold 0.1] [--ref-threshold T] [--mask GRID] [--label FIELD]
               [--building-label FIELD] [--json OUT.json]
 """
@@ -87,7 +94,18 @@ def metrics(tp, fp, fn, tn):
         "csi": _ratio(tp, tp + fp + fn), "f1": _ratio(2 * tp, 2 * tp + fp + fn),
         "bias": _ratio(tp + fp, tp + fn),
         "mcc": None if den == 0 else (tp * tn - fp * fn) / math.sqrt(den),
+        "kappa": _kappa(tp, fp, fn, tn),
     }
+
+
+def _kappa(tp, fp, fn, tn):
+    """Cohen's kappa: agreement beyond what two maps with these wet shares reach by chance."""
+    n = tp + fp + fn + tn
+    if n == 0:
+        return None
+    po = (tp + tn) / n
+    pe = ((tp + fp) * (tp + fn) + (fn + tn) * (fp + tn)) / (n * n)
+    return None if pe >= 1.0 else (po - pe) / (1.0 - pe)
 
 
 def score(model_wet, ref_wet, valid=None):
@@ -314,6 +332,55 @@ def score_points(model, features, field, threshold=DEFAULT_THRESHOLD):
     return out
 
 
+def score_marks(model, features, field, threshold=DEFAULT_THRESHOLD, levels=False):
+    """The model against surveyed high-water marks: field = each mark's depth (m) or, with
+    levels=True and a water-level grid (.mxe), its water level. A mark the model leaves dry
+    (no value, or depth <= threshold when not levels) is counted, not scored; RMSE, mean
+    error (model - mark), mean absolute error and Pearson correlation are over the rest."""
+    xs, ys, props = _points(features)
+    _check_coords(xs, ys, model, "marks")
+    obs = []
+    for p in props:
+        v = p.get(field)
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            f = math.nan
+        obs.append(f if math.isfinite(f) else math.nan)
+    obs = np.array(obs, np.float64)
+    _r, _c, inside = model.index(xs, ys)
+    sim = model.sample(xs, ys)
+    known = np.isfinite(obs)
+    dry = known & inside & (~np.isfinite(sim) | ((sim <= threshold) if not levels else False))
+    use = known & inside & ~dry
+    d = sim[use] - obs[use]
+    n = int(use.sum())
+    cc = None
+    if n >= 2 and np.std(sim[use]) > 0 and np.std(obs[use]) > 0:
+        cc = float(np.corrcoef(sim[use], obs[use])[0, 1])
+    return {"n": n, "rmse": float(np.sqrt(np.mean(d * d))) if n else None,
+            "mean_error": float(np.mean(d)) if n else None,
+            "mae": float(np.mean(np.abs(d))) if n else None, "cc": cc,
+            "model_dry": int(dry.sum()), "levels": bool(levels),
+            "left_out_unlabelled": int(np.count_nonzero(~known)),
+            "left_out_off_grid": int(np.count_nonzero(known & ~inside))}
+
+
+def report_marks(m):
+    def f(v):
+        return "n/a" if v is None else "{:.3f}".format(v)
+    what = "water level" if m["levels"] else "depth"
+    out = ["high-water marks ({}): {} scored, {} left dry by the model".format(
+        what, m["n"], m["model_dry"]),
+        "  RMSE {} m, mean error {} m (model - mark), MAE {} m, correlation {}".format(
+            f(m["rmse"]), f(m["mean_error"]), f(m["mae"]), f(m["cc"]))]
+    notes = ["{} {}".format(m[k], k.replace("left_out_", "left out: ").replace("_", " "))
+             for k in ("left_out_off_grid", "left_out_unlabelled") if m.get(k)]
+    if notes:
+        out.append("  " + ", ".join(notes))
+    return "\n".join(out)
+
+
 def _rings(geom):
     """The outer and inner rings of a Polygon / MultiPolygon, as (outer, [holes]) per part."""
     t, c = geom.get("type"), geom.get("coordinates") or []
@@ -418,7 +485,8 @@ def score_buildings(model, features, threshold=DEFAULT_THRESHOLD, ref=None, ref_
 
 ROWS = (("tpr", "hit rate (TPR)"), ("fnr", "miss rate (FNR)"), ("ppv", "precision (PPV)"),
         ("far", "false alarm ratio"), ("pofd", "false positive rate"), ("csi", "CSI"),
-        ("f1", "F1"), ("mcc", "MCC"), ("bias", "bias"))
+        ("f1", "F1"), ("mcc", "MCC"), ("kappa", "Cohen's kappa"),
+        ("bias", "bias"))
 
 
 def _fmt(v):
@@ -447,8 +515,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="boann score",
         description="Score a peak-depth map against a reference flood map, labelled points "
-                    "and/or building footprints: hit rate, precision, CSI, F1, MCC "
-                    "(see hydro/score.py).")
+                    "and/or building footprints (hit rate, precision, CSI, F1, MCC, kappa), "
+                    "and against high-water marks (RMSE, mean error, correlation); see "
+                    "hydro/score.py.")
     ap.add_argument("model", help="the model's peak depth grid (.max / .asc, or a GeoTIFF with GDAL)")
     ap.add_argument("--ref", help="reference flood map or depth grid; no-data cells are not scored")
     ap.add_argument("--points", help="GeoJSON points with a wet / dry field (--label)")
@@ -457,6 +526,12 @@ def main(argv=None):
     ap.add_argument("--buildings", help="GeoJSON building footprints (polygons)")
     ap.add_argument("--building-label",
                     help="judge footprints by this wet / dry field instead of the --ref grid")
+    ap.add_argument("--marks", help="GeoJSON high-water marks with a depth (or level) field")
+    ap.add_argument("--mark-field", default="depth_m",
+                    help="the marks' observed depth field, m (default depth_m)")
+    ap.add_argument("--levels", action="store_true",
+                    help="the marks' field and the model grid are water levels (.mxe), "
+                         "not depths")
     ap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
                     help="model wet above this depth, grid units (default 0.1 m)")
     ap.add_argument("--ref-threshold", type=float,
@@ -465,8 +540,8 @@ def main(argv=None):
     ap.add_argument("--mask", help="grid of cells to leave out (non-zero), e.g. permanent water")
     ap.add_argument("--json", help="also write every score here")
     ns = ap.parse_args(argv)
-    if not (ns.ref or ns.points or ns.buildings):
-        ap.error("give --ref, --points and/or --buildings")
+    if not (ns.ref or ns.points or ns.buildings or ns.marks):
+        ap.error("give --ref, --points, --buildings and/or --marks")
     if ns.buildings and not (ns.ref or ns.building_label):
         ap.error("--buildings needs --ref or --building-label")
     from .deckio import EngineError
@@ -491,15 +566,22 @@ def main(argv=None):
             else:
                 results["buildings"] = score_buildings(model, feats, ns.threshold, ref=ref,
                                                        ref_threshold=ns.ref_threshold)
+        marks = (score_marks(model, read_features(ns.marks), ns.mark_field, ns.threshold,
+                             ns.levels) if ns.marks else None)
     except (EngineError, OSError, ValueError, RuntimeError) as e:
         print("ERROR: {}".format(e), file=sys.stderr)
         return 1
     print("{} wet above {:g}".format(os.path.basename(ns.model), ns.threshold))
-    print(report(results))
+    if results:
+        print(report(results))
+    if marks is not None:
+        print(report_marks(marks))
     if ns.json:
+        out = {"model": ns.model, "threshold": ns.threshold, "results": results}
+        if marks is not None:
+            out["marks"] = marks
         with open(ns.json, "w") as f:
-            json.dump({"model": ns.model, "threshold": ns.threshold, "results": results}, f,
-                      indent=1)
+            json.dump(out, f, indent=1)
     return 0
 
 

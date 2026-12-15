@@ -7,7 +7,8 @@
 - score_buildings_by_footprint: a footprint is wet when any cell centre inside is wet, a small one
   takes the cell under its first vertex, a hole is honoured; against a grid and a label field.
 - score_cli_writes_json: `boann score` end to end on .asc grids and GeoJSON files.
-- score_refuses_lonlat_points_on_projected_grid."""
+- score_refuses_lonlat_points_on_projected_grid.
+- score_kappa_matches_hand_value, score_marks_rmse_bias_and_dry (14.13.0 additions)."""
 import json
 import math
 import os
@@ -32,6 +33,8 @@ def test_score_metrics_match_hand_counts():
     assert _close(m["pofd"], 10 / 940)
     assert _close(m["csi"], 40 / 70) and _close(m["f1"], 80 / 110)
     assert _close(m["bias"], 50 / 60)
+    po, pe = 970 / 1000, (50 * 60 + 950 * 940) / 1000 ** 2
+    assert _close(m["kappa"], (po - pe) / (1 - pe))
     want = (40 * 930 - 10 * 20) / math.sqrt(50 * 60 * 940 * 950)
     assert _close(m["mcc"], want)
     z = sc.metrics(0, 0, 0, 25)                     # nothing wet in either map
@@ -169,3 +172,32 @@ def test_score_cli_writes_json():
     assert (p["tp"], p["tn"]) == (1, 1), p
     b = res["buildings"]
     assert (b["tp"], b["fn"]) == (1, 1), b
+
+
+def test_score_kappa_matches_hand_value():
+    # 2 x 2 table from a textbook case: po 0.7, pe 0.5 -> kappa 0.4
+    assert _close(sc.metrics(20, 5, 10, 15)["kappa"], 0.4)
+    assert sc.metrics(0, 0, 0, 0)["kappa"] is None
+    assert sc.metrics(0, 0, 0, 9)["kappa"] is None     # both all dry: chance agreement is 1
+
+
+def test_score_marks_rmse_bias_and_dry():
+    md = np.zeros((4, 4))
+    md[:, :2] = 1.0
+    md[0, 0] = 2.0
+    model = sc.Grid(md, 0.0, 40.0, 10.0)
+    feats = [({"type": "Point", "coordinates": [5, 35]}, {"depth_m": 1.5}),    # 2.0 vs 1.5
+             ({"type": "Point", "coordinates": [15, 5]}, {"depth_m": 1.5}),    # 1.0 vs 1.5
+             ({"type": "Point", "coordinates": [5, 5]}, {"depth_m": 1.0}),     # 1.0 vs 1.0
+             ({"type": "Point", "coordinates": [35, 5]}, {"depth_m": 0.8}),    # model dry
+             ({"type": "Point", "coordinates": [5, 25]}, {"depth_m": "?"}),    # no value
+             ({"type": "Point", "coordinates": [95, 5]}, {"depth_m": 1.0})]    # off the grid
+    m = sc.score_marks(model, feats, "depth_m")
+    assert m["n"] == 3 and m["model_dry"] == 1, m
+    assert m["left_out_unlabelled"] == 1 and m["left_out_off_grid"] == 1, m
+    assert _close(m["mean_error"], 0.0) and _close(m["mae"], 1.0 / 3)
+    assert _close(m["rmse"], math.sqrt(0.5 / 3))
+    assert m["cc"] is not None and m["cc"] > 0.4
+    lv = sc.score_marks(sc.Grid(md + 100.0, 0.0, 40.0, 10.0), feats[:4], "depth_m", levels=True)
+    assert lv["model_dry"] == 0 and lv["n"] == 4, lv         # a level grid is never "dry" by depth
+    assert "high-water marks (depth): 3 scored, 1 left dry" in sc.report_marks(m)

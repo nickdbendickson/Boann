@@ -32,7 +32,10 @@ reference flood map (satellite map or depth grid; only its cells with data are s
 `--mask` leaves out permanent water), wet / dry points marked from aerial photos (`--points`, field
 `--label`, default `flooded`) and building footprints (`--buildings`, judged on the reference grid
 or a `--building-label` field). It prints hit rate, miss rate, precision, false alarm ratio,
-false positive rate, CSI, F1, MCC and bias, and `--json` saves them. CSI alone ignores the dry
+false positive rate, CSI, F1, MCC, Cohen's kappa and bias, and `--json` saves them. `--marks`
+scores surveyed high-water marks (field `--mark-field`, default `depth_m`; `--levels` for water
+levels against a `.mxe` grid): RMSE, mean error, mean absolute error and correlation over the
+marks the model wets, and how many it leaves dry. CSI alone ignores the dry
 cells both maps agree on; F1 and MCC (as in Nikrou et al. 2025's five-model comparison) and the
 footprint count make the score harder to game. `.asc` grids need no GDAL; GeoTIFFs do. Details in
 `boann/hydro/score.py`.

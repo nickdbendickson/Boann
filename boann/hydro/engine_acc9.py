@@ -606,6 +606,9 @@ def _run(d, bk, progress, cancel, say):
     def apply_bed(t):
         z = eng.grid("z")
         zz = np.array(z, np.float64)
+        if d.breach.waiting():                   # 14.13.0 level trigger
+            wr, wc = d.breach.watch_rows, d.breach.watch_cols
+            d.breach.check(t, h_now()[wr, wc], zz[wr, wc])
         n = d.breach.apply(zz, t)
         if n:
             z[...] = zz
@@ -879,6 +882,11 @@ def _run(d, bk, progress, cancel, say):
             "average, {rise_m_max} m at most.".format(**stats["breaklines"]))
         if bw:
             stats["breaklines"]["warnings"] = bw          # outputs.manifest_warnings: run.json
+    if d.breach is not None and d.breach.trigger is not None:     # 14.13.0
+        stats["breach_trigger"] = d.breach.stats()
+        tt = stats["breach_trigger"]["triggered_at_s"]
+        say("breach trigger: " + ("started the breach at {:g} s".format(tt) if tt is not None
+            else "never met; the breach was not cut"))
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if trk is not None:
         stats.update(trk.finish(root))
