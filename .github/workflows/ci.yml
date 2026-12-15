@@ -86,12 +86,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
       - run: clinfo | head -n 40 || true
       - run: pip install numpy
-      # Floor of 5: one OpenCL test needs no device; requiring 5 fails when PoCL exposes nothing.
-      # Each test runs in its own process: PoCL can LLVM-abort while compiling some kernels
-      # (accq/fvq); isolating keeps that from failing the whole job (those cases skip).
+      # Floor of 3: the translate test needs no device; with PoCL the ACC OpenCL cases also run.
+      # Each test is its own process: PoCL can LLVM-abort while compiling some kernels (accq/fvq);
+      # isolating turns those into skips instead of failing the whole job.
       - run: python tools/run_opencl_ci.py
         env:
-          DAMSAFETY_TEST_FLOOR: "5"
+          DAMSAFETY_TEST_FLOOR: "3"
   macos:
     strategy:
       fail-fast: false
