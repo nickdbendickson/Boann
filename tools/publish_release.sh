@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Publish a Boann GitHub release for the version in boann/hydro/version.py.
+#
+# Prerequisites (run on a machine that can push tags and create releases):
+#   - clean checkout of nickdbendickson/Boann on main (after the release commit is merged)
+#   - gh authenticated with repo scope (gh auth status)
+#   - C++ compiler for prebuilts (optional with --skip-build if you already built them)
+#   - numpy installed for the release smoke test
+#
+# Multi-platform prebuilts: run tools/build_prebuilts.py on each OS/arch you ship
+# (linux-x64, windows-x64, macos-arm64, …), commit or collect the prebuilt/ folders,
+# then run this script once with --skip-build.
+#
+# Usage:
+#   ./tools/publish_release.sh              # build this platform, tag, create release
+#   ./tools/publish_release.sh --dry-run    # print steps only
+#   ./tools/publish_release.sh --skip-build # use existing boann/hydro/prebuilt/**
+#   ./tools/publish_release.sh --no-push    # tag locally, do not push or create the GitHub release
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+DRY=0
+SKIP_BUILD=0
+NO_PUSH=0
+NO_OPENMP=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY=1 ;;
+    --skip-build) SKIP_BUILD=1 ;;
+    --no-push) NO_PUSH=1 ;;
+    --no-openmp) NO_OPENMP=1 ;;
+    -h|--help)
+      sed -n '2,20p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+run() {
+  if [[ "$DRY" -eq 1 ]]; then
+    printf '+'
+    printf ' %q' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
+}
+
+VERSION="$(python3 -c 'from boann.hydro.version import BOANN_VERSION; print(BOANN_VERSION)')"
+TAG="v${VERSION}"
+echo "Boann ${VERSION} -> tag ${TAG}"
+
+# --- hygiene -----------------------------------------------------------------
+branch="$(git rev-parse --abbrev-ref HEAD)"
+if [[ "$branch" != "main" ]]; then
+  echo "warning: on branch '${branch}', expected main" >&2
+fi
+if [[ "$DRY" -eq 0 ]]; then
+  if [[ -n "$(git status --porcelain)" ]]; then
+    echo "working tree is not clean; commit or stash first" >&2
+    git status --short
+    exit 1
+  fi
+  run git fetch origin main
+  if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+    echo "HEAD is not origin/main; checkout and pull main first" >&2
+    exit 1
+  fi
+  if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+    echo "tag ${TAG} already exists locally" >&2
+    exit 1
+  fi
+  if [[ "$NO_PUSH" -eq 0 ]]; then
+    if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q .; then
+      echo "tag ${TAG} already exists on origin" >&2
+      exit 1
+    fi
+    gh auth status >/dev/null
+  fi
+else
+  echo "(dry-run: skipping clean-tree / origin/main / tag checks)"
+fi
+
+# --- prebuilts for this platform ---------------------------------------------
+if [[ "$SKIP_BUILD" -eq 0 ]]; then
+  build_args=()
+  if [[ "$NO_OPENMP" -eq 1 ]]; then
+    build_args+=(--no-openmp)
+  fi
+  run python3 tools/build_prebuilts.py "${build_args[@]}"
+else
+  echo "skipping build (--skip-build)"
+fi
+run python3 tools/write_prebuilt_hashes.py
+
+# --- FILES.json (does not include prebuilt/; still refresh source hashes) ----
+run python3 - <<'PY'
+import hashlib, json, os
+PKG = "boann"
+from boann.hydro.version import BOANN_VERSION
+have = {}
+for d, dirs, names in os.walk(PKG):
+    dirs[:] = [x for x in dirs if x not in ("__pycache__", "prebuilt") and not x.startswith(".")]
+    for n in names:
+        if n.startswith(".") or n.endswith((".pyc", ".pyo", ".so", ".dll", ".dylib",
+                                            ".metallib", ".air")) or (n == "FILES.json" and d == PKG):
+            continue
+        p = os.path.join(d, n)
+        have[os.path.relpath(p, PKG).replace(os.sep, "/")] = hashlib.sha256(
+            open(p, "rb").read()).hexdigest()
+path = os.path.join(PKG, "FILES.json")
+with open(path, "w") as f:
+    json.dump({"boann_version": BOANN_VERSION, "files": dict(sorted(have.items()))}, f, indent=1)
+    f.write("\n")
+print("wrote", path, BOANN_VERSION, len(have), "files")
+PY
+
+# --- smoke -------------------------------------------------------------------
+export DAMSAFETY_MF_CACHE="${DAMSAFETY_MF_CACHE:-$(pwd)/.mfcache-release}"
+run python3 tests/run_tests.py test_boann_release_smoke test_package
+
+# --- stage prebuilts + FILES.json if they changed ----------------------------
+# Prebuilts ship in the tagged tree so `pip install` / a source checkout on that tag
+# loads verified libraries without a compiler.
+if [[ "$DRY" -eq 0 ]]; then
+  git add boann/FILES.json boann/hydro/prebuilt || true
+  if [[ -n "$(git status --porcelain)" ]]; then
+    git commit -m "Release ${TAG}: prebuilt CPU libraries and FILES.json"
+  else
+    echo "no prebuilt/FILES changes to commit (libraries may already be on main)"
+  fi
+fi
+
+# --- zip prebuilt asset ------------------------------------------------------
+ASSET_DIR="dist"
+ASSET="${ASSET_DIR}/boann-${VERSION}-prebuilt-$(python3 -c 'from boann.hydro.backends import platform_tag; print(platform_tag())').zip"
+run mkdir -p "$ASSET_DIR"
+if [[ "$DRY" -eq 0 ]]; then
+  rm -f "$ASSET"
+  (cd boann/hydro && zip -r -q "../../${ASSET}" prebuilt -x '*/.*')
+  echo "wrote ${ASSET}"
+else
+  echo "+ zip -> ${ASSET}"
+fi
+
+# --- tag + GitHub release ----------------------------------------------------
+NOTES="$(mktemp)"
+trap 'rm -f "$NOTES"' EXIT
+cat > "$NOTES" <<EOF
+## Boann ${VERSION}
+
+Standalone 2-D flood engine release.
+
+### Install
+\`\`\`bash
+pip install "git+https://github.com/nickdbendickson/Boann.git@${TAG}"
+# or download the source archive from this release
+\`\`\`
+
+Prebuilt CPU libraries for this host platform are in the tagged tree under
+\`boann/hydro/prebuilt/<platform>/\` with \`HASHES.json\` (verified on load). The
+\`boann-*-prebuilt-*.zip\` asset is the same folder for machines that only need the binaries.
+
+### Optional external solver
+Bind a site-specific binary (including a LISFLOOD install) with
+\`DAMSAFETY_EXTERNAL_SOLVER=<module>\` and \`--solver external\`. See \`docs/EMBEDDING.md\`.
+
+### Verify
+\`\`\`bash
+python3 tests/run_tests.py test_boann_release_smoke test_package
+python3 -m boann.hydro version
+\`\`\`
+EOF
+
+run git tag -a "$TAG" -m "Boann ${VERSION}"
+if [[ "$NO_PUSH" -eq 1 ]]; then
+  echo "tagged ${TAG} locally (--no-push); push with: git push origin ${TAG} && gh release create ${TAG}"
+  exit 0
+fi
+run git push origin HEAD
+run git push origin "$TAG"
+run gh release create "$TAG" \
+  --title "Boann ${VERSION}" \
+  --notes-file "$NOTES" \
+  "$ASSET"
+
+echo "published https://github.com/nickdbendickson/Boann/releases/tag/${TAG}"
