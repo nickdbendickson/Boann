@@ -28,8 +28,15 @@ struct uint2 {
 #define GID
 
 using std::fabs;
-using std::fmax;
-using std::fmin;
+// std::fmax / std::fmin are libm calls under -O3 (GCC will not turn them into maxss / minss without
+// -ffinite-math-only, which stays off). These inline forms return the same bits as glibc's for
+// every input, NaN and signed-zero ties included: a NaN argument gives the other one, a +0 / -0
+// tie gives the second argument for float and the first for double (as glibc does;
+// test_boann_cpu_math.py compares them over the special values).
+inline float fmax(float a, float b) { return (a > b || b != b) ? a : b; }
+inline float fmin(float a, float b) { return (a < b || b != b) ? a : b; }
+inline double fmax(double a, double b) { return (a >= b || b != b) ? a : b; }
+inline double fmin(double a, double b) { return (a <= b || b != b) ? a : b; }
 using std::pow;
 using std::sqrt;
 
@@ -47,7 +54,7 @@ int omp_get_max_threads(void);
 #define MF_PRAGMA(x) _Pragma(#x)
 // rows of one dispatch across the cores; small dispatches (k_begin / k_end, tiny windows) stay serial
 #define MF_PAR_FOR_IF(cond) \
-    MF_PRAGMA(omp parallel for schedule(static) if ((cond) && hgt > 1 && (size_t)w * hgt >= 4096))
+    MF_PRAGMA(omp parallel for schedule(guided) if ((cond) && hgt > 1 && (size_t)w * hgt >= 4096))
 #define MF_PAR_FOR MF_PAR_FOR_IF(true)
 inline uint atomic_fetch_max_explicit(atomic_uint* a, uint v, mf_memory_order) {
     uint o = __atomic_load_n(a, __ATOMIC_RELAXED);

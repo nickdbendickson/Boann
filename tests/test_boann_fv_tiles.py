@@ -2,7 +2,7 @@
 (tests/test_boann_gpu_tiles.py): tiles of 16 x 16, redrawn every chunk, a ring around each seed.
 A cell left out stays exactly dry, which is what the whole window computes there, so every result
 file and every stat is the same bit for bit with the skip off. The cloud has no Metal GPU, so the
-CPU build runs the same tile kernels (DAMSAFETY_MF_CPU_TILES=1). On a Mac the GPU is checked too.
+CPU build runs the same tile kernels (on by default; DAMSAFETY_MF_CPU_TILES=0 turns it off). On a Mac the GPU is checked too.
 
 FV1: one faces-and-cont sweep per step, so water moves one cell a step (R = 1) and a 1-tile ring
 with a chunk of 8 is enough (17 > 8). FV2 and DG2 do two stages a step and their slopes read one
@@ -141,8 +141,9 @@ def test_boann_fv_tiles_give_the_same_answer_bit_for_bit_on_the_cpu_build():
             for case, mk in _cases(d):
                 fa = os.path.join(d, name + "_" + case + "_tiles")
                 fb = os.path.join(d, name + "_" + case + "_full")
-                sa = _run(mk(fa), order, "cpu", DAMSAFETY_MF_CPU_TILES="1")
-                sb = _run(mk(fb), order, "cpu", DAMSAFETY_MF_SKIP="0")
+                sa = _run(mk(fa), order, "cpu")
+                sb = _run(mk(fb), order, "cpu", DAMSAFETY_MF_SKIP="0",
+                          DAMSAFETY_MF_CPU_TILES="0")
                 what = "{} dry-tile skip ({})".format(name, case)
                 _same(_files(fa), _files(fb), sa, sb, what)
                 assert sa["injected_m3"] > 0.0, (what, sa)
@@ -232,8 +233,9 @@ def test_boann_fv_tiles_are_off_when_it_rains():
         yy, xx = np.mgrid[0:40, 0:60].astype(float)
         z = 100.0 + 0.01 * xx + 0.005 * yy
         fa, fb = os.path.join(d, "tiles"), os.path.join(d, "full")
-        sa = _run(rain_deck(fa, z, free="E", sim=1800), 1, "cpu", DAMSAFETY_MF_CPU_TILES="1")
-        sb = _run(rain_deck(fb, z, free="E", sim=1800), 1, "cpu", DAMSAFETY_MF_SKIP="0")
+        sa = _run(rain_deck(fa, z, free="E", sim=1800), 1, "cpu")
+        sb = _run(rain_deck(fb, z, free="E", sim=1800), 1, "cpu", DAMSAFETY_MF_SKIP="0",
+                  DAMSAFETY_MF_CPU_TILES="0")
         _same(_files(fa), _files(fb), sa, sb, "FV1 rain and the tiles")
         assert sa["cell_steps"] == sb["cell_steps"], (sa["cell_steps"], sb["cell_steps"])
         assert sa.get("rain_m3", 0.0) > 0.0, sa

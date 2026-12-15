@@ -372,8 +372,9 @@ FVQ_SPEC = Spec("fvq", FVQ_KERNEL_SOURCE, SHIM, FVQ_CPU_SOURCE, FVQ_KERNELS, Fvq
 # sums and not others depending on how it vectorises a loop, and the one-core and multi-core builds
 # vectorise differently, so their answers drifted apart in the last bit (DG2 on CI, 2026-11-22).
 # The flags are part of the library's name (_source_hash), so a build made with other flags is
-# never reused.
-CPU_FLAGS = ("-O3", "-std=c++14", "-fno-strict-aliasing", "-ffp-contract=off")
+# never reused. -fno-math-errno only drops the errno store of sqrt / pow, so it moves no bit;
+# -ffast-math, -ffinite-math-only and FMA stay off (test_boann_cpu_math.py).
+CPU_FLAGS = ("-O3", "-std=c++14", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno")
 
 
 def _source_hash(spec):
@@ -1000,10 +1001,11 @@ class CpuBackend:
                                                    ctypes.POINTER(spec.params_cls),
                                                    ctypes.c_int, ctypes.c_int]
             self.lib.mf_run_batch_skip.restype = ctypes.c_longlong
-        # the GPU's dry-tile skip run on the CPU build (DAMSAFETY_MF_CPU_TILES=1, for the cloud
-        # tests of the GPU's skip): in place of the CPU's own skip
+        # the GPU's dry-tile skip run on the CPU build, in place of the CPU's own skip: on by
+        # default for the specs that have tile kernels (FV1, FV2, DG2); DAMSAFETY_MF_CPU_TILES=0
+        # runs the whole window. The answer is the same bit for bit (test_boann_fv_tiles.py)
         self.tiles = (spec.tile_plan is not None and hasattr(self.lib, "mf_run_batch_tiles")
-                      and os.environ.get("DAMSAFETY_MF_CPU_TILES", "").strip() == "1")
+                      and os.environ.get("DAMSAFETY_MF_CPU_TILES", "1").strip() != "0")
         if self.tiles:
             self.lib.mf_run_batch_tiles.argtypes = [ctypes.c_void_p,
                                                     ctypes.POINTER(spec.params_cls),
