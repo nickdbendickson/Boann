@@ -188,6 +188,15 @@ def profile_lines(stats):
     return lines
 
 
+def _shown(path):
+    """A result path as the run summary prints it: relative to the current folder, or whole when it
+    is on another drive (Windows: os.path.relpath raises ValueError across drives)."""
+    try:
+        return os.path.relpath(path)
+    except ValueError:
+        return os.path.abspath(path)
+
+
 def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet=False,
         stats_json=None, out=print, profile=False, products=None, command=None,
         restart_from=None):
@@ -341,11 +350,11 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
         root = result_root(par_path)
         for ext, what in OUTPUTS:
             if os.path.isfile(root + ext):
-                out("  {:<40s} {}".format(os.path.relpath(root + ext), what))
+                out("  {:<40s} {}".format(_shown(root + ext), what))
         for e in manifest.get("outputs", ()):
             p = e["path"]
             if not any(p == root + ext for ext, _w in OUTPUTS):
-                out("  {}".format(os.path.relpath(p)))
+                out("  {}".format(_shown(p)))
         if "mass_error_m3" in stats:
             out("wall {:.1f} s; volume error {:.3g} m3".format(float(stats.get("wall_s") or 0.0),
                                                               float(stats["mass_error_m3"])))

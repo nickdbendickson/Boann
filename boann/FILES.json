@@ -36,7 +36,7 @@
   "hydro/bridge.py": "4af4e299b3b52ff92b5410dfb232296d9697870708299f88c8d510570a3cba63",
   "hydro/case_template.py": "6a2a7918cfbe9331d8f6358c391c4a04be776449a0945d4aebcb1b4d2ad697a2",
   "hydro/cases.py": "7d1cda414557b37e03bce8e931923fbd5c6d5f33cee56782fdbf7f8506e7b442",
-  "hydro/cli.py": "93bbfd5903027777df84653a98d78eb971f876ec3f118d5c68760319ff1cc3ee",
+  "hydro/cli.py": "d317ea673cf6de872ff921c6ec4fb0ca07f0f8a8ac2dfd9878d9f2e242cb3e02",
   "hydro/cpu_kernels_acc9.cpp": "d4c02fb6cac08b95eea1358f119640eee03dfce51c0dc147a3045f0d2f799090",
   "hydro/cpu_kernels_acc9_f32.cpp": "74d2210f0a0b4cb0953eee445671bfb4f1fadd49810c0efd8a5610d9441a1397",
   "hydro/cpu_kernels_accq.cpp": "b31e2e171c5993c063aa4361068da5b4bbc8e86c3e0a18932f9a45886c158135",
