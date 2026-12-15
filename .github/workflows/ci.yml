@@ -74,7 +74,10 @@ jobs:
   linux-opencl:
     # PoCL is a CPU OpenCL device, so the OpenCL path runs with no GPU. Real GPU OpenCL is still
     # optional / out of band for GitHub-hosted runners.
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 (PoCL 5.0): ubuntu-latest is now 26.04, whose PoCL 6.0 on an
+    # assertions-enabled LLVM 18 aborts compiling a Boann kernel ("Instruction Combining did not
+    # reach a fixpoint", an LLVM pass self-check, not a kernel error), killing the whole job.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
