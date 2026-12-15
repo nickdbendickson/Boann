@@ -47,8 +47,6 @@ SPECS = {"acc": a9b.ACC9_SPEC, "fv": mfb.FV_SPEC, "fv2": mfb.FV2_SPEC,
 def _need_cpu_build():
     if mfb.prebuilt_available():
         return
-    if os.name == "nt":
-        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
     if not mfb.find_compiler():
         raise Skip("no C++ compiler for the engine's CPU build")
 

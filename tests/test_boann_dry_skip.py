@@ -18,8 +18,6 @@ from common import Skip
 
 
 def _need_cpu_build():
-    if os.name == "nt" and not mfb.prebuilt_available():
-        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
     if not mfb.prebuilt_available() and not mfb.find_compiler():
         raise Skip("no C++ compiler for the engine's CPU build")
 
@@ -112,7 +110,7 @@ def test_boann_cpu_build_retries_openmp_when_the_ways_to_ask_change():
     _need_cpu_build()
     if mfb.prebuilt_available() or not mfb.find_compiler():
         raise Skip("a prebuilt library is used here")
-    d = tempfile.mkdtemp()
+    d, d2 = tempfile.mkdtemp(), None
     keep = {k: os.environ.get(k) for k in ("DAMSAFETY_MF_CACHE", "DAMSAFETY_MF_OPENMP")}
     try:
         os.environ["DAMSAFETY_MF_CACHE"] = d
@@ -123,9 +121,13 @@ def test_boann_cpu_build_retries_openmp_when_the_ways_to_ask_change():
         lib = mfb.build_cpu_library(mfb.FV_SPEC)
         if lib != omp:
             raise Skip("this C++ compiler has no OpenMP")
-        os.remove(omp)
+        # A fresh cache for the second half: the OpenMP library just built is loaded (Windows will
+        # not delete a loaded DLL), and the note has to sit where no OpenMP library is yet.
+        d2 = tempfile.mkdtemp()
+        os.environ["DAMSAFETY_MF_CACHE"] = d2
+        omp2 = os.path.join(d2, os.path.basename(omp))
         tried = "\n".join(" ".join(v[0] + v[1]) for v in mfb.openmp_flag_sets())
-        with open(omp + ".failed", "w") as f:
+        with open(omp2 + ".failed", "w") as f:
             f.write(tried + "\n--\nfailed before")
         lib = mfb.build_cpu_library(mfb.FV_SPEC)
         assert not lib.endswith("_omp" + mfb.library_ext()), lib      # the same ways: not retried
@@ -136,3 +138,5 @@ def test_boann_cpu_build_retries_openmp_when_the_ways_to_ask_change():
             else:
                 os.environ[k] = v
         shutil.rmtree(d, True)
+        if d2:
+            shutil.rmtree(d2, True)
