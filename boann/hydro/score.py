@@ -171,12 +171,15 @@ def read_grid(path, what="grid"):
     if gdal is None:
         raise ValueError("the {} {} is not an ESRI ASCII grid, and reading other rasters needs "
                          "GDAL (osgeo), which is not installed".format(what, path))
+    gs = _gdalsafe()
+    if gs is None:
+        raise ValueError("the {} {} is not an ESRI ASCII grid, and reading other rasters needs "
+                         "Boann's grid package (boann/grid/gdalsafe.py) beside hydro".format(
+                             what, path))
     try:
-        ds = gdal.Open(os.fspath(path))
+        ds = gs.open_raster(path)       # the package's one GDAL open: no process-wide mode
     except RuntimeError as e:
-        raise ValueError("GDAL cannot open the {} {}: {}".format(what, path, e)) from None
-    if ds is None:
-        raise ValueError("GDAL cannot open the {} {}".format(what, path))
+        raise ValueError("the {}: {}".format(what, e)) from None
     try:
         gt = ds.GetGeoTransform()
         if gt[2] != 0 or gt[4] != 0 or gt[5] >= 0:
@@ -191,6 +194,17 @@ def read_grid(path, what="grid"):
         return Grid(a, gt[0], gt[3], gt[1], -gt[5], wkt=ds.GetProjection() or "", path=path)
     finally:
         ds = None
+
+
+def _gdalsafe():
+    """boann/grid/gdalsafe.py (every GDAL open in Boann goes through it), looked up at run time
+    so the engine folder keeps its numpy-only imports; None when hydro is used without grid."""
+    import importlib
+    pkg = (__package__ or "").rpartition(".")[0]
+    try:
+        return importlib.import_module((pkg + "." if pkg else "") + "grid.gdalsafe")
+    except ImportError:
+        return None
 
 
 def _osgeo(name):
