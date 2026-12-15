@@ -62,4 +62,11 @@ mass ledger.
 
 `boann/FILES.json` lists every shipped file’s sha256 and `BOANN_VERSION`. Regenerate it when
 cutting a release (the package tests check it). Tag a release with prebuilt libraries and
-`HASHES.json` so embedders can pin a known artifact.
+`HASHES.json` so embedders can pin a known artifact:
+
+```bash
+git checkout main && git pull
+./tools/publish_release.sh          # build this platform, tag v*, gh release create
+# or, after building prebuilts on each OS:
+./tools/publish_release.sh --skip-build
+```

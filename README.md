@@ -54,7 +54,9 @@ purpose:
 | `test_boann_culvert_links` | The Runner's culvert planning. The engine side is `test_boann_culvert_link_pool`. |
 
 Release smoke: `python3 tests/run_tests.py test_boann_release_smoke`. Prebuilt library hashes for a
-release: `python3 tools/write_prebuilt_hashes.py`.
+release: `python3 tools/write_prebuilt_hashes.py`. To cut a GitHub release from a clean `main`
+(after CI is green): `./tools/publish_release.sh` (see that script’s header for multi-platform
+prebuilts and `--dry-run`).
 
 ## License
 
