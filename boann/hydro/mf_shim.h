@@ -31,12 +31,16 @@ using std::fabs;
 // std::fmax / std::fmin are libm calls under -O3 (GCC will not turn them into maxss / minss without
 // -ffinite-math-only, which stays off). These inline forms return the same bits as glibc's for
 // every input, NaN and signed-zero ties included: a NaN argument gives the other one, a +0 / -0
-// tie gives the second argument for float and the first for double (as glibc does;
-// test_boann_cpu_math.py compares them over the special values).
-inline float fmax(float a, float b) { return (a > b || b != b) ? a : b; }
-inline float fmin(float a, float b) { return (a < b || b != b) ? a : b; }
-inline double fmax(double a, double b) { return (a >= b || b != b) ? a : b; }
-inline double fmin(double a, double b) { return (a <= b || b != b) ? a : b; }
+// tie gives the second argument, as glibc's do (test_boann_cpu_math.py compares them over the
+// special values). They have their own names, and the kernels' fmax( / fmin( calls are macros onto
+// them: libc++'s <math.h> already declares fmax(float, float) in the global namespace, so an
+// inline function of that name does not compile there.
+inline float mf_fmax(float a, float b) { return (a > b || b != b) ? a : b; }
+inline float mf_fmin(float a, float b) { return (a < b || b != b) ? a : b; }
+inline double mf_fmax(double a, double b) { return (a > b || b != b) ? a : b; }
+inline double mf_fmin(double a, double b) { return (a < b || b != b) ? a : b; }
+#define fmax(a, b) mf_fmax(a, b)
+#define fmin(a, b) mf_fmin(a, b)
 using std::pow;
 using std::sqrt;
 

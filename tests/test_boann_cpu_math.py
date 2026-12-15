@@ -77,8 +77,8 @@ def test_boann_cpu_flags_keep_the_bit_for_bit_rules():
 
 def test_boann_shim_fmax_fmin_return_the_libm_bits():
     """The inline fmax / fmin of mf_shim.h against the C library's, over NaN, +-0, infinities and
-    ordinary values. The signed-zero tie is libm's own choice (second argument for float, first for
-    double on glibc), so this runs where the reference is glibc."""
+    ordinary values. The signed-zero tie is libm's own choice (the second argument on glibc), so
+    this runs where the reference is glibc."""
     need_cpu_build()
     cxx = mfb.find_compiler()
     if not cxx:
