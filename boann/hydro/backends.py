@@ -886,7 +886,13 @@ def _prebuilt_hashes():
         return None                      # no manifest shipped: trust the package (unchanged, M7)
     try:
         with open(path) as f:
-            return {str(k): str(v).strip().lower() for k, v in json.load(f).items()}
+            obj = json.load(f)
+        if not isinstance(obj, dict):
+            # valid JSON but not an object (e.g. [], null, 123, "x"): .items() would raise an
+            # AttributeError the except below does not catch, so a non-object manifest would crash
+            # the load instead of refusing the binary. Treat it as corrupt (audit follow-up E4).
+            return "corrupt"
+        return {str(k): str(v).strip().lower() for k, v in obj.items()}
     except (OSError, ValueError):
         return "corrupt"                 # present but unreadable: do NOT fall back to silent trust
 

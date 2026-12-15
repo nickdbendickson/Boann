@@ -105,10 +105,17 @@ def solver_module(key):
         if not mod_name:
             raise CliError(EXTERNAL_OPTIONAL_MSG)
         try:
-            return importlib.import_module(mod_name)
+            mod = importlib.import_module(mod_name)
         except ImportError as e:
             raise CliError("DAMSAFETY_EXTERNAL_SOLVER={!r} could not be imported ({})".format(
                 mod_name, e))
+        # Boann 14.12.1: a plugin that exports no run_par would otherwise fail deep in cli.run with
+        # an uncaught AttributeError (not in main()'s handled tuple). Refuse it here, loudly, with
+        # the same contract the optional-solver message states.
+        if not callable(getattr(mod, "run_par", None)):
+            raise CliError("DAMSAFETY_EXTERNAL_SOLVER={!r} exports no callable run_par; an external "
+                           "solver module must define run_par(par_path, **kw)".format(mod_name))
+        return mod
     mod = dict((k, m) for k, m, _d, _w in SOLVERS)[key]
     try:
         return importlib.import_module("." + mod, __package__)
@@ -253,7 +260,9 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     if key == "dg2" and limiter is not None:
         kw["limiter"] = limiter
     if not quiet:
-        out("Boann {} - {} {}".format(BOANN_VERSION, mod.NAME, mod.VERSION))
+        # getattr defaults: a validated external plugin is guaranteed run_par but not NAME/VERSION
+        out("Boann {} - {} {}".format(BOANN_VERSION, getattr(mod, "NAME", key),
+                                       getattr(mod, "VERSION", "?")))
     from . import outputs
     try:
         outputs.products_wanted(deckio_par(par_path), products)    # a bad outputs word stops here
@@ -359,6 +368,47 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     stats["solver"] = key
     stats["z_units"] = z_units
     stats["xy_units"] = xy_units
+    if key == "external":
+        # Boann 14.12.1: the external solver is not one of Boann's engines, so Boann cannot vouch
+        # for its result the way a built-in run's mass log and clip accounting do. Record loudly in
+        # run.json (manifest_warnings surfaces external_unverified) when the plugin returned no
+        # stats at all, when it reported no mass-balance accounting, or when its peak-depth grid
+        # holds non-finite or negative values, so an external run cannot quietly understate (or
+        # fabricate) the hazard. These are warnings, not stops, to match how a built-in diverged
+        # run is recorded, and so the plugin's outputs and run.json are still written for review.
+        unverified = []
+        if not stats.get("engine") and not stats.get("mass_error_m3") and len(stats) <= 4:
+            # only the four keys this function just set (boann_version/solver/z_units/xy_units)
+            unverified.append("the external solver returned no run statistics: Boann has no mass "
+                              "balance, timing or grid accounting to confirm the result")
+        root = result_root(par_path)
+        has_mass = (stats.get("mass_error_m3") is not None) or os.path.isfile(root + ".mass")
+        if not has_mass:
+            unverified.append("the external solver reported no mass balance: Boann cannot confirm "
+                              "the result conserves water (return mass_error_m3 in run_par's stats "
+                              "or write a .mass log beside the grids)")
+        if os.path.isfile(root + ".max"):
+            try:
+                import numpy as _np
+                a = outputs.read_grid(root + ".max")[0]
+                n_inf = int(a.size - int(_np.isfinite(a).sum()) - int(_np.isnan(a).sum()))
+                if n_inf:
+                    unverified.append("the external solver's peak-depth grid holds {} non-finite "
+                                      "value(s) (the run diverged): the result is not usable"
+                                      .format(n_inf))
+                else:
+                    finite = a[_np.isfinite(a)]
+                    if finite.size and float(finite.min()) < 0.0:
+                        unverified.append("the external solver's peak-depth grid holds negative "
+                                          "depths (min {:.3g} m): the result is not physical"
+                                          .format(float(finite.min())))
+            except (OSError, ValueError) as e:
+                unverified.append("Boann could not read the external solver's peak-depth grid to "
+                                  "check it ({})".format(e))
+        if unverified:
+            stats["external_unverified"] = list(unverified)
+            for m in unverified:
+                out("warning: " + m)
     if stats_json:
         with open(stats_json, "w", encoding="utf-8") as f:
             json.dump(stats, f, indent=2, default=str)

@@ -25,12 +25,14 @@ DRY=0
 SKIP_BUILD=0
 NO_PUSH=0
 NO_OPENMP=0
+ALLOW_BRANCH=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --skip-build) SKIP_BUILD=1 ;;
     --no-push) NO_PUSH=1 ;;
     --no-openmp) NO_OPENMP=1 ;;
+    --allow-branch) ALLOW_BRANCH=1 ;;
     -h|--help)
       sed -n '2,20p' "$0"
       exit 0
@@ -60,7 +62,16 @@ echo "Boann ${VERSION} -> tag ${TAG}"
 # --- hygiene -----------------------------------------------------------------
 branch="$(git rev-parse --abbrev-ref HEAD)"
 if [[ "$branch" != "main" ]]; then
-  echo "warning: on branch '${branch}', expected main" >&2
+  # A release is cut from main; cutting it from another branch tags a tree that is not what
+  # origin/main holds (and `git push origin HEAD` below would push to that branch, not main).
+  # Refuse loudly rather than warn, unless the operator takes responsibility with --allow-branch.
+  if [[ "$ALLOW_BRANCH" -eq 1 || "$DRY" -eq 1 ]]; then
+    echo "warning: on branch '${branch}', expected main" >&2
+  else
+    echo "refusing to release from branch '${branch}'; releases are cut from main. Check out main" >&2
+    echo "(or pass --allow-branch if you are certain this branch is the release tree)." >&2
+    exit 1
+  fi
 fi
 if [[ "$DRY" -eq 0 ]]; then
   if [[ -n "$(git status --porcelain)" ]]; then
@@ -69,7 +80,7 @@ if [[ "$DRY" -eq 0 ]]; then
     exit 1
   fi
   run git fetch origin main
-  if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+  if [[ "$ALLOW_BRANCH" -eq 0 && "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
     echo "HEAD is not origin/main; checkout and pull main first" >&2
     exit 1
   fi
@@ -99,6 +110,31 @@ else
   echo "skipping build (--skip-build)"
 fi
 run python3 tools/write_prebuilt_hashes.py
+
+# --- verify shipped prebuilts against HASHES.json before publishing ----------
+# The loader refuses a prebuilt whose bytes do not match the folder's HASHES.json; assert here,
+# with the loader's own gate, that every shipped binary for this platform verifies, so a release
+# cannot ship a prebuilt the installed package would then refuse (or, worse, a stale manifest).
+run python3 - <<'PY'
+import os
+from boann.hydro import backends
+d = os.path.join(backends.PREBUILT_DIR, backends.platform_tag())
+hashes = backends._prebuilt_hashes()
+libs = []
+if os.path.isdir(d):
+    libs = [os.path.join(d, n) for n in sorted(os.listdir(d))
+            if n.endswith((".so", ".dylib", ".dll"))]
+if not libs:
+    print("no prebuilt libraries for", backends.platform_tag(), "- nothing to verify")
+else:
+    if not isinstance(hashes, dict):
+        raise SystemExit("HASHES.json is {!r}, not a manifest, after write_prebuilt_hashes.py"
+                         .format(hashes))
+    for p in libs:
+        if not backends._prebuilt_verified(p, log=lambda m: None):
+            raise SystemExit("shipped prebuilt does NOT verify against HASHES.json: " + p)
+        print("verified", os.path.basename(p))
+PY
 
 # --- FILES.json (does not include prebuilt/; still refresh source hashes) ----
 run python3 - <<'PY'
