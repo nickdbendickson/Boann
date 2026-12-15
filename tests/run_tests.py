@@ -71,7 +71,34 @@ def main(argv):
                 traceback.print_exc()
     print("\n{} passed, {} skipped, {} failed{}".format(
         ran, skipped, failed, "" if n == 1 else " (shard {}/{})".format(k, n)))
-    return 1 if failed else 0
+    if failed:
+        return 1
+    # M9 (audit 2026-12-15): an execution floor. A safety engine's CI must actually build and run
+    # the solvers, not report green because every test silently skipped (no C++ compiler, no GPU,
+    # a broken import). Set DAMSAFETY_TEST_FLOOR in CI to the number of tests the job is expected to
+    # run. A full run (no name filter) is always held to the floor. A FILTERED run (a name filter,
+    # e.g. a backend-specific job `run_tests.py opencl`) is held to it only when the env is set
+    # explicitly -- so such a job fails if the driver is missing and every matching test skipped,
+    # instead of passing on zero runs -- while a developer's ad-hoc filtered run with no floor set
+    # still exits 0 on all-skips. Sharded CI jobs set a per-shard floor.
+    floor_env = os.environ.get("DAMSAFETY_TEST_FLOOR")
+    floor = 0
+    if floor_env is not None:
+        try:
+            floor = int(floor_env)
+        except ValueError:
+            floor = 0
+    if (not want) or (floor_env is not None):
+        if ran == 0:
+            print("ERROR: no tests ran (every matching test was skipped or not collected)",
+                  flush=True)
+            return 1
+        if ran < floor:
+            print("ERROR: only {} tests ran, below the floor of {} (DAMSAFETY_TEST_FLOOR); the "
+                  "suite may be skipping work it should do (missing compiler/GPU/dependency)".format(
+                      ran, floor), flush=True)
+            return 1
+    return 0
 
 
 if __name__ == "__main__":

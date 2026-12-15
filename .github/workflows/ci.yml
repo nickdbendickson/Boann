@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -31,7 +32,10 @@ jobs:
           key: mf-${{ runner.os }}-${{ matrix.shard }}-${{ hashFiles('boann/hydro/*.cpp', 'boann/hydro/*.h', 'boann/hydro/backends.py') }}
           restore-keys: mf-${{ runner.os }}-${{ matrix.shard }}-
       - run: pip install numpy scipy
+      # DAMSAFETY_TEST_FLOOR fails the job if too few tests actually run (missing compiler etc.)
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
+        env:
+          DAMSAFETY_TEST_FLOOR: "30"
   linux-gdal:
     # Pinned to 24.04 (GDAL 3.8 / PROJ 9.4) on purpose: the CRS tests check
     # Boann's ESRI-code table against PROJ's registry and are documented as
@@ -47,6 +51,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -64,6 +69,27 @@ jobs:
       - run: pip install "numpy<2" scipy setuptools wheel
       - run: pip install --no-build-isolation "gdal==$(gdal-config --version)"
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/2
+        env:
+          DAMSAFETY_TEST_FLOOR: "30"
+  linux-opencl:
+    # PoCL is a CPU OpenCL device, so the OpenCL path runs with no GPU. Real GPU OpenCL is still
+    # optional / out of band for GitHub-hosted runners.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
+      - run: clinfo | head -n 40 || true
+      - run: pip install numpy
+      # Floor of 5: one OpenCL test needs no device; requiring 5 fails when PoCL exposes nothing.
+      - run: python tests/run_tests.py opencl
+        env:
+          DAMSAFETY_TEST_FLOOR: "5"
   macos:
     strategy:
       fail-fast: false
@@ -75,6 +101,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -85,12 +112,15 @@ jobs:
           restore-keys: mf-${{ runner.os }}-${{ matrix.shard }}-
       - run: pip install numpy scipy
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
+        env:
+          DAMSAFETY_TEST_FLOOR: "30"
   windows-oldpython:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.9"
@@ -109,6 +139,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -120,3 +151,5 @@ jobs:
       - run: pip install numpy scipy
       - run: g++ --version
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
+        env:
+          DAMSAFETY_TEST_FLOOR: "30"

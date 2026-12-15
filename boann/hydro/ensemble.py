@@ -334,7 +334,15 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     par = read_par(case)
     crs = outputs.case_crs(par, base)
     os.makedirs(out_dir, exist_ok=True)
+    # A member whose solver diverges completes without raising (FV/ACC write NaN over the blown-up
+    # region) and its peak grid was silently coerced to 0 = dry, biasing exceedance probability
+    # DOWN -- the hazard-understating direction (Boann audit M4). Gate each member: drop one whose
+    # mass balance is non-finite or over MASS_TOL of its water budget, record why, and build the
+    # maps only from the members that passed. A dropped member counts in neither direction.
+    MASS_TOL = 0.05
     peaks, arrs, info, grid, hz = [], [], [], None, []
+    valid = None
+    dropped = []
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
         p = write_member(case, m, folder)
@@ -347,30 +355,57 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         elif grid[0] != mx.shape:
             raise EnsembleError("member {} wrote a {} grid, the first a {}".format(
                 m["name"], mx.shape, grid[0]))
-        peaks.append(np.nan_to_num(mx, nan=0.0))
+        held_m = (float(st.get("injected_m3") or 0.0) + float(st.get("rain_m3") or 0.0)
+                  + float(st.get("initial_volume_m3") or 0.0))
+        me = st.get("mass_error_m3")
+        reason = None
+        if me is None or not np.isfinite(float(me)):
+            reason = "the mass balance is not a finite number (the run diverged)"
+        elif held_m > 0 and abs(float(me)) > MASS_TOL * held_m:
+            reason = ("mass error {:.3g} m3 is over {:.0f}% of the {:.3g} m3 water budget".format(
+                float(me), 100.0 * MASS_TOL, held_m))
+        pk = np.nan_to_num(mx, nan=0.0)
+        info.append({"name": m["name"], "settings": {k2: v for k2, v in m.items() if k2 != "name"},
+                     "case": p, "wall_s": st.get("wall_s"),
+                     "reservoir_peak_m3s": st.get("reservoir_peak_m3s"),
+                     "reservoir_peak_h": st.get("reservoir_peak_h"),
+                     "mass_error_m3": me, "dropped": reason,
+                     "wet_area_m2": float(np.count_nonzero(pk > outputs.DRY)) * dx * dx})
+        if reason is not None:
+            dropped.append(m["name"])
+            say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
+            continue
+        if valid is None:
+            valid = np.isfinite(mx)
+        peaks.append(pk)
         vp = os.path.join(folder, "results", "run.maxVc")
         if os.path.isfile(vp):
             dvp = os.path.join(folder, "results", "run.maxDV")
             dv = outputs.read_grid(dvp)[0] if os.path.isfile(dvp) else None
             hz.append(arr_classes(mx, outputs.read_grid(vp)[0], dv))
         arrs.append(np.where(np.isfinite(ar) & (ar >= 0), ar, np.inf))
-        info.append({"name": m["name"], "settings": {k2: v for k2, v in m.items() if k2 != "name"},
-                     "case": p, "wall_s": st.get("wall_s"),
-                     "reservoir_peak_m3s": st.get("reservoir_peak_m3s"),
-                     "reservoir_peak_h": st.get("reservoir_peak_h"),
-                     "mass_error_m3": st.get("mass_error_m3"),
-                     "wet_area_m2": float(np.count_nonzero(peaks[-1] > outputs.DRY)) * dx * dx})
+    if not peaks:
+        raise EnsembleError("every member diverged (non-finite or large mass error); no maps "
+                            "written. Narrow the parameter ranges or check the case")
+    if dropped:
+        say("{} of {} members diverged and were dropped: {}".format(
+            len(dropped), len(members), ", ".join(dropped)))
+    n_used = len(peaks)
     shape, xll, yll, dx = grid
     P = np.stack(peaks)
     A = np.stack(arrs)
-    valid = np.isfinite(outputs.read_grid(os.path.join(out_dir, members[0]["name"], "results",
-                                                       "run.max"))[0])
     written = []
 
     def tif(name, a, units, desc):
         path = os.path.join(out_dir, "ensemble_{}.tif".format(name))
+        # record how many members this map was built from AND how many diverged and were dropped,
+        # so a map made from a subset of the scenarios is self-documenting -- a reader of the .tif
+        # alone can see the tail may be under-sampled, not just a reader of the run log (audit
+        # follow-up 2026-12-15).
         outputs.write_geotiff(path, np.where(valid, a, np.nan), xll, yll, dx, crs, units=units,
-                              description=desc, metadata={"members": len(members)})
+                              description=desc,
+                              metadata={"members": n_used, "members_total": len(members),
+                                        "members_dropped": len(dropped)})
         written.append(path)
 
     for d in depths:
@@ -382,10 +417,10 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     tif("peak_depth_max", P.max(axis=0), "m", "largest peak depth of any member")
     A_sorted = np.sort(A, axis=0)        # "lower" percentile, any NumPy (inf sorts last)
     for q in (10, 50, 90):
-        a = A_sorted[int(math.floor((len(members) - 1) * q / 100.0))]
+        a = A_sorted[int(math.floor((n_used - 1) * q / 100.0))]
         tif("arrival_p{}".format(q), np.where(np.isfinite(a), a, np.nan), "h",
             "P{} of arrival time over the members (never = no data)".format(q))
-    if len(hz) == len(members):
+    if len(hz) == n_used:
         H = np.stack(hz)
         for k in (3, 4, 5, 6):
             tif("hazard_ge_H{}".format(k), np.mean(H >= k, axis=0), "1",
@@ -393,11 +428,13 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         tif("hazard_max", H.max(axis=0).astype(np.float64), "1",
             "highest ARR 2019 hazard class of any member (0 dry, 1-6 = H1-H6)")
     summary = {"case": case, "solver": solver, "members": info, "depths_m": list(depths),
+               "members_used": n_used, "members_dropped": dropped,
                "crs": crs.as_dict(), "outputs": [{"path": w, "sha256": outputs.sha256(w)}
                                                  for w in written]}
     js = os.path.join(out_dir, "ensemble.json")
     with open(js, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1, default=str)
-    say("ensemble of {} members written to {}".format(len(members), out_dir))
+    say("ensemble of {} members ({} used) written to {}".format(
+        len(members), n_used, out_dir))
     summary["_path"] = js
     return summary
