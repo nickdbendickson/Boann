@@ -23,6 +23,27 @@ be read as 10 m); reproject to a metre system first. Details in
 [boann/grid/README.md](boann/grid/README.md). `boann/FILES.json` lists every file's sha256 and
 the version, so a vendored copy can be checked.
 
+## Tests
+
+`python3 tests/run_tests.py [substring ...]` runs every `tests/test_*.py`. A test that cannot run
+here (no C++ compiler, no Metal GPU, no GDAL) skips and says why. The macOS runner has a real
+Metal device, so the Metal-versus-CPU tests (`test_boann_metal_*.py`) run there; no CI runner has
+an OpenCL device, so OpenCL is only covered by tests that do not need one.
+
+Most engine tests were ported from the Runner's `DamSafety_Runner/tests/` (culverts, bridges,
+structures, breaklines, sub-grid structures, losses, rain, restart, outputs and more), with the
+Runner's registry decorators replaced by plain `test_*` functions. These cases are not ported on
+purpose, because what they test is not in Boann:
+
+| Runner test | Why it is not here |
+| --- | --- |
+| LISFLOOD cases (`core/lisflood.py`, the `NDBREACH_LISFLOOD` binary) | A different solver, not part of Boann. |
+| `test_boannmesh` | The Runner's mesh generation and its project plumbing. |
+| `test_boann_one_copy` | The Runner's check that one copy of Boann is vendored. |
+| `test_v3121_boann_default` | The Runner's default-engine choice. |
+| `test_v3153_boann_breaklines`, `test_v3154_boann_breakline_runner` | The Runner's layer reading and crest sampling. The engine side is covered here by `test_boann_breakline_thin_fill` (a breach held behind a fill thinner than the cell) and `test_boann_breakline_units` (the 14.1.0 unit warnings and stops). |
+| `test_boann_culvert_links` | The Runner's culvert planning. The engine side, a link holding the pool a cut would drain, is `test_boann_culvert_link_pool`. |
+
 ## License
 
 Copyright (c) 2026 Nicholas Bendickson. All rights reserved. Boann is proprietary software: no use,
