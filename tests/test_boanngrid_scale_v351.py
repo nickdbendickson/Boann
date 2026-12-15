@@ -15,7 +15,6 @@ code is checked against them on small grids (no flood engine, no LISFLOOD-FP).""
 # Not ported (each starts the Runner's engine programs through core/lisflood.py and solve_gate.py):
 #   smoke_skips_every_in_process_engine_without_starting_a_program
 #   smoke_still_checks_a_real_program_and_a_py_outside_the_plugin
-import os
 from collections import deque
 
 import numpy as np
@@ -30,8 +29,6 @@ from common import Skip
 
 
 def _need_cpu_build():
-    if os.name == "nt":
-        raise Skip("the BoannGrid CPU build is not made on Windows")
     if not mfb.find_compiler():
         raise Skip("no C++ compiler for the BoannGrid CPU build")
 

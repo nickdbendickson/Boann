@@ -41,8 +41,6 @@ STDLIB_OK = {"argparse", "ast", "codecs", "ctypes", "ctypes.util", "dataclasses"
 def _need_cpu_build():
     if mfb.prebuilt_available():
         return
-    if os.name == "nt":
-        raise Skip("the engine's CPU build is not made on Windows (a release ships it prebuilt)")
     if not mfb.find_compiler():
         raise Skip("no C++ compiler for the engine's CPU build")
 
@@ -165,3 +163,20 @@ def test_boann_cli_solver_words_and_sgc_retired():
         assert os.path.isfile(os.path.join(tmp, "legacy", "results", "run.max"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_run_summary_names_a_result_on_another_drive():
+    """The run summary prints each result relative to the current folder; on Windows a result on
+    another drive (os.path.relpath raises ValueError) is printed whole instead of stopping the run
+    after it has finished (found by the Windows CI job: D: checkout, C: temp folder)."""
+    real = os.path.relpath
+
+    def other_drive(path, start=os.curdir):
+        raise ValueError("path is on mount 'C:', start on mount 'D:'")
+    cli.os.path.relpath = other_drive
+    try:
+        p = os.path.join(os.path.abspath(os.sep), "elsewhere", "run.max")
+        assert cli._shown(p) == os.path.abspath(p), cli._shown(p)
+    finally:
+        cli.os.path.relpath = real
+    assert cli._shown(os.path.join("res", "run.max")) == os.path.join("res", "run.max")
