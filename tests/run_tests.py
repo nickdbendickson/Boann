@@ -40,7 +40,28 @@ def main(argv):
                 print("FAIL  " + full, flush=True)
                 traceback.print_exc()
     print("\n{} passed, {} skipped, {} failed".format(ran, skipped, failed))
-    return 1 if failed else 0
+    if failed:
+        return 1
+    # M9 (audit 2026-12-15): an execution floor. A safety engine's CI must actually build and run
+    # the solvers, not report green because every test silently skipped (no C++ compiler, no GPU,
+    # a broken import). A full run (no name filter) must execute at least this many tests; set
+    # DAMSAFETY_TEST_FLOOR in CI to the number the job is expected to run. 0 (the default) only
+    # guards against nothing running at all.
+    if not want:
+        floor = 0
+        try:
+            floor = int(os.environ.get("DAMSAFETY_TEST_FLOOR", "0"))
+        except ValueError:
+            pass
+        if ran == 0:
+            print("ERROR: no tests ran (every test was skipped or not collected)", flush=True)
+            return 1
+        if ran < floor:
+            print("ERROR: only {} tests ran, below the floor of {} (DAMSAFETY_TEST_FLOOR); the "
+                  "suite may be skipping work it should do (missing compiler/GPU/dependency)".format(
+                      ran, floor), flush=True)
+            return 1
+    return 0
 
 
 if __name__ == "__main__":

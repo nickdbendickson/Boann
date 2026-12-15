@@ -54,7 +54,8 @@ compile smoke so a PATH stub without headers is skipped); it is compiled once in
 **As a program of its own (Runner 3.62.0, Boann 1.0.0)** - no QGIS, only Python 3 and numpy:
 
 ```
-python3 boann.py run DECK.par [--solver acc|fv|fv2|dg2|subfv|nit] [--backend auto|metal|cpu]
+python3 boann.py run DECK.par [--solver acc|accq|fv|fv2|fvq|dg2|subfv|nit]
+                              [--backend auto|metal|cpu|opencl]
                               [--no-limiter] [--progress] [--quiet] [--stats-json stats.json]
                               [--profile]
 python3 boann.py run CASE.toml [--solver ...] [--backend ...]   # a TOML case (Boann 10.1.0)

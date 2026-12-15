@@ -8,7 +8,9 @@ dynamic = ["version"]
 description = "Boann: a 2-D flood engine (local inertial, HLLC finite volume, DG2, sub-grid) on Metal, OpenCL and the CPU"
 requires-python = ">=3.9"
 license = {file = "LICENSE"}
-dependencies = ["numpy"]
+# upper bound: a new numpy major can change or remove API without notice, and this is a
+# safety-critical engine -- a major bump should be tested, not picked up silently (audit I3)
+dependencies = ["numpy>=1.21,<3"]
 
 [project.scripts]
 boann = "boann.hydro.cli:main_entry"

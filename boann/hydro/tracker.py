@@ -128,7 +128,9 @@ class Tracker(object):
         self.nc = None
         if "nc" in self.products:
             si = float(saveint) if saveint and 0.0 < float(saveint) <= self.sim else None
-            self.ncint = _num(par, "ncint", si or max(self.dt, self.sim / FRAME_TARGET))
+            # clamp to > 0 as sampleint is (self.dt): a deck ncint <= 0 would spin the frame loop
+            # (while t >= next_frame: next_frame += ncint) forever (Boann audit L7)
+            self.ncint = max(_num(par, "ncint", si or max(self.dt, self.sim / FRAME_TARGET)), 1e-6)
             self.next_frame = 0.0
             self.nc_path = root + "_results.nc"
             fixed = [(name, units, desc, None) for ext, name, units, desc in outputs.GRIDS
@@ -352,6 +354,30 @@ class Tracker(object):
             self.written.append(self.nc_path)
             out["netcdf_path"] = self.nc_path
         return out
+
+    def abort(self):
+        """Failure or cancel path: drop any open NetCDF handle without writing the fixed grids,
+        and remove the partial file. A frame file is only complete once ``finish`` has written
+        the fixed grids and the record count, so one left open here reads as empty; removing it
+        keeps an aborted run from leaving a result that looks finished. Safe to call when nothing
+        was opened or after ``finish`` (which clears the handle)."""
+        nc = getattr(self, "nc", None)
+        if nc is None:
+            return
+        f = getattr(nc, "f", None)
+        if f is None:
+            return                      # already closed by finish(): the file is a real product
+        try:
+            f.close()
+        except OSError:
+            pass
+        nc.f = None
+        p = getattr(nc, "path", None)
+        if p:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
 
 def _write_csv(path, cols, rows):

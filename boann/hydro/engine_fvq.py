@@ -463,6 +463,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
 
     deck = Deck(par_path)
     deck.boann_par_path = os.path.abspath(par_path)
+    bl.enforce_si(deck.par, os.path.dirname(deck.boann_par_path))   # SI gate: not CLI-only (L1)
     rough.refuse(deck, "Boann quadtree FV1 (fvq)")
     rough.refuse_visc(deck.par, "Boann quadtree FV1 (fvq)")
     if "qt_levels" in deck.par and deck.par["qt_levels"] is not True:

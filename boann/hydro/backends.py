@@ -28,6 +28,7 @@ outflow and clipped totals are summed per SIMD group before rounding, so they ca
 rounding unit."""
 import ctypes
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -397,7 +398,43 @@ def _cache_dir():
             d = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
                              "DamSafety", "metalflood")
     os.makedirs(d, exist_ok=True)
+    try:
+        # user-private: a cached file here is machine code loaded with CDLL, so keep other users
+        # on the machine from planting one Boann would load (L2; best-effort, a no-op on Windows)
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
     return d
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _cache_verified(path):
+    """True if `path`'s bytes match the hash Boann wrote beside it when it built the library. A
+    cached CPU library is native code loaded with CDLL, so its contents are bound to a hash rather
+    than trusted by filename alone (L2). A missing or stale sidecar -- an older cache, or a file
+    swapped or truncated under the expected name -- fails, so the library is rebuilt, not loaded."""
+    try:
+        with open(path + ".sha256") as f:
+            want = f.read().strip()
+        return bool(want) and _sha256_file(path) == want
+    except OSError:
+        return False
+
+
+def _write_cache_hash(path):
+    """Record `path`'s content hash beside it, so a later run can verify the bytes before loading."""
+    try:
+        with open(path + ".sha256", "w") as f:
+            f.write(_sha256_file(path))
+    except OSError:
+        pass
 
 
 # -- profile ------------------------------------------------------------------------------
@@ -833,6 +870,35 @@ def prebuilt_available(spec=FV_SPEC):
                for omp in (True, False))
 
 
+def _prebuilt_hashes():
+    """{filename: sha256} from the prebuilt folder's HASHES.json for this platform, or None when a
+    release shipped none. A release that signs and records its binaries (produced by the release
+    workflow, outside this standalone package) drops a HASHES.json beside them; one that does not
+    leaves prebuilt binaries trusted as the package contents, as before (M7)."""
+    path = os.path.join(PREBUILT_DIR, platform_tag(), "HASHES.json")
+    try:
+        with open(path) as f:
+            return {str(k): str(v).strip().lower() for k, v in json.load(f).items()}
+    except (OSError, ValueError):
+        return None
+
+
+def _prebuilt_verified(path, log=None):
+    """M7: a shipped prebuilt library is loaded as native code, so when the folder carries a
+    HASHES.json its bytes must match the recorded hash first. No manifest means trust the package
+    (unchanged behaviour); a file missing from the manifest, or not matching it, is refused."""
+    hashes = _prebuilt_hashes()
+    if hashes is None:
+        return True
+    want = hashes.get(os.path.basename(path))
+    if want and _sha256_file(path) == want:
+        return True
+    if log:
+        log("Not using prebuilt {}: absent from HASHES.json or does not match it.".format(
+            os.path.basename(path)))
+    return False
+
+
 def _loads(path, log=None):
     """True when the library opens here (a prebuilt OpenMP build needs the OpenMP runtime, which a
     computer may lack: the one-core build is the fallback)."""
@@ -866,20 +932,25 @@ def build_cpu_library(spec=FV_SPEC, log=None):
     kinds = [True, False] if _openmp_wanted() else [False]
     for omp in kinds:
         p = os.path.join(PREBUILT_DIR, platform_tag(), cpu_library_name(spec, ext, omp))
-        if os.path.isfile(p) and _loads(p, log):
+        if os.path.isfile(p) and _prebuilt_verified(p, log) and _loads(p, log):
             return p
     cxx = find_compiler()
     err = ""
     for omp in kinds:
         out = os.path.join(_cache_dir(), cpu_library_name(spec, ext, omp))
         if os.path.isfile(out):
-            if _loads(out, log):
+            if _cache_verified(out) and _loads(out, log):
                 return out
             # Boann 6.9.1: a build that does not open (an earlier Windows build that needs the
-            # compiler's runtime DLLs) is built again, not handed to ctypes to fail on every run
-            try:
-                os.remove(out)
-            except OSError:
+            # compiler's runtime DLLs) is built again, not handed to ctypes to fail on every run.
+            # Also here: an unverified file (older cache without a sidecar, or one swapped under the
+            # expected name) is dropped rather than loaded as native code (L2).
+            for stale in (out, out + ".sha256"):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    pass
+            if os.path.isfile(out):
                 continue
         # this compiler has no OpenMP: do not retry each run, unless the ways to ask for it have
         # changed since (a libomp installed later)
@@ -906,6 +977,7 @@ def build_cpu_library(spec=FV_SPEC, log=None):
                                universal_newlines=True)
             if r.returncode == 0 and _loads(tmp, log):
                 os.replace(tmp, out)
+                _write_cache_hash(out)              # bind the bytes for a later run to verify (L2)
                 return out
             os.remove(tmp)
             err = r.stdout[-3000:] if r.returncode else (

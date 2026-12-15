@@ -70,7 +70,11 @@ def test_names_no_other_flood_model():
             continue
         for n, line in enumerate(open(path, encoding="utf-8", errors="replace"), 1):
             toks = re.findall(r"[a-z0-9]+", line.lower())
-            words = set(toks) | {a + b for a, b in zip(toks, toks[1:])}
+            # single tokens, adjacent pairs and adjacent triples, so a name split across two or
+            # three tokens (spaces, hyphens, underscores or digits between) is still caught (I2)
+            words = (set(toks)
+                     | {a + b for a, b in zip(toks, toks[1:])}
+                     | {a + b + c for a, b, c in zip(toks, toks[1:], toks[2:])})
             for w in words:
                 if hashlib.sha256(w.encode()).hexdigest()[:16] in BANNED:
                     bad.append("{}:{}".format(os.path.relpath(path, PKG), n))

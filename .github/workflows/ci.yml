@@ -12,11 +12,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install numpy
+      # DAMSAFETY_TEST_FLOOR makes a full run fail if fewer than this many tests actually execute,
+      # so a missing C++ compiler (every solver test skipped) can no longer pass as green (M9).
       - run: python tests/run_tests.py
+        env:
+          DAMSAFETY_TEST_FLOOR: "100"
   linux-gdal:
     # Pinned to 24.04 (GDAL 3.8 / PROJ 9.4) on purpose: the CRS tests check
     # Boann's ESRI-code table against PROJ's registry and are documented as
@@ -27,6 +32,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -39,23 +45,45 @@ jobs:
       - run: pip install "numpy<2" setuptools wheel
       - run: pip install --no-build-isolation "gdal==$(gdal-config --version)"
       - run: python tests/run_tests.py
+        env:
+          DAMSAFETY_TEST_FLOOR: "100"
+  linux-opencl:
+    # I1: give the OpenCL backend CI coverage. PoCL is a CPU OpenCL device, so the OpenCL path
+    # runs on a runner with no GPU; without it test_boann_opencl.py only ever skips.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
+      - run: clinfo | head -n 40 || true
+      - run: pip install numpy
+      - run: python tests/run_tests.py opencl
   macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: pip install numpy
       - run: python tests/run_tests.py
+        env:
+          DAMSAFETY_TEST_FLOOR: "100"
   windows-oldpython:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.9"

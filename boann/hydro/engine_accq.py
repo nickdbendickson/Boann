@@ -554,6 +554,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
         if log:
             log(msg)
     d = e9.Deck(par_path)
+    dio.enforce_si(d.par, d.wd)                          # SI gate: not CLI-only (L1)
     refuse(d)
     e9.roughness.refuse(d, "Boann quadtree ACC (accq)")
     for n in d.notes:
