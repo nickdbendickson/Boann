@@ -85,7 +85,7 @@
   "hydro/nit_tables.py": "140934c9611656ab277e4a3b2ccfd76c28bbb09c6f2983fd023b7922289bb1dd",
   "hydro/nit_terrain.py": "89d1dc8ab39527366bf5a1f3b4503ba6404b4cfc6472b3ec4a0abd24359d32ad",
   "hydro/ocl_shim.h": "90a1be6f80235ebf04bfec1e7883eca342c63316a12fc9623ea7bb19074c6fe6",
-  "hydro/opencl_backend.py": "d793e9aa33ba3cfcb00eb5f6ba49fe7bd8d274fcbaa531b833641e67825c1ff0",
+  "hydro/opencl_backend.py": "c0d04dacdcd278d0476549b5e98f20f2d1e3b35f906b03730614f1bf2e925c09",
   "hydro/outputs.py": "15c84591b671af1123a0d85742daa85aad3e5f5d33cb6d39b88bd415fbacb5c1",
   "hydro/qtbuild.py": "93f7885adc4026f2e0f6bbf04ce73254dfd150be682919a5c5906009d92fef35",
   "hydro/qtmesh.py": "600513351017400512c73ed8a5f1ddd142b518bb8854a3720697bb2cbbdaea77",
@@ -100,6 +100,6 @@
   "hydro/subgrid.py": "2b784500e21f294b5faeb012ce01855631ea6697df530e71c8321bb0d03e7710",
   "hydro/tomldeck.py": "6ae22f1d0524ec4acb011570d7dbf7c0e50a96501a3471730b2b14f368fed534",
   "hydro/tracker.py": "3b81cdffccf6c346f2051c56bae73d5bf029e871e716af694f34b31dab3f8ef5",
-  "hydro/version.py": "3ba39eb8316345475befb17a8a2dcee29ee0d130a2bb87601b58d3c1aec3de27"
+  "hydro/version.py": "546212a368d6be879edcdd78de85a9e25523f6628590f203576c29eed23c0c6e"
  }
 }
