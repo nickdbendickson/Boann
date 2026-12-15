@@ -1,0 +1,65 @@
+# Embedding Boann
+
+Contract for a library caller (`from boann import run_par` or `boann.hydro.cli.run` /
+`engine_*.run_par`). The CLI applies the same rules.
+
+## SI and units
+
+Every engine `run_par` calls `deckio.enforce_si` before the solver. A case whose CRS is in feet or
+degrees, or whose grid units are declared in feet, raises `EngineError`. Supply metre grids and a
+metre CRS (for example `crs EPSG:26914`), and declare `z_units metres` / `xy_units metres` when
+you stamp units into the deck. Do not rely on the CLI alone: a direct `python -m
+boann.hydro.engine_fv case.par` gets the same stop.
+
+## Solvers and backends
+
+Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
+`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it).
+
+**Optional external solver** (`--solver external` / `plugin` / `optional`): this package does not
+ship third-party binaries. To bind one (including a LISFLOOD / `NDBREACH_LISFLOOD` installation),
+set `DAMSAFETY_EXTERNAL_SOLVER` to an importable module that exports `run_par` (and typically
+`NAME` / `VERSION`). Without that env var, `--solver external` raises a clear optional-solver
+message instead of “unknown solver”. The `boann/` tree never names other flood models; this
+document is the place that does.
+
+## Cache and integrity
+
+- Compiled CPU kernels: `DAMSAFETY_MF_CACHE` (default under `~/.cache/DamSafety/metalflood` or the
+  macOS Library Caches path). Entries are named by a content hash of the kernel sources; a
+  `.sha256` sidecar is verified before `CDLL` load.
+- Culvert rating tables: same cache root, also content-hashed.
+- Optional prebuilt libraries under `boann/hydro/prebuilt/<platform>/`: when that folder has a
+  `HASHES.json` (written by `tools/write_prebuilt_hashes.py` at release), each library must match
+  before load. Absent `HASHES.json` keeps the older “trust the package” behaviour.
+
+## Cancel, restart, products
+
+- Pass `cancel=callable` returning true to stop a run; engines raise `Cancelled` and
+  `Tracker.abort()` drops a half-written NetCDF that this run created. A **resumed** NetCDF (from
+  a restart checkpoint) is kept so earlier frames are not destroyed.
+- Restart: `restartint` / `restartfile` / `boann run --restart`. A resumed run is bit-for-bit the
+  uninterrupted one on the CPU build for the engines that support it.
+- Products (`outputs` / `--outputs`): GeoTIFF, CSV, GeoJSON, NetCDF frames. Mass balance and
+  non-finite volume errors are recorded as warnings in `run.json`.
+
+## Ensemble
+
+Diverged members (non-finite or large mass error) are dropped from percentile / exceedance maps
+rather than treated as dry. If more than `DAMSAFETY_ENSEMBLE_DROP_FRAC` (default 0.25) of the
+members drop, the ensemble refuses to write maps so a milder subset cannot silently understate
+hazard. Set the env to `1` only when you deliberately accept that.
+
+## GPU mass-balance diagnostic
+
+On Metal / OpenCL, edge and clipped volume diagnostics use fixed-point `uint32` atomics. The
+conversion saturates below `UINT_MAX` so a huge step cannot wrap to a tiny value and understate
+the diagnostic. The step accumulator can still saturate past roughly 4295 m³ of clip in one step;
+that path is a diagnostic, not the hydro solution. Prefer the CPU build when you need an exact
+mass ledger.
+
+## Version and vendoring
+
+`boann/FILES.json` lists every shipped file’s sha256 and `BOANN_VERSION`. Regenerate it when
+cutting a release (the package tests check it). Tag a release with prebuilt libraries and
+`HASHES.json` so embedders can pin a known artifact.

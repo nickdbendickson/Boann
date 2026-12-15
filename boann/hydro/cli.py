@@ -75,20 +75,41 @@ SGC_RETIRED_MSG = ("the sgc (sub-grid channels) solver was retired in Boann 8.8.
                    "subli), which keeps a coarse cell's fine terrain, or "
                    "with acc / fv on a cell fine enough to resolve the channel.")
 
+# Optional external solver: not shipped here. Decks that need one (for example a site-specific
+# binary) set DAMSAFETY_EXTERNAL_SOLVER to an importable module that exports run_par, then pass
+# --solver external. See docs/EMBEDDING.md.
+EXTERNAL_WORDS = ("external", "plugin", "optional")
+EXTERNAL_OPTIONAL_MSG = (
+    "the external solver is optional and is not shipped in this package. Set "
+    "DAMSAFETY_EXTERNAL_SOLVER to an importable module that exports run_par, or use a built-in "
+    "solver: " + ", ".join(k for k, _m, _d, _w in SOLVERS))
+
 
 def solver_key(word):
     w = str(word or "").strip().lower()
     if w in SGC_WORDS:
         raise CliError(SGC_RETIRED_MSG)
+    if w in EXTERNAL_WORDS:
+        return "external"
     k = _KEYS.get(w)
     if not k:
-        raise CliError("unknown solver {!r}; one of: {}".format(
+        raise CliError("unknown solver {!r}; one of: {} (optional: external)".format(
             word, ", ".join(k for k, _m, _d, _w in SOLVERS)))
     return k
 
 
 def solver_module(key):
-    mod = dict((k, m) for k, m, _d, _w in SOLVERS)[solver_key(key)]
+    key = solver_key(key)
+    if key == "external":
+        mod_name = (os.environ.get("DAMSAFETY_EXTERNAL_SOLVER") or "").strip()
+        if not mod_name:
+            raise CliError(EXTERNAL_OPTIONAL_MSG)
+        try:
+            return importlib.import_module(mod_name)
+        except ImportError as e:
+            raise CliError("DAMSAFETY_EXTERNAL_SOLVER={!r} could not be imported ({})".format(
+                mod_name, e))
+    mod = dict((k, m) for k, m, _d, _w in SOLVERS)[key]
     try:
         return importlib.import_module("." + mod, __package__)
     except ImportError as e:
@@ -495,6 +516,8 @@ def main(argv=None):
         for k, _m, desc, words in SOLVERS:
             print("{:<6s} {}{}\n       Runner words: {}".format(
                 k, desc, "" if k in have else " [not in this copy]", ", ".join(words)))
+        print("external  optional (not shipped); set DAMSAFETY_EXTERNAL_SOLVER to an importable "
+              "run_par module\n       words: {}".format(", ".join(EXTERNAL_WORDS)))
         return 0
     if args.cmd == "check":
         from . import available

@@ -21,28 +21,40 @@ python3 tests/run_tests.py                     # the tests
 be read as 10 m); reproject to a metre system first. Details in
 [boann/hydro/README.md](boann/hydro/README.md). The terrain conditioner is in
 [boann/grid/README.md](boann/grid/README.md). `boann/FILES.json` lists every file's sha256 and
-the version, so a vendored copy can be checked.
+the version, so a vendored copy can be checked. Embedders: see
+[docs/EMBEDDING.md](docs/EMBEDDING.md).
+
+## Optional solvers
+
+**LISFLOOD** (and other site-specific binaries) stay available as an **optional external solver**.
+This package does not ship the `NDBREACH_LISFLOOD` binary. Bind it with
+`DAMSAFETY_EXTERNAL_SOLVER=<importable module exporting run_par>` and `--solver external` (aliases:
+`plugin`, `optional`). Without that binding, the word is recognised and refused clearly. Built-in
+engines cover the default flood-hazard path. Details: [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ## Tests
 
 `python3 tests/run_tests.py [substring ...]` runs every `tests/test_*.py`. A test that cannot run
-here (no C++ compiler, no Metal GPU, no GDAL) skips and says why. The macOS runner has a real
-Metal device, so the Metal-versus-CPU tests (`test_boann_metal_*.py`) run there; no CI runner has
-an OpenCL device, so OpenCL is only covered by tests that do not need one.
+here (no C++ compiler, no Metal GPU, no GDAL) skips and says why. `BOANN_TEST_SHARD` / `--shard K/N`
+and `DAMSAFETY_TEST_FLOOR` are used by CI. The macOS runner has a real Metal device; OpenCL in CI
+uses PoCL (CPU). A real OpenCL GPU remains optional / out of band for GitHub-hosted runners.
 
 Most engine tests were ported from the Runner's `DamSafety_Runner/tests/` (culverts, bridges,
 structures, breaklines, sub-grid structures, losses, rain, restart, outputs and more), with the
 Runner's registry decorators replaced by plain `test_*` functions. These cases are not ported on
-purpose, because what they test is not in Boann:
+purpose:
 
 | Runner test | Why it is not here |
 | --- | --- |
-| LISFLOOD cases (`core/lisflood.py`, the `NDBREACH_LISFLOOD` binary) | A different solver, not part of Boann. |
+| LISFLOOD cases (`core/lisflood.py`, the `NDBREACH_LISFLOOD` binary) | Optional: not shipped here; bind with `DAMSAFETY_EXTERNAL_SOLVER` and `--solver external`. |
 | `test_boannmesh` | The Runner's mesh generation and its project plumbing. |
 | `test_boann_one_copy` | The Runner's check that one copy of Boann is vendored. |
 | `test_v3121_boann_default` | The Runner's default-engine choice. |
-| `test_v3153_boann_breaklines`, `test_v3154_boann_breakline_runner` | The Runner's layer reading and crest sampling. The engine side is covered here by `test_boann_breakline_thin_fill` (a breach held behind a fill thinner than the cell) and `test_boann_breakline_units` (the 14.1.0 unit warnings and stops). |
-| `test_boann_culvert_links` | The Runner's culvert planning. The engine side, a link holding the pool a cut would drain, is `test_boann_culvert_link_pool`. |
+| `test_v3153_boann_breaklines`, `test_v3154_boann_breakline_runner` | The Runner's layer reading and crest sampling. The engine side is covered here by `test_boann_breakline_thin_fill` and `test_boann_breakline_units`. |
+| `test_boann_culvert_links` | The Runner's culvert planning. The engine side is `test_boann_culvert_link_pool`. |
+
+Release smoke: `python3 tests/run_tests.py test_boann_release_smoke`. Prebuilt library hashes for a
+release: `python3 tools/write_prebuilt_hashes.py`.
 
 ## License
 

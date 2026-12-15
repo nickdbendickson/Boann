@@ -35,8 +35,8 @@ Boann 13.4.0, breach ensembles (a case with a reservoirfile, reservoir.py):
 """
 import csv
 import itertools
-import math
 import json
+import math
 import os
 import re
 
@@ -391,6 +391,19 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         say("{} of {} members diverged and were dropped: {}".format(
             len(dropped), len(members), ", ".join(dropped)))
     n_used = len(peaks)
+    # Soft understatement: if too many (often high-flow) members diverge, the maps are built
+    # from a milder subset. Refuse by default when more than DROP_FRAC of the members drop
+    # (DAMSAFETY_ENSEMBLE_DROP_FRAC, default 0.25). Set to 1 to keep writing maps anyway.
+    try:
+        drop_frac = float(os.environ.get("DAMSAFETY_ENSEMBLE_DROP_FRAC", "0.25"))
+    except ValueError:
+        drop_frac = 0.25
+    if len(members) >= 4 and len(dropped) > drop_frac * len(members) + 1e-12:
+        raise EnsembleError(
+            "{}/{} members diverged (over {:.0%} of the ensemble, limit DAMSAFETY_ENSEMBLE_DROP_FRAC="
+            "{:g}): maps would understate the attempted scenarios. Narrow the ranges or raise the "
+            "limit explicitly".format(len(dropped), len(members), len(dropped) / len(members),
+                                      drop_frac))
     shape, xll, yll, dx = grid
     P = np.stack(peaks)
     A = np.stack(arrs)
