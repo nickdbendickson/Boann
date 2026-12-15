@@ -444,6 +444,7 @@ class NetcdfFrames(object):
         self.frame_vars = [v[0] for v in frame_vars]
         self.fixed_vars = [v[0] for v in fixed_vars]
         self.nrec = 0
+        self.resumed = False       # True once this file carries frames from an earlier session
         crs = crs or Crs()
         x = xll + (np.arange(nx) + 0.5) * dx
         y = yll + ny * dx - (np.arange(ny) + 0.5) * dx
@@ -528,6 +529,7 @@ class NetcdfFrames(object):
             # sets nrec back to the checkpoint's count; later frames are overwritten)
             self.f = open(path, "r+b")
             self.f.seek(rec_start)
+            self.resumed = True
             return
         self.f = open(path, "wb")
         self.f.write(header(begins))
@@ -830,12 +832,20 @@ def input_files(par_path, par):
 
 def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     w = []
-    if mass_pct is not None and abs(mass_pct) > 1.0:
+    # A diverged run yields mass_pct = NaN, and abs(NaN) > 1.0 is False, so the ">1% volume error"
+    # gate below would stay silent exactly for the most broken runs (Boann audit M5). Flag a
+    # non-finite mass balance loudly instead of letting it pass.
+    if mass_pct is not None and not math.isfinite(mass_pct):
+        w.append("the mass balance is not a finite number (the run diverged): the result is not "
+                 "usable")
+    elif mass_pct is not None and abs(mass_pct) > 1.0:
         w.append("cumulative volume error {:.2f}% is over 1%".format(mass_pct))
     held = float(stats.get("injected_m3") or 0.0) + float(stats.get("rain_m3") or 0.0) + float(
         stats.get("initial_volume_m3") or 0.0)
     clip = float(stats.get("clipped_m3") or 0.0)
-    if held > 0 and clip > 0.001 * held:
+    if held > 0 and not math.isfinite(clip):
+        w.append("the clipped-water total is not a finite number (the run diverged)")
+    elif held > 0 and clip > 0.001 * held:
         w.append("{:.3g} m3 of negative depth was clipped ({:.2f}% of the water)".format(
             clip, 100.0 * clip / held))
     if not crs:

@@ -593,9 +593,9 @@ def test_boann_breach_cpu_tiles_match_the_whole_window():
         tiles = os.path.join(d, "tiles")
         shutil.copytree(d, whole, ignore=shutil.ignore_patterns("whole", "tiles", "results"))
         shutil.copytree(d, tiles, ignore=shutil.ignore_patterns("whole", "tiles", "results"))
-        with _env(DAMSAFETY_MF_SKIP="0", DAMSAFETY_MF_CPU_TILES=None, DAMSAFETY_MF_THREADS="1"):
+        with _env(DAMSAFETY_MF_SKIP="0", DAMSAFETY_MF_CPU_TILES="0", DAMSAFETY_MF_THREADS="1"):
             engine_fv.run_par(os.path.join(whole, "run.par"), backend="cpu")
-        with _env(DAMSAFETY_MF_CPU_TILES="1", DAMSAFETY_MF_THREADS="1"):
+        with _env(DAMSAFETY_MF_CPU_TILES=None, DAMSAFETY_MF_THREADS="1"):
             engine_fv.run_par(os.path.join(tiles, "run.par"), backend="cpu")
         a, b = _files(whole), _files(tiles)
         for name in ("run.max", "run.maxVc", "run.maxDV", "run.mxe", "run.bed", "run.mass",
