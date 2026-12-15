@@ -882,7 +882,8 @@ among the breach cells and their four neighbours, so it sees the pool against th
 before it overtops; a level at the crest means "fail once overtopped". The breach starts at the
 first check where the level has stood at or above `trigger_level_m` for `trigger_duration_s`
 (resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start
-breach from that time. A level never reached leaves the bed alone; the run record's breach entry
+breach from that time. A check that falls on `sim_time` counts in every solver (the FV family
+makes it after its last step). A level never reached leaves the bed alone; the run record's breach entry
 (FV family) or `breach_trigger` (ACC family) gives `triggered_at_s` (null when never met) and the
 highest level checked. After Shustikova (2020, PhD thesis, Bologna, ch. 4: levee breach on a
 threshold level held for a duration). The level-pool reservoir (`reservoirfile`) has its own

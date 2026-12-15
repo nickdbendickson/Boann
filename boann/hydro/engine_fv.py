@@ -646,6 +646,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 last_prog = now
         if lo is not None:
             loss_end()
+        if br is not None:
+            br.finish(eng, t)          # 14.13.0: a level trigger's check at sim_time
         if write_mass.last_t < t - 1e-6:
             write_mass(t)
             if br is not None:

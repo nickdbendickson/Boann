@@ -519,6 +519,14 @@ class TerrainBreach:
     def _waiting(self):
         return self.trigger is not None and self.trigger.fired_at is None
 
+    def finish(self, eng, t):
+        """At the end of the run: a level trigger still waiting gets its check at t (sim_time),
+        as the ACC engines' last bed update does, so one first met there is recorded (and cut,
+        with no time left to flow). Nothing for a breach without a trigger or one already
+        started, so those runs keep their bits."""
+        if self._waiting():
+            self.catch_up(eng, t)
+
     def _level(self, eng):
         """Highest water surface (datum) on the wet watch cells now (the bed is still z0)."""
         get = getattr(eng, "breach_depth", None)

@@ -146,3 +146,15 @@ def test_breach_trigger_bad_values_are_refused_by_both_engine_families():
                 raise AssertionError("accepted {}".format(json.dumps(bad)))
             finally:
                 shutil.rmtree(d, ignore_errors=True)
+
+
+def test_breach_trigger_first_met_at_sim_time_is_recorded_by_every_solver():
+    """Checks at 3, 6, ..., 45 s and a 42 s hold: the rule is first met at the last check, the
+    run's end. Every engine records it there (the FV family checks it after its last step, as
+    the ACC engines' last bed update does)."""
+    _need_cpu_build()
+    for kind in KINDS:
+        _b, sb, _ = _go(kind, _case(start_s=3.0, trigger_level_m=11.0, trigger_duration_s=42.0))
+        tr = _trig(kind, sb)
+        if tr["triggered_at_s"] is None or abs(tr["triggered_at_s"] - 45.0) > 1e-9:
+            raise AssertionError((kind, tr))
