@@ -62,7 +62,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
       - run: clinfo | head -n 40 || true
       - run: pip install numpy
+      # DAMSAFETY_TEST_FLOOR forces this filtered job to FAIL if fewer than this many OpenCL tests
+      # actually ran. One OpenCL test (the kernel-translation check) needs no device and always
+      # runs, so a floor of 1 would pass even when PoCL exposes no usable device; the device-gated
+      # tests number well over a dozen, so 5 requires a real device while leaving headroom for a
+      # few legitimate skips. A PoCL install failure (only the deviceless test runs) -> red.
       - run: python tests/run_tests.py opencl
+        env:
+          DAMSAFETY_TEST_FLOOR: "5"
   macos:
     runs-on: macos-latest
     steps:

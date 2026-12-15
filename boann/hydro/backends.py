@@ -874,13 +874,20 @@ def _prebuilt_hashes():
     """{filename: sha256} from the prebuilt folder's HASHES.json for this platform, or None when a
     release shipped none. A release that signs and records its binaries (produced by the release
     workflow, outside this standalone package) drops a HASHES.json beside them; one that does not
-    leaves prebuilt binaries trusted as the package contents, as before (M7)."""
+    leaves prebuilt binaries trusted as the package contents, as before (M7).
+
+    Returns the dict, or None when NO manifest was shipped (trust the package, the backward-
+    compatible case), or the string "corrupt" when a manifest IS present but cannot be read or
+    parsed -- the two must not be conflated, since treating an unreadable manifest as 'no manifest'
+    would silently turn verification off exactly when a release meant it on (audit follow-up)."""
     path = os.path.join(PREBUILT_DIR, platform_tag(), "HASHES.json")
+    if not os.path.isfile(path):
+        return None                      # no manifest shipped: trust the package (unchanged, M7)
     try:
         with open(path) as f:
             return {str(k): str(v).strip().lower() for k, v in json.load(f).items()}
     except (OSError, ValueError):
-        return None
+        return "corrupt"                 # present but unreadable: do NOT fall back to silent trust
 
 
 def _prebuilt_verified(path, log=None):
@@ -890,6 +897,12 @@ def _prebuilt_verified(path, log=None):
     hashes = _prebuilt_hashes()
     if hashes is None:
         return True
+    if hashes == "corrupt":
+        if log:
+            log("Not using prebuilt {}: its folder's HASHES.json is present but unreadable or "
+                "corrupt; refusing to trust the binary by filename alone (M7).".format(
+                    os.path.basename(path)))
+        return False
     want = hashes.get(os.path.basename(path))
     if want and _sha256_file(path) == want:
         return True
@@ -943,15 +956,14 @@ def build_cpu_library(spec=FV_SPEC, log=None):
                 return out
             # Boann 6.9.1: a build that does not open (an earlier Windows build that needs the
             # compiler's runtime DLLs) is built again, not handed to ctypes to fail on every run.
-            # Also here: an unverified file (older cache without a sidecar, or one swapped under the
-            # expected name) is dropped rather than loaded as native code (L2).
-            for stale in (out, out + ".sha256"):
-                try:
-                    os.remove(stale)
-                except OSError:
-                    pass
-            if os.path.isfile(out):
-                continue
+            # Also here an unverified file (older cache without a sidecar, or one swapped or
+            # truncated under the expected name) is not loaded as native code (L2). Either way we
+            # fall through and rebuild below, where os.replace overwrites it atomically -- we do
+            # NOT delete it first. A concurrent process may be mid-publish (it os.replaces the
+            # library, THEN writes the sidecar, so there is a window where the real library has no
+            # sidecar and reads as unverified); deleting in that window would pull the library out
+            # from under it and make its run fail on a vanished path (Boann audit 2026-12-15). The
+            # load gate above, not deletion, is what keeps unverified bytes from being executed.
         # this compiler has no OpenMP: do not retry each run, unless the ways to ask for it have
         # changed since (a libomp installed later)
         failed = out + ".failed"
@@ -976,7 +988,19 @@ def build_cpu_library(spec=FV_SPEC, log=None):
             r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                universal_newlines=True)
             if r.returncode == 0 and _loads(tmp, log):
-                os.replace(tmp, out)
+                try:
+                    os.replace(tmp, out)
+                except OSError as e:
+                    # cannot overwrite out -- typically a Windows DLL held open by another
+                    # process. Leave the existing cached copy in place rather than crash; drop our
+                    # temp and report it if no variant can be published.
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+                    err = "built the CPU library but could not replace the cached copy at {} (is " \
+                          "it in use by another process?): {}".format(out, e)
+                    continue
                 _write_cache_hash(out)              # bind the bytes for a later run to verify (L2)
                 return out
             os.remove(tmp)

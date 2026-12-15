@@ -356,11 +356,14 @@ class Tracker(object):
         return out
 
     def abort(self):
-        """Failure or cancel path: drop any open NetCDF handle without writing the fixed grids,
-        and remove the partial file. A frame file is only complete once ``finish`` has written
-        the fixed grids and the record count, so one left open here reads as empty; removing it
-        keeps an aborted run from leaving a result that looks finished. Safe to call when nothing
-        was opened or after ``finish`` (which clears the handle)."""
+        """Failure or cancel path: drop any open NetCDF handle without writing the fixed grids.
+        A frame file is only complete once ``finish`` has written the fixed grids and the record
+        count, so one left open here reads as empty. For a file this run CREATED, remove it, so an
+        aborted run leaves no result that looks finished. For a file this run RESUMED (reopened
+        from a restart checkpoint, ``resumed`` True), keep it: its bytes are the earlier session's
+        frames, which the next resume continues from -- removing it would destroy recoverable
+        progress on a cancel/error after a checkpoint (Boann audit 2026-12-15). Safe to call when
+        nothing was opened or after ``finish`` (which clears the handle)."""
         nc = getattr(self, "nc", None)
         if nc is None:
             return
@@ -372,6 +375,8 @@ class Tracker(object):
         except OSError:
             pass
         nc.f = None
+        if getattr(nc, "resumed", False):
+            return                      # a resumed file holds the earlier session's frames: keep it
         p = getattr(nc, "path", None)
         if p:
             try:

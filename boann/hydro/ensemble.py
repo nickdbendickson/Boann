@@ -398,8 +398,14 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
 
     def tif(name, a, units, desc):
         path = os.path.join(out_dir, "ensemble_{}.tif".format(name))
+        # record how many members this map was built from AND how many diverged and were dropped,
+        # so a map made from a subset of the scenarios is self-documenting -- a reader of the .tif
+        # alone can see the tail may be under-sampled, not just a reader of the run log (audit
+        # follow-up 2026-12-15).
         outputs.write_geotiff(path, np.where(valid, a, np.nan), xll, yll, dx, crs, units=units,
-                              description=desc, metadata={"members": n_used})
+                              description=desc,
+                              metadata={"members": n_used, "members_total": len(members),
+                                        "members_dropped": len(dropped)})
         written.append(path)
 
     for d in depths:

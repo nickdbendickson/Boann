@@ -444,6 +444,7 @@ class NetcdfFrames(object):
         self.frame_vars = [v[0] for v in frame_vars]
         self.fixed_vars = [v[0] for v in fixed_vars]
         self.nrec = 0
+        self.resumed = False       # True once this file carries frames from an earlier session
         crs = crs or Crs()
         x = xll + (np.arange(nx) + 0.5) * dx
         y = yll + ny * dx - (np.arange(ny) + 0.5) * dx
@@ -528,6 +529,7 @@ class NetcdfFrames(object):
             # sets nrec back to the checkpoint's count; later frames are overwritten)
             self.f = open(path, "r+b")
             self.f.seek(rec_start)
+            self.resumed = True
             return
         self.f = open(path, "wb")
         self.f.write(header(begins))

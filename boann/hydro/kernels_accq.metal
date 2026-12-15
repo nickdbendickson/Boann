@@ -1027,12 +1027,12 @@ kernel void k_cont(AQ_ARGS) {
         rows[gid.y * A9_RW + R_CLIP] += clip;
     }
 #elif defined(MF_OCL)
-    const uint uc = uint(clip / A9_FIXV + 0.5f);
+    const uint uc = uint(a9_min(clip / A9_FIXV + 0.5f, A9_FIXMAX));   // saturate below UINT_MAX (M2)
     if (uc != 0u) {
         atomic_fetch_add_explicit((device atomic_uint*)&ust[U_CLIP], uc, memory_order_relaxed);
     }
 #else
-    uint uc = uint(clip / A9_FIXV + 0.5f);
+    uint uc = uint(a9_min(clip / A9_FIXV + 0.5f, A9_FIXMAX));         // saturate below UINT_MAX (M2)
     uc = simd_sum(uc);
     if (simd_is_first() && uc != 0u) {
         atomic_fetch_add_explicit((device atomic_uint*)&ust[U_CLIP], uc, memory_order_relaxed);
