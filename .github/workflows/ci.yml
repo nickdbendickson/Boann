@@ -74,7 +74,8 @@ jobs:
   linux-opencl:
     # PoCL is a CPU OpenCL device, so the OpenCL path runs with no GPU. Real GPU OpenCL is still
     # optional / out of band for GitHub-hosted runners.
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04's PoCL 6 / LLVM 18 aborts in InstCombine while compiling the kernels.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -90,6 +91,8 @@ jobs:
       - run: python tests/run_tests.py opencl
         env:
           DAMSAFETY_TEST_FLOOR: "5"
+          # PoCL CPU subgroup reductions can give incorrect time steps.
+          DAMSAFETY_MF_CL_SUBGROUPS: "0"
   macos:
     strategy:
       fail-fast: false
