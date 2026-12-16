@@ -348,8 +348,25 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         p = write_member(case, m, folder)
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
-        mx, xll, yll, dx = outputs.read_grid(os.path.join(folder, "results", "run.max"))
-        ar = outputs.read_grid(os.path.join(folder, "results", "run.inittm"))[0]
+        # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that
+        # produced nothing, or a corrupt grid) must be dropped like any other unusable member, not
+        # crash the whole ensemble on the read below. cli.run returns normally in that case.
+        try:
+            mx, xll, yll, dx = outputs.read_grid(os.path.join(folder, "results", "run.max"))
+            ar = outputs.read_grid(os.path.join(folder, "results", "run.inittm"))[0]
+        except (OSError, ValueError) as e:
+            reason = "the member wrote no readable peak-depth grid ({})".format(e)
+            ext = st.get("external_unverified")
+            if ext:
+                reason += "; " + ("; ".join(str(x) for x in ext)
+                                  if isinstance(ext, (list, tuple)) else str(ext))
+            info.append({"name": m["name"],
+                         "settings": {k2: v for k2, v in m.items() if k2 != "name"},
+                         "case": p, "wall_s": st.get("wall_s"),
+                         "mass_error_m3": st.get("mass_error_m3"), "dropped": reason})
+            dropped.append(m["name"])
+            say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
+            continue
         if grid is None:
             grid = (mx.shape, xll, yll, dx)
         elif grid[0] != mx.shape:

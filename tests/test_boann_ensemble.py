@@ -131,6 +131,43 @@ def test_boann_ensemble_drops_unverified_external_member():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_ensemble_drops_member_that_wrote_no_grid():
+    # Boann 14.13.2 (PR #30 review verify): an external member that writes NO peak-depth grid makes
+    # cli.run return normally, but ensemble's unconditional read_grid would then crash the whole
+    # run. It must be dropped with a clear reason instead, like any other unusable member.
+    tmp = tempfile.mkdtemp(prefix="boann_ens_nogrid_")
+    try:
+        case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=600.0,
+                           extra=["crs EPSG:26914"])
+        csvp = os.path.join(tmp, "m.csv")
+        with open(csvp, "w") as f:
+            f.write("name\nok1\nok2\nbad\n")
+
+        def fake_run(p, solver=None, backend=None, quiet=True, products=None, **kw):
+            folder = os.path.dirname(os.path.abspath(p))
+            rdir = os.path.join(folder, "results")
+            os.makedirs(rdir, exist_ok=True)
+            if os.path.basename(folder) == "bad":
+                return {}                       # external plugin wrote no grid at all
+            _write_asc_min(os.path.join(rdir, "run.max"), np.full((5, 5), 0.5, np.float64))
+            _write_asc_min(os.path.join(rdir, "run.inittm"), np.full((5, 5), 1.0, np.float64))
+            return {"engine": "ext", "mass_error_m3": 0.0, "initial_volume_m3": 1.0}
+
+        real = cli.run
+        cli.run = fake_run
+        try:
+            out = os.path.join(tmp, "ens")
+            js = ensemble.run(case, members_csv=csvp, backend="cpu", out_dir=out, quiet=True,
+                              depths=[0.001, 0.3])       # must not raise
+        finally:
+            cli.run = real
+        assert js["members_dropped"] == ["bad"] and js["members_used"] == 2, js
+        bad = [m for m in js["members"] if m["name"] == "bad"][0]
+        assert "no readable peak-depth grid" in (bad.get("dropped") or ""), bad
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _write_asc_min(path, a, dx=20.0, nodata=-9999.0):
     ny, nx = a.shape
     with open(path, "w") as f:
