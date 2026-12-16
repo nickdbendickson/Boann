@@ -60,7 +60,11 @@ jobs:
           path: .mfcache
           key: mf-${{ runner.os }}-gdal-${{ matrix.shard }}-${{ hashFiles('boann/hydro/*.cpp', 'boann/hydro/*.h', 'boann/hydro/backends.py') }}
           restore-keys: mf-${{ runner.os }}-gdal-${{ matrix.shard }}-
-      - run: sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
+      # The runner image's packages.microsoft.com source can answer 403 and fail apt-get update;
+      # nothing here needs it, so drop it first.
+      - run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y gdal-bin libgdal-dev
       # GDAL 3.8's Python bindings predate NumPy 2.0, so gdal_array (ReadAsArray)
       # needs NumPy 1.x. Build GDAL with --no-build-isolation so setup.py sees
       # that NumPy and builds the _gdal_array extension (pip's isolated build env
@@ -74,7 +78,11 @@ jobs:
   linux-opencl:
     # PoCL is a CPU OpenCL device, so the OpenCL path runs with no GPU. Real GPU OpenCL is still
     # optional / out of band for GitHub-hosted runners.
-    runs-on: ubuntu-latest
+    # Pinned to 24.04 (PoCL 5.0): ubuntu-latest is now 26.04, whose PoCL 6.0 on an
+    # assertions-enabled LLVM 18 aborts compiling a Boann kernel ("Instruction Combining did not
+    # reach a fixpoint", an LLVM pass self-check, not a kernel error), killing the whole job.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,7 +91,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
+      # The runner image's packages.microsoft.com source can answer 403 and fail apt-get update;
+      # nothing here needs it, so drop it first.
+      - run: |
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*
+          sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
       - run: clinfo | head -n 40 || true
       - run: pip install numpy
       # Floor of 5: one OpenCL test needs no device; requiring 5 fails when PoCL exposes nothing.

@@ -159,6 +159,11 @@ class _BreachView:
         self.a = {"z": _FineIndex(eng.a["z"], own), "hmax": _FineIndex(eng.a["hmax"], own)}
         self._pool = (_PoolDepth(eng.a["h"], eng.mesh, breach.pool_idx)
                       if breach.pool_idx is not None else None)
+        self._h = _FineIndex(eng.a["h"], own)
+
+    def breach_depth(self, idx):
+        """depth on the breach cells (fine leaves: each its own leaf's), for a level trigger"""
+        return self._h[idx]
 
     def h2(self):
         return _Flat(self._pool)
@@ -622,6 +627,8 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
             if progress and now - last_prog > 2.0:
                 progress(t, sim)
                 last_prog = now
+        if br is not None:              # 14.13.0: a level trigger's check at sim_time, on the
+            br.finish(bview, t)          # water before the last loss step (as the ACC engines)
         if lo is not None:
             loss_end()
         if write_mass.last_t < t - 1e-6:
