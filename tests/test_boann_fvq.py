@@ -17,7 +17,6 @@ import os
 import re
 import shutil
 import tempfile
-import types
 
 import numpy as np
 
@@ -467,21 +466,13 @@ def test_boann_fvq_plane_relief_coarsens_an_even_slope_not_its_ditch():
 
 
 def test_boann_fvq_refuses_what_it_does_not_run_yet():
-    """Run-on infiltration and water-level edges are refused with a message, never run without
-    them (culverts run since Boann 12.4.0 and bridges since 13.9.0: test_boann_qt_structures.py;
-    an in-terrain breach since Boann 13.6.0: test_boann_qt_breach.py; the other losses since
-    13.8.0: test_boann_qt_losses.py)."""
+    """A water-level edge (HFIX/HVAR) is refused with a message, never run without it. Run-on
+    infiltration now runs per fine cell on the quadtree and is no longer refused
+    (test_boann_qt_losses.py; culverts run since Boann 12.4.0 and bridges since 13.9.0:
+    test_boann_qt_structures.py; an in-terrain breach since Boann 13.6.0:
+    test_boann_qt_breach.py; the other losses since 13.8.0: test_boann_qt_losses.py)."""
     z = np.zeros((20, 20))
     h = np.zeros((20, 20))
-    for word in ("runon",):
-        deck = types.SimpleNamespace(culverts=[], bridges=["x"], breach=None, bounds=None,
-                                     losses=types.SimpleNamespace(runon=True))
-        try:
-            eq.refuse(deck)
-            raise AssertionError("the quadtree ran a deck with a {}".format(word))
-        except eq.EngineError as e:
-            if word not in str(e):
-                raise AssertionError(str(e))
     d = tempfile.mkdtemp(prefix="fvqr_")
     try:
         with open(os.path.join(d, "run.bci"), "w") as f:

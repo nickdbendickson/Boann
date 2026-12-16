@@ -350,18 +350,21 @@ def test_boann_accq_dry_tile_skip_changes_no_bit():
 
 
 def test_boann_accq_refuses_what_it_does_not_run_yet():
-    """Run-on infiltration is refused with a message, never run without it (culverts and bridges
-    run since Boann 12.4.0: test_boann_qt_structures.py; an in-terrain breach since Boann 13.6.0:
-    test_boann_qt_breach.py; the other losses since 13.8.0: test_boann_qt_losses.py)."""
-    for word in ("runon",):
-        deck = types.SimpleNamespace(culverts=[], bridges=[], breach=None,
-                                     losses=types.SimpleNamespace(runon=True))
-        try:
-            eq.refuse(deck)
-            raise AssertionError("the quadtree ACC ran a deck with a {}".format(word))
-        except eq.EngineError as e:
-            if word not in str(e):
-                raise AssertionError(str(e))
+    """A structurefile is refused with a message, never run without it. Run-on infiltration now
+    runs per fine cell on the quadtree and is no longer refused (test_boann_qt_losses.py; culverts
+    and bridges run since Boann 12.4.0: test_boann_qt_structures.py; an in-terrain breach since
+    Boann 13.6.0: test_boann_qt_breach.py; the other losses since 13.8.0: test_boann_qt_losses.py)."""
+    runs = types.SimpleNamespace(structures=None, culverts=[], bridges=[], breach=None,
+                                 losses=types.SimpleNamespace(runon=True))
+    eq.refuse(runs)  # run-on is no longer refused: this must not raise
+    bad = types.SimpleNamespace(structures=object(), culverts=[], bridges=[], breach=None,
+                                losses=types.SimpleNamespace(runon=False))
+    try:
+        eq.refuse(bad)
+        raise AssertionError("the quadtree ACC ran a deck with a structurefile")
+    except eq.EngineError as e:
+        if "structurefile" not in str(e):
+            raise AssertionError(str(e))
 
 
 def test_boann_accq_is_a_cli_solver():
