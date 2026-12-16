@@ -86,6 +86,97 @@ def test_boann_ensemble_maps_the_spread():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_ensemble_drops_unverified_external_member():
+    # Boann 14.13.2 (PR #30 #8): an external-solver member cli.run flagged external_unverified (no
+    # stats/mass, or a non-finite/negative peak grid) must be dropped from the ensemble, not fed
+    # into the probability maps as if it were sound -- even when its mass_error_m3 looks fine. No
+    # compiler needed: cli.run is stubbed to write each member's grids and return controlled stats.
+    tmp = tempfile.mkdtemp(prefix="boann_ens_extunv_")
+    try:
+        case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=600.0,
+                           extra=["crs EPSG:26914"])
+        csvp = os.path.join(tmp, "m.csv")
+        with open(csvp, "w") as f:
+            f.write("name\nok1\nok2\nbad\n")
+
+        def fake_run(p, solver=None, backend=None, quiet=True, products=None, **kw):
+            folder = os.path.dirname(os.path.abspath(p))
+            rdir = os.path.join(folder, "results")
+            os.makedirs(rdir, exist_ok=True)
+            _write_asc_min(os.path.join(rdir, "run.max"), np.full((5, 5), 0.5, np.float64))
+            _write_asc_min(os.path.join(rdir, "run.inittm"), np.full((5, 5), 1.0, np.float64))
+            st = {"engine": "ext", "mass_error_m3": 0.0, "initial_volume_m3": 1.0}
+            if os.path.basename(folder) == "bad":
+                st["external_unverified"] = ["the external solver's peak-depth grid holds negative "
+                                             "depths (min -2 m): the result is not physical"]
+            return st
+
+        real = cli.run
+        cli.run = fake_run              # ensemble does `from . import cli; cli.run(...)`
+        try:
+            out = os.path.join(tmp, "ens")
+            js = ensemble.run(case, members_csv=csvp, backend="cpu", out_dir=out, quiet=True,
+                              depths=[0.001, 0.3])
+        finally:
+            cli.run = real
+        assert js["members_dropped"] == ["bad"], js["members_dropped"]
+        assert js["members_used"] == 2, js["members_used"]
+        bad = [m for m in js["members"] if m["name"] == "bad"][0]
+        assert bad["dropped"] and "unverified" in bad["dropped"], bad
+        # the clean members are not dropped
+        for m in js["members"]:
+            if m["name"] != "bad":
+                assert not m["dropped"], m
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_ensemble_drops_member_that_wrote_no_grid():
+    # Boann 14.13.2 (PR #30 review verify): an external member that writes NO peak-depth grid makes
+    # cli.run return normally, but ensemble's unconditional read_grid would then crash the whole
+    # run. It must be dropped with a clear reason instead, like any other unusable member.
+    tmp = tempfile.mkdtemp(prefix="boann_ens_nogrid_")
+    try:
+        case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=600.0,
+                           extra=["crs EPSG:26914"])
+        csvp = os.path.join(tmp, "m.csv")
+        with open(csvp, "w") as f:
+            f.write("name\nok1\nok2\nbad\n")
+
+        def fake_run(p, solver=None, backend=None, quiet=True, products=None, **kw):
+            folder = os.path.dirname(os.path.abspath(p))
+            rdir = os.path.join(folder, "results")
+            os.makedirs(rdir, exist_ok=True)
+            if os.path.basename(folder) == "bad":
+                return {}                       # external plugin wrote no grid at all
+            _write_asc_min(os.path.join(rdir, "run.max"), np.full((5, 5), 0.5, np.float64))
+            _write_asc_min(os.path.join(rdir, "run.inittm"), np.full((5, 5), 1.0, np.float64))
+            return {"engine": "ext", "mass_error_m3": 0.0, "initial_volume_m3": 1.0}
+
+        real = cli.run
+        cli.run = fake_run
+        try:
+            out = os.path.join(tmp, "ens")
+            js = ensemble.run(case, members_csv=csvp, backend="cpu", out_dir=out, quiet=True,
+                              depths=[0.001, 0.3])       # must not raise
+        finally:
+            cli.run = real
+        assert js["members_dropped"] == ["bad"] and js["members_used"] == 2, js
+        bad = [m for m in js["members"] if m["name"] == "bad"][0]
+        assert "no readable peak-depth grid" in (bad.get("dropped") or ""), bad
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _write_asc_min(path, a, dx=20.0, nodata=-9999.0):
+    ny, nx = a.shape
+    with open(path, "w") as f:
+        f.write("ncols {}\nnrows {}\nxllcorner 0\nyllcorner 0\ncellsize {}\nnodata_value {}\n"
+                .format(nx, ny, dx, nodata))
+        for row in a:
+            f.write(" ".join("{:.3f}".format(float(v)) for v in row) + "\n")
+
+
 def test_boann_ensemble_member_files():
     tmp = tempfile.mkdtemp(prefix="boann_ensm_")
     try:

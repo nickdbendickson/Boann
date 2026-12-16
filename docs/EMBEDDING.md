@@ -32,6 +32,14 @@ document is the place that does.
 - Optional prebuilt libraries under `boann/hydro/prebuilt/<platform>/`: when that folder has a
   `HASHES.json` (written by `tools/write_prebuilt_hashes.py` at release), each library must match
   before load. Absent `HASHES.json` keeps the older “trust the package” behaviour.
+- What the hashes are: an integrity check (a corrupt, truncated or stale binary is refused), not an
+  authenticity check. `HASHES.json` and the cache `.sha256` sidecars sit beside the binaries they
+  describe, so someone who can replace a binary can replace its hash. To defend against that, pin
+  the release's hashes out of band (the `boann/FILES.json` you vendored, or a signed tag) and keep
+  the install and cache folders writable only by the account that runs Boann.
+- Breach level trigger: a `trigger_level_m` that is never met leaves the embankment uncut. Every
+  engine records `triggered_at_s: null` and `run.json` carries a warning; treat that warning as a
+  failed scenario, not a quiet no-breach result.
 
 ## Cancel, restart, products
 

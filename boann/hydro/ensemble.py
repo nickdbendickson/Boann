@@ -348,8 +348,25 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         p = write_member(case, m, folder)
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
-        mx, xll, yll, dx = outputs.read_grid(os.path.join(folder, "results", "run.max"))
-        ar = outputs.read_grid(os.path.join(folder, "results", "run.inittm"))[0]
+        # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that
+        # produced nothing, or a corrupt grid) must be dropped like any other unusable member, not
+        # crash the whole ensemble on the read below. cli.run returns normally in that case.
+        try:
+            mx, xll, yll, dx = outputs.read_grid(os.path.join(folder, "results", "run.max"))
+            ar = outputs.read_grid(os.path.join(folder, "results", "run.inittm"))[0]
+        except (OSError, ValueError) as e:
+            reason = "the member wrote no readable peak-depth grid ({})".format(e)
+            ext = st.get("external_unverified")
+            if ext:
+                reason += "; " + ("; ".join(str(x) for x in ext)
+                                  if isinstance(ext, (list, tuple)) else str(ext))
+            info.append({"name": m["name"],
+                         "settings": {k2: v for k2, v in m.items() if k2 != "name"},
+                         "case": p, "wall_s": st.get("wall_s"),
+                         "mass_error_m3": st.get("mass_error_m3"), "dropped": reason})
+            dropped.append(m["name"])
+            say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
+            continue
         if grid is None:
             grid = (mx.shape, xll, yll, dx)
         elif grid[0] != mx.shape:
@@ -358,8 +375,15 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         held_m = (float(st.get("injected_m3") or 0.0) + float(st.get("rain_m3") or 0.0)
                   + float(st.get("initial_volume_m3") or 0.0))
         me = st.get("mass_error_m3")
+        ext = st.get("external_unverified")
         reason = None
-        if me is None or not np.isfinite(float(me)):
+        if ext:
+            # Boann 14.13.2: an external-solver member Boann could not confirm (no stats or mass
+            # balance, or a non-finite/negative peak-depth grid) must not feed the probability maps
+            # as if it were sound; drop it and record why, like any diverged member.
+            reason = "the external solver result is unverified: {}".format(
+                "; ".join(str(x) for x in ext) if isinstance(ext, (list, tuple)) else str(ext))
+        elif me is None or not np.isfinite(float(me)):
             reason = "the mass balance is not a finite number (the run diverged)"
         elif held_m > 0 and abs(float(me)) > MASS_TOL * held_m:
             reason = ("mass error {:.3g} m3 is over {:.0f}% of the {:.3g} m3 water budget".format(
