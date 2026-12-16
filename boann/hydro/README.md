@@ -824,9 +824,9 @@ level over the fine beds under it that keeps its volume (its own level where tha
 fine bed; on a shallow cell over rough ground a lower level, its water poured into the low fine
 cells, so the map holds what the mass balance holds). A mesh of fine cells only gives the uniform
 FV1's answer bit for bit (test_boann_fvq.py, gate G0). Culverts run (Boann 12.4.0, below). An in-terrain
-breach runs (Boann 13.6.0, below). Rainfall losses run (Boann 13.8.0) and bridges (Boann 13.9.0,
-below). Not on the quadtree yet (refused with a message): run-on infiltration, water-level edges,
-restart files. It runs on Metal, OpenCL or the CPU build, like FV1.
+breach runs (Boann 13.6.0, below). Rainfall losses run (Boann 13.8.0), bridges (Boann 13.9.0,
+below) and run-on infiltration (Boann 14.14.0, below). Not on the quadtree yet (refused with a
+message): water-level edges, restart files. It runs on Metal, OpenCL or the CPU build, like FV1.
 
 ## Quadtree ACC (`--solver accq`, alias `acc-quadtree`; Boann 12.3.0)
 
@@ -845,8 +845,8 @@ point levels run on the quadtree ACC. Use it for subcritical floodplain and stor
 fast dam-break fronts the local-inertial scheme itself rings (no advection term), and the
 quadtree's level jumps damp that ringing, so peaks come out lower than the uniform ACC's there:
 use `fvq` or FV1 for those. Culverts and bridges run (Boann 12.4.0, below). An in-terrain breach
-runs (Boann 13.6.0, below). Rainfall losses run (Boann 13.8.0). Not on the quadtree ACC yet
-(refused with a message): run-on infiltration; no restart files or tracker products.
+runs (Boann 13.6.0, below). Rainfall losses run (Boann 13.8.0) and run-on infiltration
+(Boann 14.14.0, below). Not on the quadtree ACC yet: no restart files or tracker products.
 CPU (float64, the reference), Metal and OpenCL (float32).
 
 ## In-terrain breach on the quadtree (`breachfile`: `fvq` and `accq`; Boann 13.6.0)
@@ -927,11 +927,15 @@ soil recovery, return flow; losses.py). The losses run on the fine grid, cell by
 there; each leaf takes the mean of its fine cells' shares of the rain (so the net rain is the
 uniform engine's to rounding), and return flow lands on a leaf as its fine cells' volume over its
 area. Recovery reads the fine depths (a coarse leaf's water poured into its own fine ground).
-Run-on (`runon`) is refused: a coarse leaf holds one level over fine cells that each soak in their
-own way. A mesh of fine cells only runs a losses deck to the uniform engine's bits; on the test
-valley with coarse cells (1.8x fewer) the net rain, loss and returned volume are the uniform
-engine's within 0.1 % and peak depths within 2 cm (test_boann_qt_losses.py). Rain on the grid
-switches the dry-tile skip off.
+Run-on (`runon`, Boann 14.14.0) runs too: each fine cell soaks the water standing on it at its own
+pour depth (the leaf's one level spread over its fine beds, lowest first) and the volume comes back
+off the one leaf level, the mass check exact and `runon_m3` reported. On a mesh of fine cells only
+it matches the uniform engine bit for bit; on coarse leaves the pour concentrates a leaf's water
+into its low fine beds, so a coarse leaf soaks less than the uniform grid (a one-level-per-leaf
+sub-grid closure, not a mass error) — localise run-on to a fine sub-mesh to shrink the gap. A mesh
+of fine cells only runs a losses deck to the uniform engine's bits; on the test valley with coarse
+cells (1.8x fewer) the net rain, loss and returned volume are the uniform engine's within 0.1 % and
+peak depths within 2 cm (test_boann_qt_losses.py). Rain on the grid switches the dry-tile skip off.
 
 ## Culverts and bridges on the quadtree (`culvertfile`: `fvq` and `accq`; `bridgefile`: `accq` 12.4.0, `fvq` 13.9.0)
 
