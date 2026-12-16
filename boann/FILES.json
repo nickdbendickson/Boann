@@ -37,7 +37,7 @@
   "hydro/bridge.py": "4af4e299b3b52ff92b5410dfb232296d9697870708299f88c8d510570a3cba63",
   "hydro/case_template.py": "6a2a7918cfbe9331d8f6358c391c4a04be776449a0945d4aebcb1b4d2ad697a2",
   "hydro/cases.py": "7d1cda414557b37e03bce8e931923fbd5c6d5f33cee56782fdbf7f8506e7b442",
-  "hydro/cli.py": "37d87661b6a34df378fade983f74f2ef6e1b7e9abc09ca172f0e9ad299296d64",
+  "hydro/cli.py": "d4c28788fb886604dd5369cb7a74eb7ed60419a8bd2267ebce958db011087ea1",
   "hydro/cpu_kernels_acc9.cpp": "d4c02fb6cac08b95eea1358f119640eee03dfce51c0dc147a3045f0d2f799090",
   "hydro/cpu_kernels_acc9_f32.cpp": "74d2210f0a0b4cb0953eee445671bfb4f1fadd49810c0efd8a5610d9441a1397",
   "hydro/cpu_kernels_accq.cpp": "b31e2e171c5993c063aa4361068da5b4bbc8e86c3e0a18932f9a45886c158135",
@@ -100,6 +100,6 @@
   "hydro/subgrid.py": "2b784500e21f294b5faeb012ce01855631ea6697df530e71c8321bb0d03e7710",
   "hydro/tomldeck.py": "6ae22f1d0524ec4acb011570d7dbf7c0e50a96501a3471730b2b14f368fed534",
   "hydro/tracker.py": "3b81cdffccf6c346f2051c56bae73d5bf029e871e716af694f34b31dab3f8ef5",
-  "hydro/version.py": "10ec9a22577a475976e1e1eb7ec11fba5bbd449df9aad3e96df31d5eac502f39"
+  "hydro/version.py": "7e61212dc0e0c5cd0684ce2f239097d7a0450505866eb30e6d846bf06de0b5c5"
  }
 }

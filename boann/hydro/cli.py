@@ -148,6 +148,33 @@ def _finite_number(v):
         return False
 
 
+def _external_grid_warnings(path):
+    """Divergence/validity warnings for an external plugin's peak-depth grid. Read in this helper
+    so the (possibly very large) grid arrays are released when it returns, before post_run reads
+    the grid again -- holding them across post_run would roughly double peak memory on a big grid.
+    Non-finite/negative values are counted only OUTSIDE the grid's declared nodata cells, so an
+    ordinary nodata border never reads as a divergence (when nodata is itself NaN the two cannot be
+    told apart, so only +/-inf in real cells is caught, as before)."""
+    import numpy as _np
+    from . import outputs
+    try:
+        a, _xll, _yll, _dx, nd = outputs.read_grid_raw(path)
+    except (OSError, ValueError, KeyError) as e:
+        return ["Boann could not read the external solver's peak-depth grid to check it "
+                "({}): the result is not confirmed".format(e)]
+    nodata = _np.isnan(a) if (nd is None or not _finite_number(nd)) else (a == nd)
+    real = a[~nodata]
+    n_bad = int(real.size - int(_np.isfinite(real).sum()))
+    if n_bad:
+        return ["the external solver's peak-depth grid holds {} non-finite value(s) outside its "
+                "nodata cells (the run diverged): the result is not usable".format(n_bad)]
+    finite = real[_np.isfinite(real)]
+    if finite.size and float(finite.min()) < 0.0:
+        return ["the external solver's peak-depth grid holds negative depths (min {:.3g} m): the "
+                "result is not physical".format(float(finite.min()))]
+    return []
+
+
 def deckio_par(par_path):
     from . import deckio
     return deckio.read_par(par_path)
@@ -448,28 +475,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                               "run_par's stats, or write a .mass log with samples beside the grids)")
 
         if _fresh(".max"):
-            try:
-                import numpy as _np
-                a, _xll, _yll, _dx, nd = outputs.read_grid_raw(root + ".max")
-                # Check only cells the grid does NOT declare as nodata, so an ordinary nodata
-                # border never reads as a divergence. When nodata is itself non-finite (NaN), the
-                # two cannot be told apart, so only ±inf in real cells is caught -- as before.
-                nodata = _np.isnan(a) if (nd is None or not _finite_number(nd)) else (a == nd)
-                real = a[~nodata]
-                n_bad = int(real.size - int(_np.isfinite(real).sum()))
-                if n_bad:
-                    unverified.append("the external solver's peak-depth grid holds {} non-finite "
-                                      "value(s) outside its nodata cells (the run diverged): the "
-                                      "result is not usable".format(n_bad))
-                else:
-                    finite = real[_np.isfinite(real)]
-                    if finite.size and float(finite.min()) < 0.0:
-                        unverified.append("the external solver's peak-depth grid holds negative "
-                                          "depths (min {:.3g} m): the result is not physical"
-                                          .format(float(finite.min())))
-            except (OSError, ValueError, KeyError) as e:
-                unverified.append("Boann could not read the external solver's peak-depth grid to "
-                                  "check it ({}): the result is not confirmed".format(e))
+            unverified.extend(_external_grid_warnings(root + ".max"))
         else:
             want = outputs.products_wanted(deckio_par(par_path), products)
             need = want & {"tif", "geojson"}
@@ -478,9 +484,10 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                                   "product(s) ({}) were requested: there is nothing to map"
                                   .format(", ".join(sorted(need))))
         if unverified:
+            # Recorded in stats so post_run surfaces them through manifest_warnings and prints them
+            # once (and only when not quiet); do not print them here too (would double them, and
+            # would speak under --quiet, whose contract is errors only).
             stats["external_unverified"] = list(unverified)
-            for m in unverified:
-                out("warning: " + m)
     if stats_json:
         with open(stats_json, "w", encoding="utf-8") as f:
             json.dump(stats, f, indent=2, default=str)

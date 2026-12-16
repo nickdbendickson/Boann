@@ -304,6 +304,32 @@ def test_boann_external_nan_in_real_cell_is_flagged():
         "a NaN in a real cell was not flagged as divergence; got: " + ws
 
 
+def test_boann_external_trust_warning_printed_once_in_normal_mode():
+    # PR #30 follow-up #B: the external trust warnings are printed by post_run exactly once; the
+    # external block must not also print them (they used to appear twice in normal mode).
+    lines = []
+    par = _case("boann_ext_once_")
+    _run_plugin(par, None, {},            # {} -> no stats and no mass -> warnings are produced
+                quiet=False, out=lambda *a, **k: lines.append(" ".join(str(x) for x in a)))
+    joined = "\n".join(lines)
+    n = joined.count("the external solver reported no mass balance")
+    assert n == 1, "expected the no-mass warning exactly once, got {}:\n{}".format(n, joined)
+
+
+def test_boann_external_trust_warnings_silent_under_quiet():
+    # PR #30 follow-up #B: --quiet's contract is errors only, so the trust warnings must not print
+    # -- but they are still recorded in run.json for the audit trail.
+    lines = []
+    par = _case("boann_ext_quiet_")
+    run_json = _run_plugin(par, None, {}, quiet=True,
+                           out=lambda *a, **k: lines.append(" ".join(str(x) for x in a)))
+    joined = "\n".join(lines)
+    assert "warning:" not in joined and "no mass balance" not in joined, \
+        "trust warnings leaked under --quiet:\n" + joined
+    ws = " || ".join(run_json.get("warnings") or ())
+    assert "no mass balance" in ws, "the warning must still be in run.json; got: " + ws
+
+
 def test_boann_external_corrupt_grid_does_not_crash_post_run():
     # #7: a truncated/corrupt .max must not crash post-processing (which would lose run.json and
     # every warning). run.json must still be written, with a loud read-failure warning.
