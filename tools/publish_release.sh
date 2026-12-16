@@ -112,9 +112,10 @@ fi
 run python3 tools/write_prebuilt_hashes.py
 
 # --- verify shipped prebuilts against HASHES.json before publishing ----------
-# The loader refuses a prebuilt whose bytes do not match the folder's HASHES.json; assert here,
-# with the loader's own gate, that every shipped binary for this platform verifies, so a release
-# cannot ship a prebuilt the installed package would then refuse (or, worse, a stale manifest).
+# write_prebuilt_hashes.py has just hashed these same files, so this is not a tamper check (the
+# bytes are whatever is on disk now). What it does catch: a manifest the loader cannot read, or a
+# shipped binary the manifest leaves out -- either would make the installed package refuse its own
+# prebuilt. Run the loader's own gate over every binary for this platform so that cannot ship.
 run python3 - <<'PY'
 import os
 from boann.hydro import backends

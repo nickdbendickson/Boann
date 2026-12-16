@@ -109,7 +109,7 @@ def solver_module(key):
         except ImportError as e:
             raise CliError("DAMSAFETY_EXTERNAL_SOLVER={!r} could not be imported ({})".format(
                 mod_name, e))
-        # Boann 14.12.1: a plugin that exports no run_par would otherwise fail deep in cli.run with
+        # Boann 14.13.1: a plugin that exports no run_par would otherwise fail deep in cli.run with
         # an uncaught AttributeError (not in main()'s handled tuple). Refuse it here, loudly, with
         # the same contract the optional-solver message states.
         if not callable(getattr(mod, "run_par", None)):
@@ -223,6 +223,24 @@ def _shown(path):
         return os.path.relpath(path)
     except ValueError:
         return os.path.abspath(path)
+
+
+def _asc_nonfinite(path):
+    """Count the NaN / inf values written in an ESRI-ASCII grid's data (the NODATA value is a
+    finite number, so it is not counted). Header lines start with a keyword."""
+    import numpy as _np
+    n = 0
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            tok = line.split()
+            if not tok:
+                continue
+            if tok[0][:1].isalpha() and tok[0].lower() not in ("nan", "inf", "-inf", "+inf",
+                                                                 "infinity", "-infinity"):
+                continue                                    # ncols, nrows, xllcorner, ...
+            v = _np.array(tok, dtype=_np.float64)
+            n += int(v.size - int(_np.isfinite(v).sum()))
+    return n
 
 
 def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet=False,
@@ -369,7 +387,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     stats["z_units"] = z_units
     stats["xy_units"] = xy_units
     if key == "external":
-        # Boann 14.12.1: the external solver is not one of Boann's engines, so Boann cannot vouch
+        # Boann 14.13.1: the external solver is not one of Boann's engines, so Boann cannot vouch
         # for its result the way a built-in run's mass log and clip accounting do. Record loudly in
         # run.json (manifest_warnings surfaces external_unverified) when the plugin returned no
         # stats at all, when it reported no mass-balance accounting, or when its peak-depth grid
@@ -391,7 +409,9 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
             try:
                 import numpy as _np
                 a = outputs.read_grid(root + ".max")[0]
-                n_inf = int(a.size - int(_np.isfinite(a).sum()) - int(_np.isnan(a).sum()))
+                # read_grid turns NODATA into NaN, so a NaN a diverged plugin wrote would hide among
+                # the NODATA cells there: count the non-finite values in the file's own numbers.
+                n_inf = _asc_nonfinite(root + ".max")
                 if n_inf:
                     unverified.append("the external solver's peak-depth grid holds {} non-finite "
                                       "value(s) (the run diverged): the result is not usable"

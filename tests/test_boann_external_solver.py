@@ -2,7 +2,7 @@
 
 The site-specific binary binding (documented in docs/EMBEDDING.md and README) uses this hook.
 
-Boann 14.12.1 (audit follow-up B1/B2/E2/E3): the external solver is not one of Boann's engines, so
+Boann 14.13.1 (audit follow-up B1/B2/E2/E3): the external solver is not one of Boann's engines, so
 the CLI cannot vouch for its result. These tests pin the guardrails that keep an external run from
 quietly understating (or fabricating) the hazard:
   - a module that exports no run_par is refused loudly (not an AttributeError deep in the run);
@@ -76,7 +76,8 @@ def _write_asc(path, a, dx=20.0, nodata=-9999.0):
         f.write("ncols {}\nnrows {}\nxllcorner 0\nyllcorner 0\ncellsize {}\nnodata_value {}\n"
                 .format(nx, ny, dx, nodata))
         for row in a:
-            f.write(" ".join(("inf" if v > 0 else "-inf") if not np.isfinite(v)
+            f.write(" ".join(("nan" if np.isnan(v) else "inf" if v > 0 else "-inf")
+                             if not np.isfinite(v)
                              else "{:.3f}".format(float(v)) for v in row) + "\n")
 
 
@@ -153,3 +154,26 @@ def test_boann_external_negative_depth_grid_is_flagged_loudly():
                                          "initial_volume_m3": 1.0})
     ws = " || ".join(run_json.get("warnings") or ())
     assert "negative" in ws, "missing the negative-depth warning; got: " + ws
+
+
+def test_boann_external_nan_grid_is_flagged_even_beside_nodata():
+    # read_grid maps NODATA to NaN, so a NaN the plugin wrote must be counted from the file itself,
+    # and the NODATA cells beside it must not be counted.
+    tmp = tempfile.mkdtemp(prefix="boann_ext_nan_")
+    g = np.full((5, 5), 0.5, np.float64)
+    g[0, 0] = -9999.0                   # NODATA: not a divergence
+    g[3, 3] = np.nan                    # a diverged cell
+    run_json, _ = _run_external(tmp, g, {"engine": "ext", "mass_error_m3": 0.0,
+                                         "initial_volume_m3": 1.0})
+    ws = " || ".join(run_json.get("warnings") or ())
+    assert "holds 1 non-finite" in ws, "the NaN cell was not counted once; got: " + ws
+
+
+def test_boann_external_nodata_only_is_not_flagged():
+    tmp = tempfile.mkdtemp(prefix="boann_ext_nodata_")
+    g = np.full((5, 5), 0.5, np.float64)
+    g[0, 0] = -9999.0
+    run_json, _ = _run_external(tmp, g, {"engine": "ext", "mass_error_m3": 0.0,
+                                         "initial_volume_m3": 1.0})
+    ws = " || ".join(run_json.get("warnings") or ())
+    assert "non-finite" not in ws and "negative" not in ws, ws
