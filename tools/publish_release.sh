@@ -80,7 +80,11 @@ if [[ "$DRY" -eq 0 ]]; then
     exit 1
   fi
   run git fetch origin main
-  if [[ "$ALLOW_BRANCH" -eq 0 && "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+  # On main, HEAD must equal origin/main -- always, even with --allow-branch: that flag only lets
+  # a release be cut from a non-main branch (whose tree is then the release tree); it must never
+  # also wave through a stale or locally diverged main. Off main, origin/main is not the release
+  # tree, so the comparison does not apply.
+  if [[ "$branch" == "main" && "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
     echo "HEAD is not origin/main; checkout and pull main first" >&2
     exit 1
   fi
@@ -109,32 +113,41 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
 else
   echo "skipping build (--skip-build)"
 fi
-run python3 tools/write_prebuilt_hashes.py
+HOST_TAG="$(python3 -c 'from boann.hydro.backends import platform_tag; print(platform_tag())')"
 
-# --- verify shipped prebuilts against HASHES.json before publishing ----------
-# The loader refuses a prebuilt whose bytes do not match the folder's HASHES.json; assert here,
-# with the loader's own gate, that every shipped binary for this platform verifies, so a release
-# cannot ship a prebuilt the installed package would then refuse (or, worse, a stale manifest).
-run python3 - <<'PY'
+# --- verify EXISTING prebuilt manifests across every shipped platform ---------
+# A release archives every platform's prebuilt/ folder, not just the host's. Verify each folder
+# this run did NOT build against its existing HASHES.json FIRST (tools/verify_prebuilts.py), so a
+# tampered or stale binary is caught; only then is the freshly built host folder (re)hashed. The
+# order matters: write_prebuilt_hashes.py regenerates a manifest from whatever bytes are present,
+# which would launder a bad binary into a matching hash if run before verification.
+if [[ "$SKIP_BUILD" -eq 0 ]]; then BUILT_ARG="$HOST_TAG"; else BUILT_ARG=""; fi
+run python3 tools/verify_prebuilts.py --built "$BUILT_ARG"
+
+# --- (re)hash + verify ONLY the folder this run built ------------------------
+if [[ "$SKIP_BUILD" -eq 0 ]]; then
+  run python3 tools/write_prebuilt_hashes.py --platform "$HOST_TAG"
+  run python3 - <<'PY'
 import os
 from boann.hydro import backends
 d = os.path.join(backends.PREBUILT_DIR, backends.platform_tag())
-hashes = backends._prebuilt_hashes()
-libs = []
-if os.path.isdir(d):
-    libs = [os.path.join(d, n) for n in sorted(os.listdir(d))
-            if n.endswith((".so", ".dylib", ".dll"))]
+libs = [os.path.join(d, n) for n in sorted(os.listdir(d))
+        if n.endswith((".so", ".dylib", ".dll"))] if os.path.isdir(d) else []
 if not libs:
     print("no prebuilt libraries for", backends.platform_tag(), "- nothing to verify")
 else:
+    hashes = backends._prebuilt_hashes()
     if not isinstance(hashes, dict):
         raise SystemExit("HASHES.json is {!r}, not a manifest, after write_prebuilt_hashes.py"
                          .format(hashes))
     for p in libs:
         if not backends._prebuilt_verified(p, log=lambda m: None):
-            raise SystemExit("shipped prebuilt does NOT verify against HASHES.json: " + p)
-        print("verified", os.path.basename(p))
+            raise SystemExit("freshly built prebuilt does NOT verify against HASHES.json: " + p)
+        print("verified freshly built", os.path.basename(p))
 PY
+else
+  echo "skip-build: shipping pre-collected prebuilts as-is (verified above; manifests not rewritten)"
+fi
 
 # --- FILES.json (does not include prebuilt/; still refresh source hashes) ----
 run python3 - <<'PY'

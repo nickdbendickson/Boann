@@ -358,8 +358,15 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         held_m = (float(st.get("injected_m3") or 0.0) + float(st.get("rain_m3") or 0.0)
                   + float(st.get("initial_volume_m3") or 0.0))
         me = st.get("mass_error_m3")
+        ext = st.get("external_unverified")
         reason = None
-        if me is None or not np.isfinite(float(me)):
+        if ext:
+            # Boann 14.13.2: an external-solver member Boann could not confirm (no stats or mass
+            # balance, or a non-finite/negative peak-depth grid) must not feed the probability maps
+            # as if it were sound; drop it and record why, like any diverged member.
+            reason = "the external solver result is unverified: {}".format(
+                "; ".join(str(x) for x in ext) if isinstance(ext, (list, tuple)) else str(ext))
+        elif me is None or not np.isfinite(float(me)):
             reason = "the mass balance is not a finite number (the run diverged)"
         elif held_m > 0 and abs(float(me)) > MASS_TOL * held_m:
             reason = ("mass error {:.3g} m3 is over {:.0f}% of the {:.3g} m3 water budget".format(

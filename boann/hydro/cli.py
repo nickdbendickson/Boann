@@ -13,6 +13,7 @@
 import argparse
 import importlib
 import json
+import math
 import os
 import re
 import sys
@@ -133,6 +134,18 @@ def solver_versions():
             continue
         out[k] = (m.NAME, m.VERSION)
     return out
+
+
+# The engine result grids/logs an external run is checked against and watched for staleness.
+EXTERNAL_RESULT_EXTS = (".max", ".mass", ".maxVc", ".maxDV", ".inittm", ".maxtm", ".mxe", ".bed")
+
+
+def _finite_number(v):
+    """True only if v is a real, finite number (not None, NaN, inf, or a non-numeric value)."""
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
 
 
 def deckio_par(par_path):
@@ -346,6 +359,17 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
         if key not in ("acc", "fv", "fv2", "dg2", "nit"):
             raise CliError("--restart works with acc, fv, fv2, dg2 and nit, not {}".format(key))
         restart.RESUME = os.path.abspath(restart_from)
+    # Boann 14.13.2: snapshot the external result files BEFORE the plugin runs, so a leftover from
+    # an earlier run in a reused results folder is not mistaken for this run's output (see below).
+    ext_before = {}
+    if key == "external":
+        _root = result_root(par_path)
+        for _ext in EXTERNAL_RESULT_EXTS:
+            try:
+                _s = os.stat(_root + _ext)
+                ext_before[_ext] = (_s.st_mtime_ns, _s.st_size)
+            except OSError:
+                pass
     try:
         stats = mod.run_par(par_path, **kw)
     except restart.RestartError as e:
@@ -358,6 +382,9 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                 os.environ.pop(backends.PROFILE_ENV, None)
             else:
                 os.environ[backends.PROFILE_ENV] = was
+    # whether the plugin's own return was empty (None or {}), captured before Boann merges the
+    # reservoir summary and its own bookkeeping keys in, which would otherwise mask it (#1)
+    external_empty = (key == "external") and not stats
     stats = dict(stats or {})
     if res_summary:
         reservoir.write_table(res_summary["reservoir_csv"], res_table)
@@ -369,42 +396,87 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     stats["z_units"] = z_units
     stats["xy_units"] = xy_units
     if key == "external":
-        # Boann 14.12.1: the external solver is not one of Boann's engines, so Boann cannot vouch
-        # for its result the way a built-in run's mass log and clip accounting do. Record loudly in
-        # run.json (manifest_warnings surfaces external_unverified) when the plugin returned no
-        # stats at all, when it reported no mass-balance accounting, or when its peak-depth grid
-        # holds non-finite or negative values, so an external run cannot quietly understate (or
-        # fabricate) the hazard. These are warnings, not stops, to match how a built-in diverged
-        # run is recorded, and so the plugin's outputs and run.json are still written for review.
+        # Boann 14.12.1 / 14.13.2: the external solver is not one of Boann's engines, so Boann
+        # cannot vouch for its result the way a built-in run's mass log and clip accounting do.
+        # Record loudly in run.json (manifest_warnings surfaces external_unverified) every way the
+        # result cannot be confirmed -- the plugin returned nothing, left stale files from an
+        # earlier run, reported no (or a non-finite) mass balance, wrote no peak-depth grid for the
+        # products asked, or wrote one holding non-finite/negative depths -- so an external run can
+        # never quietly understate (or fabricate) the hazard. These are warnings, not stops, so the
+        # plugin's outputs and run.json are still written for review, as a built-in diverged run is.
         unverified = []
-        if not stats.get("engine") and not stats.get("mass_error_m3") and len(stats) <= 4:
-            # only the four keys this function just set (boann_version/solver/z_units/xy_units)
+        root = result_root(par_path)
+
+        def _fresh(ext):
+            # True only if this run actually wrote (or rewrote) root+ext: a file whose (mtime, size)
+            # is unchanged since before the plugin ran is a leftover, not this run's output.
+            try:
+                s = os.stat(root + ext)
+            except OSError:
+                return False
+            return ext_before.get(ext) != (s.st_mtime_ns, s.st_size)
+
+        if external_empty:
             unverified.append("the external solver returned no run statistics: Boann has no mass "
                               "balance, timing or grid accounting to confirm the result")
-        root = result_root(par_path)
-        has_mass = (stats.get("mass_error_m3") is not None) or os.path.isfile(root + ".mass")
-        if not has_mass:
+
+        stale = [ext for ext in EXTERNAL_RESULT_EXTS
+                 if os.path.isfile(root + ext) and not _fresh(ext)]
+        if stale:
+            unverified.append("the results folder holds output file(s) this run did not write "
+                              "({}): they are left over from an earlier run and are not this "
+                              "result -- clear the folder before a run, or have the plugin "
+                              "overwrite its outputs".format(", ".join(sorted(stale))))
+
+        # Mass balance: a non-finite reported error is divergence; an empty or stale .mass log is
+        # no accounting at all; a finite mass_error_m3 or a freshly written .mass with samples is.
+        me = stats.get("mass_error_m3")
+        me_finite = me is not None and _finite_number(me)
+        if me is not None and not me_finite:
+            unverified.append("the external solver reported a non-finite mass balance "
+                              "(mass_error_m3={!r}): the run diverged, the result is not usable"
+                              .format(me))
+        mass_samples = 0
+        if _fresh(".mass"):
+            try:
+                mass_samples = len(outputs.read_mass(root + ".mass"))
+            except (OSError, ValueError):
+                mass_samples = 0
+        if not (me_finite or mass_samples > 0):
             unverified.append("the external solver reported no mass balance: Boann cannot confirm "
-                              "the result conserves water (return mass_error_m3 in run_par's stats "
-                              "or write a .mass log beside the grids)")
-        if os.path.isfile(root + ".max"):
+                              "the result conserves water (return a finite mass_error_m3 in "
+                              "run_par's stats, or write a .mass log with samples beside the grids)")
+
+        if _fresh(".max"):
             try:
                 import numpy as _np
-                a = outputs.read_grid(root + ".max")[0]
-                n_inf = int(a.size - int(_np.isfinite(a).sum()) - int(_np.isnan(a).sum()))
-                if n_inf:
+                a, _xll, _yll, _dx, nd = outputs.read_grid_raw(root + ".max")
+                # Check only cells the grid does NOT declare as nodata, so an ordinary nodata
+                # border never reads as a divergence. When nodata is itself non-finite (NaN), the
+                # two cannot be told apart, so only ±inf in real cells is caught -- as before.
+                nodata = _np.isnan(a) if (nd is None or not _finite_number(nd)) else (a == nd)
+                real = a[~nodata]
+                n_bad = int(real.size - int(_np.isfinite(real).sum()))
+                if n_bad:
                     unverified.append("the external solver's peak-depth grid holds {} non-finite "
-                                      "value(s) (the run diverged): the result is not usable"
-                                      .format(n_inf))
+                                      "value(s) outside its nodata cells (the run diverged): the "
+                                      "result is not usable".format(n_bad))
                 else:
-                    finite = a[_np.isfinite(a)]
+                    finite = real[_np.isfinite(real)]
                     if finite.size and float(finite.min()) < 0.0:
                         unverified.append("the external solver's peak-depth grid holds negative "
                                           "depths (min {:.3g} m): the result is not physical"
                                           .format(float(finite.min())))
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, KeyError) as e:
                 unverified.append("Boann could not read the external solver's peak-depth grid to "
-                                  "check it ({})".format(e))
+                                  "check it ({}): the result is not confirmed".format(e))
+        else:
+            want = outputs.products_wanted(deckio_par(par_path), products)
+            need = want & {"tif", "geojson"}
+            if need:
+                unverified.append("the external solver wrote no peak-depth grid, but peak-depth "
+                                  "product(s) ({}) were requested: there is nothing to map"
+                                  .format(", ".join(sorted(need))))
         if unverified:
             stats["external_unverified"] = list(unverified)
             for m in unverified:
