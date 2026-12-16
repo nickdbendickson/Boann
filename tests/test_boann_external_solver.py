@@ -320,3 +320,27 @@ def test_boann_external_corrupt_grid_does_not_crash_post_run():
     ws = " || ".join(run_json.get("warnings") or ())
     assert "could not read" in ws or "not confirmed" in ws, \
         "a corrupt .max produced no read-failure warning; got: " + ws
+
+
+# From the parallel 14.13.1 review fixes (session ...GHgqBoiFTQwGRxZTp3): a NaN the plugin wrote is
+# counted even beside a NODATA cell, and a NODATA cell alone raises no warning. These pass against
+# the read_grid_raw + declared-nodata-mask implementation that supersedes that commit's _asc_nonfinite.
+def test_boann_external_nan_grid_is_flagged_even_beside_nodata():
+    tmp = tempfile.mkdtemp(prefix="boann_ext_nan_")
+    g = np.full((5, 5), 0.5, np.float64)
+    g[0, 0] = -9999.0                   # NODATA: not a divergence
+    g[3, 3] = np.nan                    # a diverged cell
+    run_json, _ = _run_external(tmp, g, {"engine": "ext", "mass_error_m3": 0.0,
+                                         "initial_volume_m3": 1.0})
+    ws = " || ".join(run_json.get("warnings") or ())
+    assert "holds 1 non-finite" in ws, "the NaN cell was not counted once; got: " + ws
+
+
+def test_boann_external_nodata_only_is_not_flagged():
+    tmp = tempfile.mkdtemp(prefix="boann_ext_nodata_")
+    g = np.full((5, 5), 0.5, np.float64)
+    g[0, 0] = -9999.0
+    run_json, _ = _run_external(tmp, g, {"engine": "ext", "mass_error_m3": 0.0,
+                                         "initial_volume_m3": 1.0})
+    ws = " || ".join(run_json.get("warnings") or ())
+    assert "non-finite" not in ws and "negative" not in ws, ws

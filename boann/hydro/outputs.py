@@ -901,7 +901,7 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     bl = stats.get("breaklines")
     if isinstance(bl, dict):                  # breakline.load's unit warnings (Boann 14.1.0)
         w.extend(str(m) for m in bl.get("warnings") or ())
-    # Boann 14.12.1: the external-solver trust warnings cli.run records when a plugin's result
+    # Boann 14.13.1: the external-solver trust warnings cli.run records when a plugin's result
     # cannot be vouched for (no stats, no mass balance, or a non-finite/negative peak-depth grid).
     ext = stats.get("external_unverified")
     if ext:
