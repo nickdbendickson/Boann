@@ -213,9 +213,11 @@ pip install "git+https://github.com/nickdbendickson/Boann.git@${TAG}"
 # or download the source archive from this release
 \`\`\`
 
-Prebuilt CPU libraries for this host platform are in the tagged tree under
-\`boann/hydro/prebuilt/<platform>/\` with \`HASHES.json\` (verified on load). The
-\`boann-*-prebuilt-*.zip\` asset is the same folder for machines that only need the binaries.
+Prebuilt CPU libraries are in the tagged tree under \`boann/hydro/prebuilt/<platform>/\` with
+\`HASHES.json\` (each library is checked against it on load; that guards against a corrupt or
+stale binary, not a deliberate swap). They are package data, so the \`pip install\` above carries
+them. The \`boann-*-prebuilt-*.zip\` asset is the same folder for machines that only need the
+binaries.
 
 ### Optional external solver
 Bind a site-specific binary (including a LISFLOOD install) with

@@ -87,6 +87,29 @@ def test_breach_trigger_never_met_leaves_the_bed():
             raise AssertionError("{}: the bed moved".format(kind))
         if _grid(b[".max"])[1:-1, 9:-1].max() > 1e-6:
             raise AssertionError("{}: water crossed the ridge".format(kind))
+        from boann.hydro import outputs as o
+        w = [m for m in o.manifest_warnings(sb, 0.0, None) if "level trigger" in m]
+        if len(w) != 1 or "NOT cut" not in w[0]:
+            raise AssertionError("{}: run.json warnings do not flag the unfired trigger: {}"
+                                 .format(kind, w))
+
+
+def test_breach_trigger_warning_only_when_configured_and_unfired():
+    from boann.hydro import outputs as o
+
+    def warn(stats):
+        return [m for m in o.manifest_warnings(stats, 0.0, None) if "level trigger" in m]
+    base = {"trigger_level_m": 11.8, "trigger_duration_s": 60.0, "peak_checked_level_m": 11.5}
+    for key in ("breach", "breach_trigger"):
+        if len(warn({key: dict(base, triggered_at_s=None)})) != 1:
+            raise AssertionError(key)
+        if warn({key: dict(base, triggered_at_s=120.0)}):
+            raise AssertionError("fired trigger warned: " + key)
+    if warn({"breach": {"updates": 3}}) or warn({}):
+        raise AssertionError("a fixed-start breach must not warn")
+    nowet = warn({"breach": dict(base, triggered_at_s=None, peak_checked_level_m=None)})
+    if len(nowet) != 1 or "no wet cell" not in nowet[0]:
+        raise AssertionError(nowet)
 
 
 def test_breach_trigger_duration_starts_the_breach_late():

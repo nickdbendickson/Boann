@@ -99,3 +99,13 @@ def test_files_manifest_is_current():
             have[os.path.relpath(p, PKG).replace(os.sep, "/")] = hashlib.sha256(
                 open(p, "rb").read()).hexdigest()
     assert have == m["files"], sorted(set(have.items()) ^ set(m["files"].items()))[:6]
+
+
+def test_prebuilt_libraries_are_package_data():
+    """pip builds a wheel from package-data only: without the library extensions a release tag's
+    prebuilt/ folder would ship its HASHES.json and none of the binaries it describes."""
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    text = open(os.path.join(root, "pyproject.toml")).read()
+    for ext in ('"*.so"', '"*.dylib"', '"*.dll"'):
+        assert ext in text, "pyproject package-data lacks " + ext
