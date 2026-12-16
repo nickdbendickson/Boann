@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+
+# Local CPU-kernel build cache (DAMSAFETY_MF_CACHE): compiled .so libraries built at runtime,
+# machine-specific, never committed. Covers .mfcache and the -release/-conda/-cl variants.
+.mfcache*/
