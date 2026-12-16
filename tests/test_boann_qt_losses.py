@@ -9,7 +9,8 @@ Gates: a mesh of fine cells only runs a losses deck (SCS curve number with retur
 uniform engine's bits (peak depth, run stats); on the valley with coarse cells the net rain, the
 lost and the returned volume are the uniform engine's within 0.1 %, the mass check closes and
 peak depths stay within 5 cm; Green-Ampt and the SCS dry-spell recovery run. Run-on runs on both
-quadtree engines: on a mesh of fine cells only it matches the uniform engine bit-for-bit, and on
+quadtree engines: on a mesh of fine cells only it matches the uniform engine's depth field
+bit-for-bit (the summed run totals to within float reduction rounding), and on
 coarse cells the mass check closes and the soaked volume stays within the ponded water and the
 rain (the coarse total is lower than the uniform engine's because the pour concentrates a leaf's
 water into its low fine beds, a sub-grid closure, not a mass error)."""
@@ -101,7 +102,11 @@ RUNON = ("losses greenampt", "ga_ks 3.4", "ga_psi 88.9", "ga_dtheta 0.3", "runon
 def test_boann_qt_losses_runon_all_fine_is_the_uniform_engine_bit_for_bit():
     """Run-on (Green-Ampt: water standing on a cell soaks in too) now runs on both quadtree
     engines. A quadtree of fine cells only soaks each cell exactly as the uniform engine does:
-    same peak depths and run totals to the same bits, the run-on volume included."""
+    the peak-depth field is bit-identical and the run totals (the run-on volume included) agree
+    to within float reduction rounding. The per-leaf and uniform grids sum the same water in a
+    different order, so the last few ULP of a summed total can differ by BLAS build (Green-Ampt
+    sums this way even with no run-on; SCS happens not to), while the depth field itself stays
+    bit-for-bit."""
     _need_cpu_build()
     z, _h = _valley()
     lv0 = np.zeros(qtmesh.tiles_of(*z.shape), int)
@@ -113,9 +118,14 @@ def test_boann_qt_losses_runon_all_fine_is_the_uniform_engine_bit_for_bit():
         if not np.array_equal(a["max"], b["max"]):
             raise AssertionError("{}: peak depth differs by {}".format(
                 name, np.abs(a["max"] - b["max"]).max()))
+        # The depth field above is bit-identical; the summed run totals are reductions over the
+        # grid and the per-leaf and uniform grids sum them in a different order, so the last few
+        # ULP can differ by BLAS build. Assert the two paths agree to within that float rounding
+        # -- orders of magnitude tighter than the ~1e-3 coarsening gap, so a real divergence
+        # still fails loudly.
         for k in ("rain_m3", "loss_m3", "runon_m3", "rain_gross_m3", "outflow_m3",
                   "final_volume_m3"):
-            if sa[k] != sb[k]:
+            if abs(sa[k] - sb[k]) > 1e-12 * max(abs(sa[k]), 1.0):
                 raise AssertionError("{}: {} {} vs {}".format(name, k, sb[k], sa[k]))
 
 
@@ -133,7 +143,8 @@ def test_boann_qt_losses_runon_on_coarse_cells_closes_mass():
     high beds dry, so a coarse leaf soaks less than the uniform grid, where every fine cell holds
     its own depth. That is a sub-grid closure of the one-level-per-leaf mesh (the same
     approximation the quadtree already makes for flow, the rain factor and return flow), not a
-    mass error. On a mesh of fine cells only the two agree bit-for-bit
+    mass error. On a mesh of fine cells only the depth field is bit-identical and the summed
+    totals agree to within float reduction rounding
     (test_boann_qt_losses_runon_all_fine_is_the_uniform_engine_bit_for_bit); the gap here is the
     cost of coarsening, and localising run-on to a fine sub-mesh is the lever to shrink it."""
     _need_cpu_build()
