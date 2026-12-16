@@ -9,6 +9,7 @@ same kernels (C++, OpenMP). Python 3.9+ and numpy; a working C++ compiler for th
 python3 boann.py run DECK.par  [--solver acc|fv|fv2|dg2|subfv|nit] [--backend auto|metal|opencl|cpu]
 python3 boann.py run CASE.toml                 # a TOML case (see boann/hydro/tomldeck.py)
 python3 boann.py convert CASE.toml             # the .par a TOML case runs as
+python3 boann.py score RESULT.max --ref MAP.tif [--points PTS.geojson] [--buildings BLDG.geojson]
 python3 boann.py check | solvers | version
 python3 -m boann.hydro run DECK.par            # same CLI as the root launcher
 python3 tests/run_tests.py                     # the tests
@@ -23,6 +24,21 @@ be read as 10 m); reproject to a metre system first. Details in
 [boann/grid/README.md](boann/grid/README.md). `boann/FILES.json` lists every file's sha256 and
 the version, so a vendored copy can be checked. Embedders: see
 [docs/EMBEDDING.md](docs/EMBEDDING.md).
+
+## Scoring a flood map
+
+`boann score` checks a peak-depth map against what really flooded (or against another model): a
+reference flood map (satellite map or depth grid; only its cells with data are scored, and
+`--mask` leaves out permanent water), wet / dry points marked from aerial photos (`--points`, field
+`--label`, default `flooded`) and building footprints (`--buildings`, judged on the reference grid
+or a `--building-label` field). It prints hit rate, miss rate, precision, false alarm ratio,
+false positive rate, CSI, F1, MCC, Cohen's kappa and bias, and `--json` saves them. `--marks`
+scores surveyed high-water marks (field `--mark-field`, default `depth_m`; `--levels` for water
+levels against a `.mxe` grid): RMSE, mean error, mean absolute error and correlation over the
+marks the model wets, and how many it leaves dry. CSI alone ignores the dry
+cells both maps agree on; F1 and MCC (as in Nikrou et al. 2025's five-model comparison) and the
+footprint count make the score harder to game. `.asc` grids need no GDAL; GeoTIFFs do. Details in
+`boann/hydro/score.py`.
 
 ## Optional solvers
 

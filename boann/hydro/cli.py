@@ -49,7 +49,7 @@ _KEYS = {k: k for k, _m, _d, _w in SOLVERS}
 for _k, _m, _d, _words in SOLVERS:
     for _w in _words:
         _KEYS[_w] = _k
-COMMANDS = ("run", "convert", "ensemble", "prep", "losses", "downscale", "init", "mesh", "check", "solvers", "version")
+COMMANDS = ("run", "convert", "ensemble", "prep", "losses", "downscale", "score", "init", "mesh", "check", "solvers", "version")
 OUTPUTS = ((".max", "maximum depth (Depth)"), (".maxVc", "maximum velocity (Velocity)"),
            (".maxDV", "maximum depth x velocity, m2/s, at the same step "
             "(total water depth, not above the arrival depth)"),
@@ -449,6 +449,8 @@ def _parser():
                    "cover and soils (boann losses -h)", add_help=False)
     sub.add_parser("downscale", help="lay a coarse flood surface over a fine DEM: fine depth "
                    "map (boann downscale -h)", add_help=False)
+    sub.add_parser("score", help="score a peak-depth map against a reference map, points or "
+                   "building footprints: CSI, F1, MCC (boann score -h)", add_help=False)
     i = sub.add_parser("init", help="write a commented starting .toml case with the "
                        "recommended settings (presets: everyday, final, screen)")
     i.add_argument("toml", nargs="?", default="case.toml", help="the case to write "
@@ -505,6 +507,9 @@ def main(argv=None):
     if rest and rest[0] == "downscale":             # 13.5.0: its own parser (downscale.py)
         from . import downscale
         return downscale.main(rest[1:])
+    if rest and rest[0] == "score":                 # 14.13.0: its own parser (score.py)
+        from . import score
+        return score.main(rest[1:])
     args = _parser().parse_args(rest)
     if args.cmd in (None, "version"):
         print("boann " + BOANN_VERSION)

@@ -603,6 +603,9 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
 
     def apply_bed(t):
         """the uniform ACC's apply_bed (engine_acc9) on the breach cells' fine leaves"""
+        if d.breach.waiting():                   # 14.13.0 level trigger
+            own = eng.mesh.own[d.breach.watch_rows, d.breach.watch_cols]  # leaves under them
+            d.breach.check(t, eng.h_leaf()[own], eng.mesh.z[own])
         if d.breach.apply(eng.zfine, t):
             r, c = np.asarray(d.breach.rows, int), np.asarray(d.breach.cols, int)
             eng.a["z"][eng.breach_leaf] = eng.zfine[r, c]
@@ -804,6 +807,11 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         stats["breaklines"] = bl.summary(d.crest, d.z, d.nx, d.dx)
         if bw:
             stats["breaklines"]["warnings"] = bw          # outputs.manifest_warnings: run.json
+    if d.breach is not None and d.breach.trigger is not None:     # 14.13.0
+        stats["breach_trigger"] = d.breach.stats()
+        tt = stats["breach_trigger"]["triggered_at_s"]
+        say("breach trigger: " + ("started the breach at {:g} s".format(tt) if tt is not None
+            else "never met; the breach was not cut"))
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     say("finished: {} steps in {:.1f} s on {:,} cells; volume error {:.3g} m3 (clamped "
         "{:.3g} m3)".format(tot["steps"], stats["wall_s"], nc, stats["mass_error_m3"],

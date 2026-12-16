@@ -31,6 +31,7 @@ On a Mac with a Metal GPU it runs there; elsewhere on OpenCL or the CPU build of
 | `mf_shim.h`, `cpu_kernels_fv.cpp` | The CPU build of `kernels_fv.metal`, compiled as C++, and the fast ASCII grid writer. |
 | `backends.py` | `MetalBackend` / `CpuBackend`, parameterised by a `Spec`: one Metal/`ctypes` and one C++ build path. |
 | `fvdeck.py` | The FV family's deck (boundaries through `bc9.py`) and the terrain breach. |
+| `breach_trigger.py` | The breach file's optional level-and-duration start (`trigger_level_m`, `trigger_duration_s`), shared by every solver that cuts the notch. |
 | `engine_fv.py`, `engine_fv2.py`, `engine_dg2.py`, `engine_subfv.py`, `engine_nit.py` | The FV1/FV2/DG2, sub-grid FV and NIT drivers: the same deck and result files. |
 | `culvert.py`, `culvert_cases.py` | Culverts for the ACC, NIT, FV1, FV2 and DG2 engines: the culvert file reader, HDS-5 rating tables, the patches a culvert draws from and feeds, and the test decks (flat channel, closed box, valley with a road fill). See the culverts section below. |
 | `losses.py`, `losses_prep.py` | Rainfall losses for rain on the grid (SCS curve number, Green-Ampt) on ACC, NIT, FV1, FV2 and DG2, and `boann losses`, which writes their grids from land cover and soils. See the rainfall losses section below. |
@@ -864,6 +865,33 @@ the uniform engine's within CSI 0.96 and the peak pool outflow within 7 %. Keep 
 shoreline fine (the default mesh does: tiles part wet at the start stay fine), or a leaf that
 straddles it holds wall and water in one level.
 
+## Breach trigger: start on a water level held for a time (Boann 14.13.0)
+
+Two optional keys in the breach file (`breachfile`, version 1; hydro/breach_trigger.py), read by
+every solver that cuts the notch (FV1 / FV2 / DG2, ACC, `fvq`, `accq`):
+
+| key | meaning |
+| --- | --- |
+| `trigger_level_m` | water surface (m, the DEM's datum) that starts the breach |
+| `trigger_duration_s` | how long it must stand at or above that level first (s, default 0) |
+
+Without `trigger_level_m` nothing changes. With it, `start_s` becomes the earliest time the
+breach may start, and the level is checked at `start_s`, `start_s + update_s`, ... (the bed-update
+times the run already lands on). The level read is the highest water surface over the wet cells
+among the breach cells and their four neighbours, so it sees the pool against the embankment
+before it overtops; a level at the crest means "fail once overtopped". The breach starts at the
+first check where the level has stood at or above `trigger_level_m` for `trigger_duration_s`
+(resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start
+breach from that time. A check that falls on `sim_time` counts in every solver (the FV family
+makes it after its last step). A level never reached leaves the bed alone; the run record's breach entry
+(FV family) or `breach_trigger` (ACC family) gives `triggered_at_s` (null when never met) and the
+highest level checked. After Shustikova (2020, PhD thesis, Bologna, ch. 4: levee breach on a
+threshold level held for a duration). The level-pool reservoir (`reservoirfile`) has its own
+`trigger_level` (no duration). Gates (test_boann_breach_trigger.py, all four solver families): a
+trigger met at the first check is the plain breach file byte for byte; a 9 s hold is the breach
+file started at the firing time (peak depths 0 mm apart, while starting at once moves them up to
+0.63 m); a trigger never met leaves the bed and keeps the water behind the ridge.
+
 ## Quadtree speed: the dry-tile skip and plane relief (Boann 13.7.0)
 
 **Dry-tile skip (on by default, `fvq` and `accq`).** A step wets at most one more cell across a
@@ -1299,6 +1327,7 @@ DEM cells.
 |---|---|
 | `nit_tables.py` | Volume tables, face sills and crests from the fine DEM; the opt-in conveyance ladders (13.1.0) and their per-sub-edge roughness weights (14.2.0). |
 | `downscale.py` | Fine-terrain downscaling of a coarse peak surface (14.2.0): `nitdownscale` and `boann downscale`. |
+| `score.py` | Map skill scores (14.13.0, `boann score`): CSI, F1, MCC and the rest against a reference grid, labelled points or building footprints; no run changes. |
 | `nit_ref.py` | The float64 reference step (the kernels equal it to 1e-10 m). |
 | `kernels_nit.metal`, `cpu_kernels_nit.cpp`, `cpu_kernels_nit_f32.cpp` | The kernels. |
 | `nit_backend.py` | Params, buffer layout, dispatch plan; Metal float32, CPU float64. |
