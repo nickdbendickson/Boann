@@ -72,34 +72,52 @@ jobs:
         env:
           DAMSAFETY_TEST_FLOOR: "30"
   linux-opencl:
-    # PoCL is a CPU OpenCL device, so the OpenCL path runs with no GPU. Real GPU OpenCL is still
-    # optional / out of band for GitHub-hosted runners.
+    # PoCL is a CPU OpenCL device, so the OpenCL path runs with no GPU. Real GPU OpenCL (and its
+    # subgroup reduction path) is validated out of band on actual hardware (e.g. Intel Arc).
     #
-    # Pinned to ubuntu-24.04 (PoCL 5.0 / LLVM 16), not ubuntu-latest. ubuntu-latest now ships
-    # PoCL 6.0 built against an asserts-enabled LLVM 18.1.8, which aborts while JIT-compiling one
-    # of Boann's OpenCL kernels: "LLVM ERROR: Instruction Combining did not reach a fixpoint after
-    # 1 iterations" -> core dump (exit 134). That is an upstream LLVM 18 InstCombine assertion, not
-    # a Boann defect (no kernel source is involved in triggering it, and the same kernels compile
-    # cleanly and all OpenCL tests pass on PoCL 5.0 / LLVM 16). Pinning to the 24.04 LTS toolchain
-    # keeps full CPU-OpenCL coverage while avoiding the LLVM 18 asserts crash. Revisit when a
-    # fixed PoCL/LLVM reaches the runner images, or move the OpenCL device to a newer, non-asserts
-    # build.
+    # The OpenCL device is a Release-build PoCL from conda-forge, NOT Ubuntu's apt package. Both
+    # apt PoCL packages are asserts-enabled builds that miscompile Boann's kernels on the CPU
+    # device: ubuntu-latest ships PoCL 6.0 / LLVM 18.1.8, which aborts while JIT-compiling a kernel
+    # ("LLVM ERROR: Instruction Combining did not reach a fixpoint" -> exit 134), and ubuntu-24.04
+    # ships PoCL 5.0 / LLVM 16, whose "smallgrid" work-group codegen overflows the worker-thread
+    # stack on the small test grids (a non-deterministic SIGSEGV) and is additionally very slow.
+    # Neither is a Boann defect: the same kernels run correctly on Metal, on the C++ CPU build, and
+    # on a Release-build PoCL. conda-forge's PoCL 7.x (LLVM 19, Release) runs the whole OpenCL
+    # suite correctly and in minutes.
+    #
+    # DAMSAFETY_MF_CL_SUBGROUPS=0 keeps the one-work-item reduction path on this CPU device. PoCL's
+    # CPU-device subgroup emulation miscompiles the DG2 kernels (the adaptive time step collapses:
+    # ~8x too few steps vs the CPU build, plus a copy-mode byte mismatch that computation alone
+    # cannot cause). The current apt PoCL 5.0 never advertised cl_khr_subgroups, so this is exactly
+    # the coverage the OpenCL CI has always had; the subgroup path is a real-GPU optimisation,
+    # validated out of band. Revisit if PoCL's CPU subgroup support is fixed.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y pocl-opencl-icd ocl-icd-opencl-dev clinfo
-      - run: clinfo | head -n 40 || true
-      - run: pip install numpy
+      - name: Install a Release-build PoCL (OpenCL) and numpy from conda-forge
+        run: |
+          set -euo pipefail
+          url="https://github.com/conda-forge/miniforge/releases/download/26.9.4-2/Miniforge3-Linux-x86_64.sh"
+          sha="bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf"
+          curl -fsSL -o /tmp/miniforge.sh "$url"
+          echo "${sha}  /tmp/miniforge.sh" | sha256sum -c -
+          bash /tmp/miniforge.sh -b -p "$HOME/mf"
+          "$HOME/mf/bin/conda" create -y -n ocl --override-channels -c conda-forge \
+            python=3.12 numpy pocl ocl-icd clinfo
+          echo "LD_LIBRARY_PATH=$HOME/mf/envs/ocl/lib" >> "$GITHUB_ENV"
+          echo "OCL_ICD_VENDORS=$HOME/mf/envs/ocl/etc/OpenCL/vendors" >> "$GITHUB_ENV"
+      - run: "$HOME/mf/envs/ocl/bin/clinfo | head -n 40 || true"
       # Floor of 5: one OpenCL test needs no device; requiring 5 fails when PoCL exposes nothing.
-      - run: python tests/run_tests.py opencl
+      # The C++ CPU reference build uses the runner's system GCC (the conda env ships no compiler).
+      - run: "$HOME/mf/envs/ocl/bin/python tests/run_tests.py opencl"
         env:
+          CC: gcc
+          CXX: g++
           DAMSAFETY_TEST_FLOOR: "5"
+          DAMSAFETY_MF_CL_SUBGROUPS: "0"
   macos:
     strategy:
       fail-fast: false
