@@ -22,4 +22,4 @@ version = {attr = "boann.hydro.version.BOANN_VERSION"}
 include = ["boann*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.metal", "*.cpp", "*.h", "*.json", "*.md"]
+"*" = ["*.metal", "*.cpp", "*.h", "*.json", "*.md", "*.so", "*.dylib", "*.dll"]

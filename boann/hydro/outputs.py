@@ -906,6 +906,20 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     ext = stats.get("external_unverified")
     if ext:
         w.extend(str(m) for m in ext)
+    # Boann 14.13.3: a level trigger that never fired leaves the embankment uncut, so the run is
+    # a no-breach run. Every engine records it in stats (ACC/ACCQ under breach_trigger, the
+    # finite-volume solvers under breach); say so here, not only in a console line.
+    for key in ("breach_trigger", "breach"):
+        bt = stats.get(key)
+        if isinstance(bt, dict) and "trigger_level_m" in bt and bt.get("triggered_at_s") is None:
+            peak = bt.get("peak_checked_level_m")
+            w.append("the breach's level trigger (trigger_level_m {:g} m, held {:g} s) never fired, "
+                     "so the breach was NOT cut and this run has no breach; the highest water "
+                     "level it checked was {} (check the trigger level, its datum and units)"
+                     .format(bt["trigger_level_m"], bt.get("trigger_duration_s") or 0.0,
+                             "none (no wet cell at the breach)" if peak is None
+                             else "{:.3f} m".format(peak)))
+            break
     return w
 
 
