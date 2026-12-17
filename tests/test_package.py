@@ -13,6 +13,9 @@ from common import Skip
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(os.path.dirname(HERE), "boann")
+# the package prebuilt/<platform>/ sits under, so the package whose package-data must carry the
+# library extensions
+PREBUILT_PKG = "boann.hydro"
 STDLIB = {"argparse", "ast", "atexit", "codecs", "collections", "contextlib", "copy", "csv", "ctypes", "dataclasses",
           "datetime", "enum", "errno", "fcntl", "functools", "glob", "hashlib", "heapq",
           "importlib", "io", "itertools", "json", "logging", "math", "os", "platform", "random",
@@ -107,6 +110,22 @@ def test_files_manifest_is_current():
     assert have == m["files"], sorted(set(have.items()) ^ set(m["files"].items()))[:6]
 
 
+def _strip_toml_comments(text):
+    """`text` without its comments: from each unquoted # to the end of that line. A glob sitting in
+    a comment is not package data, and must not be read as though it were."""
+    out = []
+    for line in text.splitlines():
+        quoted = False
+        for i, c in enumerate(line):
+            if c == '"':
+                quoted = not quoted
+            elif c == "#" and not quoted:
+                line = line[:i]
+                break
+        out.append(line)
+    return "\n".join(out)
+
+
 def _package_data_globs():
     """{key: [glob, ...]} from pyproject.toml's [tool.setuptools.package-data] table.
 
@@ -114,7 +133,8 @@ def _package_data_globs():
     Boann's own _mini_toml fallback (no tomllib, no tomli) does not read a quoted key like `"*"`.
     """
     root = os.path.dirname(HERE)
-    text = open(os.path.join(root, "pyproject.toml")).read()
+    with open(os.path.join(root, "pyproject.toml")) as f:
+        text = _strip_toml_comments(f.read())
     m = re.search(r"^\[tool\.setuptools\.package-data\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
     assert m, "pyproject.toml has no [tool.setuptools.package-data] table"
     out = {}
@@ -129,8 +149,10 @@ def test_prebuilt_libraries_are_package_data():
     describes. Asserts the parsed table, not the file's text: a token in a comment, a renamed
     table or a glob moved under a key that does not cover boann would all pass a substring check."""
     globs = _package_data_globs()
-    covering = [k for k in globs if k == "*" or k.startswith("boann")]
-    assert covering, "no package-data key covers the boann package: " + repr(sorted(globs))
+    # A package-data key is an exact package name; "" and "*" are every package. A sibling such as
+    # boann.grid does not reach boann.hydro, which is the package prebuilt/<platform>/ sits under.
+    covering = [k for k in globs if k in ("", "*", PREBUILT_PKG)]
+    assert covering, "no package-data key covers {}: {}".format(PREBUILT_PKG, sorted(globs))
     pats = set()
     for k in covering:
         pats.update(globs[k])
@@ -143,10 +165,6 @@ def test_prebuilt_library_really_lands_in_a_wheel():
     into prebuilt/<platform>/, which is not a package (no __init__.py). A regression there, or a
     change to that layout, would ship HASHES.json with none of its binaries while the declared
     globs still looked right -- so build a wheel over the real table and look inside it."""
-    try:
-        import setuptools  # noqa: F401
-    except ImportError:
-        raise Skip("no setuptools here to build a wheel with")
     from boann.hydro import backends
     tag, ext = backends.platform_tag(), backends.library_ext()
     globs = _package_data_globs()
@@ -170,9 +188,11 @@ def test_prebuilt_library_really_lands_in_a_wheel():
                 '[tool.setuptools.packages.find]\ninclude = ["boann*"]\n'
                 '[tool.setuptools.package-data]\n' + table + '\n')
         out = os.path.join(tmp, "dist")
-        # --no-build-isolation first: no network, and fast. Some distributions patch setuptools so
-        # that an in-place build raises (Debian's install_layout), so fall back to an isolated
-        # build, which fetches its own setuptools; skip only when neither can run.
+        # --no-build-isolation first: no network, and fast. It needs a local setuptools, and some
+        # distributions patch theirs so an in-place build raises (Debian's install_layout), so fall
+        # back to an isolated build, which fetches its own. Both are tried before giving up: a
+        # missing or broken local setuptools must not skip the check while a build is still
+        # possible. Skip only when neither can run.
         for extra in (["--no-build-isolation"], []):
             r = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q",
                                 "-w", out] + extra + [tmp],
