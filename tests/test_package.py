@@ -4,6 +4,12 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+from common import Skip
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(os.path.dirname(HERE), "boann")
@@ -101,11 +107,88 @@ def test_files_manifest_is_current():
     assert have == m["files"], sorted(set(have.items()) ^ set(m["files"].items()))[:6]
 
 
-def test_prebuilt_libraries_are_package_data():
-    """pip builds a wheel from package-data only: without the library extensions a release tag's
-    prebuilt/ folder would ship its HASHES.json and none of the binaries it describes."""
-    import os
-    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+def _package_data_globs():
+    """{key: [glob, ...]} from pyproject.toml's [tool.setuptools.package-data] table.
+
+    Parsed from the text on purpose: this check must run on any Python the package supports, and
+    Boann's own _mini_toml fallback (no tomllib, no tomli) does not read a quoted key like `"*"`.
+    """
+    root = os.path.dirname(HERE)
     text = open(os.path.join(root, "pyproject.toml")).read()
-    for ext in ('"*.so"', '"*.dylib"', '"*.dll"'):
-        assert ext in text, "pyproject package-data lacks " + ext
+    m = re.search(r"^\[tool\.setuptools\.package-data\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    assert m, "pyproject.toml has no [tool.setuptools.package-data] table"
+    out = {}
+    for key, body in re.findall(r'^\s*(\S+?)\s*=\s*\[(.*?)\]', m.group(1), re.M | re.S):
+        out[key.strip("\"'")] = re.findall(r'"([^"]*)"', body)
+    return out
+
+
+def test_prebuilt_libraries_are_package_data():
+    """pip ships package data only, so without the library extensions a release tag's
+    prebuilt/<platform>/ would reach the wheel as its HASHES.json and none of the binaries it
+    describes. Asserts the parsed table, not the file's text: a token in a comment, a renamed
+    table or a glob moved under a key that does not cover boann would all pass a substring check."""
+    globs = _package_data_globs()
+    covering = [k for k in globs if k == "*" or k.startswith("boann")]
+    assert covering, "no package-data key covers the boann package: " + repr(sorted(globs))
+    pats = set()
+    for k in covering:
+        pats.update(globs[k])
+    for ext in ("*.so", "*.dylib", "*.dll"):
+        assert ext in pats, "package-data lacks {} (has {})".format(ext, sorted(pats))
+
+
+def test_prebuilt_library_really_lands_in_a_wheel():
+    """The declared globs are not the whole story: setuptools must also descend a bare `*.so` glob
+    into prebuilt/<platform>/, which is not a package (no __init__.py). A regression there, or a
+    change to that layout, would ship HASHES.json with none of its binaries while the declared
+    globs still looked right -- so build a wheel over the real table and look inside it."""
+    try:
+        import setuptools  # noqa: F401
+    except ImportError:
+        raise Skip("no setuptools here to build a wheel with")
+    from boann.hydro import backends
+    tag, ext = backends.platform_tag(), backends.library_ext()
+    globs = _package_data_globs()
+    table = "\n".join('"{}" = {}'.format(k, json.dumps(v)) for k, v in globs.items())
+    lib = "libboann_probe" + ext
+
+    with tempfile.TemporaryDirectory() as tmp:
+        pkg = os.path.join(tmp, "boann", "hydro", "prebuilt", tag)
+        os.makedirs(pkg)
+        for p in (os.path.join(tmp, "boann", "__init__.py"),
+                  os.path.join(tmp, "boann", "hydro", "__init__.py")):
+            open(p, "w").close()
+        with open(os.path.join(pkg, lib), "wb") as f:
+            f.write(b"\x00probe")
+        with open(os.path.join(pkg, "HASHES.json"), "w") as f:
+            json.dump({lib: hashlib.sha256(b"\x00probe").hexdigest()}, f)
+        with open(os.path.join(tmp, "pyproject.toml"), "w") as f:
+            f.write(
+                '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
+                '[project]\nname = "boann-packagedata-probe"\nversion = "0"\n'
+                '[tool.setuptools.packages.find]\ninclude = ["boann*"]\n'
+                '[tool.setuptools.package-data]\n' + table + '\n')
+        out = os.path.join(tmp, "dist")
+        # --no-build-isolation first: no network, and fast. Some distributions patch setuptools so
+        # that an in-place build raises (Debian's install_layout), so fall back to an isolated
+        # build, which fetches its own setuptools; skip only when neither can run.
+        for extra in (["--no-build-isolation"], []):
+            r = subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "-q",
+                                "-w", out] + extra + [tmp],
+                               cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if r.returncode == 0:
+                break
+        else:
+            tail = r.stdout.decode("utf-8", "replace").strip().splitlines()
+            raise Skip("cannot build a wheel here ({})".format(tail[-1] if tail else "pip failed"))
+        wheels = [f for f in os.listdir(out) if f.endswith(".whl")]
+        assert wheels, "pip wheel wrote no wheel"
+        # closed before the temporary directory goes away: an open handle blocks its removal on
+        # Windows, where this test also runs.
+        with zipfile.ZipFile(os.path.join(out, wheels[0])) as z:
+            names = z.namelist()
+        want = "boann/hydro/prebuilt/{}/{}".format(tag, lib)
+        assert want in names, (
+            "the wheel carries no prebuilt library: {} is missing (wheel holds {})".format(
+                want, [n for n in names if "prebuilt" in n]))
