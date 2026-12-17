@@ -34,9 +34,12 @@ document is the place that does.
   before load. Absent `HASHES.json` keeps the older “trust the package” behaviour.
 - What the hashes are: an integrity check (a corrupt, truncated or stale binary is refused), not an
   authenticity check. `HASHES.json` and the cache `.sha256` sidecars sit beside the binaries they
-  describe, so someone who can replace a binary can replace its hash. To defend against that, pin
-  the release's hashes out of band (the `boann/FILES.json` you vendored, or a signed tag) and keep
-  the install and cache folders writable only by the account that runs Boann.
+  describe, so someone who can replace a binary can replace its hash. `boann/FILES.json` does not
+  close that gap: it deliberately excludes `prebuilt/` and every `.so` / `.dll` / `.dylib`, so a
+  vendored copy of it covers none of these binaries and cannot detect a swapped library whose
+  sidecar hash was swapped with it. To defend against a deliberate swap, pin the release's own
+  `HASHES.json` out of band (a signed tag, or its hash recorded somewhere the install cannot reach)
+  and keep the install and cache folders writable only by the account that runs Boann.
 - Breach level trigger: a `trigger_level_m` that is never met leaves the embankment uncut. Every
   engine records `triggered_at_s: null` and `run.json` carries a warning; treat that warning as a
   failed scenario, not a quiet no-breach result.
