@@ -936,19 +936,21 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
         w.extend(str(m) for m in ext)
     # Boann 14.14.1: on a quadtree leaf run-on pours the leaf's one water level into its fine
     # beds and soaks each at its own pour depth. That soaks LESS than the uniform grid only while
-    # the ground under the leaf is one ground; where the deck's Ks, psi x dtheta or the dry-at-
-    # the-start mask differ inside a leaf, the pour can land the water on the cells that drink
-    # fastest and the leaf soaks MORE, so peak depths come out lower than a uniform-grid run of
-    # the same deck. Say so: a quadtree run-on result is not conservative against the uniform
-    # engine by construction (losses.runon_subgrid records the count).
+    # the leaf's remaining capacity is one number; where the soil the deck gives it differs inside
+    # the leaf, or only some of its cells take run-on at all, the pour can land the water on the
+    # cells that drink fastest and the leaf soaks MORE, so peak depths come out lower than a
+    # uniform-grid run of the same deck. Say so: a quadtree run-on result is not conservative
+    # against the uniform engine by construction (losses.runon_subgrid records the count).
     rs = stats.get("runon_subgrid")
     if isinstance(rs, dict) and rs.get("varying_groups"):
-        w.append("run-on soaks water on {} of this mesh's {} coarse leaves ({} fine cells) whose "
-                 "ground is not uniform (ga_ks, ga_psi x ga_dtheta or which cells were dry at the "
-                 "start differ inside the leaf): there the one-level-per-leaf pour can soak MORE "
-                 "than the uniform grid would, so these peak depths may be LOWER than the same "
-                 "deck on a uniform grid -- check against a uniform-grid run (solver acc or fv), "
-                 "or keep those leaves fine (lower qt_tol)".format(
+        w.append("run-on did not soak uniformly under {} of the {} coarse leaves it soaked "
+                 "({} fine cells): the soil the deck gives those leaves is not one soil inside "
+                 "the leaf (ga_ks, ga_psi x ga_dtheta or, on frozen ground, frozen_cap), or only "
+                 "some of their cells were dry at the start and the rest hold poured water they "
+                 "cannot soak. There the one-level-per-leaf pour can soak MORE than the uniform "
+                 "grid would, so these peak depths may be LOWER than the same deck on a uniform "
+                 "grid -- check against a uniform-grid run (solver acc or fv), or keep those "
+                 "leaves fine (lower qt_tol)".format(
                      rs["varying_groups"], rs.get("coarse_groups"),
                      rs.get("cells_in_varying_groups")))
     # Boann 14.13.3: a level trigger that never fired leaves the embankment uncut, so the run is

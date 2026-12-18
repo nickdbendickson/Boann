@@ -390,7 +390,8 @@ def ga_interval(F, i, dt, K, S):
 
 
 _STATE_GRIDS = ("lost", "factor", "w", "wm", "P", "E", "F", "Ffz", "dry", "swe", "runon_lost",
-                "F_start", "store", "ret_cum", "lost_seen")
+                "runon_seen_ga", "runon_seen_fz", "F_start", "store", "ret_cum",
+                "lost_seen")
 
 
 class Losses:
@@ -403,6 +404,7 @@ class Losses:
         self.method = method
         self.runon = False
         self.runon_mask = None
+        self.runon_uses = set()        # which capacity fields runon_capacity has read (14.14.1)
         self.scs_dry = None
         self.ga_recover = None
         self.frozen = None
@@ -421,7 +423,14 @@ class Losses:
         self.Ffz = np.zeros(shp)               # infiltrated while frozen (m)
         self.dry = np.zeros(shp)               # seconds since the cell last had water
         self.swe = np.full(shp, np.inf)        # snow water equivalent left (m)
+        self.swe0 = self.swe                   # the deck's own grid, never spent (14.14.1)
         self.runon_lost = np.zeros(shp)        # the run-on part of lost (m)
+        # water (m, summed over the intervals) that run-on has offered each cell under each room
+        # rule: Green-Ampt's (Ks, psi x dtheta) or frozen ground's own cap. A cell offered water
+        # but given no room is the case runon_subgrid most needs to see, so these count what was
+        # offered, not what soaked (14.14.1).
+        self.runon_seen_ga = np.zeros(shp)
+        self.runon_seen_fz = np.zeros(shp)
         self.F_start = np.zeros(shp)           # F at the interval's start
         self.f0 = 0.0
         self.t0 = 0.0
@@ -460,6 +469,8 @@ class Losses:
         self.melt = melt
         if swe is not None:
             self.swe = np.where(self.valid, swe, 0.0)
+            self.swe0 = self.swe.copy()        # runon_subgrid compares the deck's snow, not what
+                                               # is left of it (commit spends self.swe)
 
     def set_return(self, frac, k):
         self.ret_frac = np.where(self.valid, np.clip(np.asarray(frac, np.float64), 0.0, 1.0), 0.0)
@@ -589,29 +600,61 @@ class Losses:
                 return None
             if self.frozen == "limited":
                 cap = np.maximum(self.frozen_cap - self.Ffz, 0.0)
+                # frozen ground caps the soak by frozen_cap and reads neither K nor S, so that is
+                # the field runon_subgrid must compare over this interval (Boann 14.14.1)
+                self.runon_uses.add("frozen_cap")
+                self.runon_seen_fz += h
                 return np.minimum(h, cap)
         pot = ga_after_ponding(self.F_start, dt, self.K, self.S)
         room = np.maximum(pot - self.F, 0.0)
+        self.runon_uses.add("greenampt")
+        self.runon_seen_ga += h
         return np.minimum(h, room)
 
     def runon_subgrid(self, group, ngroups):
         """For an engine that holds ONE water level over a group of loss cells (a quadtree leaf):
-        how many groups hold more than one kind of run-on ground. Returns None when run-on is off.
+        of the groups that actually soaked run-on, how many did so over more than one kind of
+        ground. Returns None when run-on is off. Call it after the run, once book_runon has
+        recorded what each cell took.
 
         Pouring a group's water into its low cells, as such an engine must, soaks a different
         amount than spreading it over the cells at their own depths. Where every cell of a group
-        takes run-on (runon_mask) and shares one Ks and one psi x dtheta, the group's remaining
-        capacity `room` is a single number, min(depth, room) is concave in depth, and pouring can
-        therefore only soak LESS than spreading: the closure understates infiltration and leaves
-        more water on the grid than the uniform grid would -- the safe direction.
+        takes run-on and they share one remaining capacity `room`, min(depth, room) is concave in
+        depth, so pouring can only soak LESS than spreading: the closure understates infiltration
+        and leaves more water on the grid than the uniform grid would -- the safe direction.
 
-        Where any of the three differs inside a group that argument does not hold. The pour puts
-        the group's water on its lowest cells, which may be exactly the cells that drink fastest,
-        and the group can then soak MORE than the uniform grid: peak depths come out LOWER than a
+        Where the group's `room` is not one number that argument does not hold. The pour puts the
+        group's water on its lowest cells, which may be exactly the cells that drink fastest, and
+        the group can then soak MORE than the uniform grid: peak depths come out LOWER than a
         uniform-grid run of the same deck (Boann 14.14.1 -- measured at 1.11x the run-on and
-        -0.012 m of peak depth on a valley with a ga_ksfile). Uniform ground is necessary for the
-        conservative direction, not sufficient: each cell's infiltrated depth F also drifts apart
-        inside a group as its share of the rain differs, which this check does not test.
+        -0.012 m of peak depth on a valley with a ga_ksfile). `room` is not one number when:
+
+          * only some of the group's cells take run-on (they started dry), so the rest hold
+            poured water they cannot soak -- room is positive on some cells and zero on others;
+          * the ground the deck gives them differs. Which fields set `room` depends on when a
+            cell was offered water, not on the run: Green-Ampt reads Ks and psi x dtheta, frozen
+            ground under `frozen limited` caps the soak by frozen_cap and reads neither, and a
+            run with `frozen_until` does both, so runon_seen_ga and runon_seen_fz record per cell
+            which rule it actually met and each field is compared only over the cells it governed.
+            A snow grid (swefile) is compared under either rule: it sets how much of the water a
+            cell's ground has already taken, hence its room.
+
+        The comparison is over the cells run-on OFFERED water to, not the cells that soaked: a
+        cell offered water and given no room is the clearest case of a leaf whose room is not one
+        number, and it soaks nothing by definition.
+
+        Only groups where run-on really soaked are counted (self.runon_lost): a leaf whose cells
+        could have soaked but never saw water cannot soak too much, and on a wide DEM under a
+        soils grid most leaves are of that kind -- counting them would bury the ones that matter.
+
+        What this deliberately does NOT compare is the infiltrated depth each cell has built up
+        (F, or Ffz on frozen ground), which also enters `room` and does drift apart inside a group
+        -- run-on itself makes it drift, since book_runon adds each cell's own take. That drift is
+        safe to leave out: `room` falls as a cell's F rises, so a cell that has soaked more has
+        less capacity left and soaks less next interval. The feedback is negative and self-
+        limiting, the conservative direction, whereas ground the deck itself varies can push the
+        pour the dangerous way. So uniform ground is necessary for the conservative direction, not
+        sufficient, and this count is the deck's part of that question.
         """
         if not self.runon:
             return None
@@ -621,20 +664,49 @@ class Losses:
         if n <= 0 or not inside.any():
             return None
         gi = g[inside]
+        if gi.max() >= n:                    # a group index past ngroups would mis-size the
+            return None                      # bincounts below; the mesh does not produce one
         size = np.bincount(gi, minlength=n)
         mask = (self.runon_mask if self.runon_mask is not None
                 else np.ones(self.valid.shape, bool))
+        soaks = np.asarray(mask, bool)[inside]
+        n_soak = np.bincount(gi[soaks], minlength=n)
+        lost = np.asarray(self.runon_lost, np.float64)[inside]
+        took = np.bincount(gi, weights=lost, minlength=n)
+        # Which room each cell actually soaked under, cell by cell rather than once for the run:
+        # frozen ground reads frozen_cap and neither Ks nor psi x dtheta, so on a run that thawed
+        # part-way a leaf that only ponded afterwards never saw frozen_cap and must not be judged
+        # on it (and the other way round).
+        ga = np.asarray(self.runon_seen_ga, np.float64)[inside] > 0.0
+        fz = np.asarray(self.runon_seen_fz, np.float64)[inside] > 0.0
+        pairs = [(self.K, ga), (self.S, ga)]
+        if self.frozen_cap is not None:
+            pairs.append((self.frozen_cap, fz))
+        if self.melt is not None:
+            # Snow is a deck grid (swefile) that changes how much of the interval's water each
+            # cell's ground already took, and so its room, under either room rule.
+            pairs.append((getattr(self, "swe0", self.swe), ga | fz))
         varies = np.zeros(n, bool)
-        for f in (np.asarray(mask, np.float64), self.K, self.S):
-            fv = np.asarray(f, np.float64)[inside]
+        for f, who in pairs:
+            if not who.any():
+                continue
+            idx = gi[who]
+            fv = np.asarray(f, np.float64)[inside][who]
             flo = np.full(n, np.inf)
             fhi = np.full(n, -np.inf)
-            np.minimum.at(flo, gi, fv)
-            np.maximum.at(fhi, gi, fv)
-            span = np.where(np.isfinite(flo) & np.isfinite(fhi), fhi - flo, 0.0)
-            varies |= span > 1e-12 * np.maximum(np.maximum(np.abs(flo), np.abs(fhi)), 1.0)
-        varies &= size > 1                     # a group of one cell is the uniform grid
-        return {"coarse_groups": int((size > 1).sum()), "varying_groups": int(varies.sum()),
+            np.minimum.at(flo, idx, fv)
+            np.maximum.at(fhi, idx, fv)
+            seen = np.bincount(idx, minlength=n) > 0
+            # a group no cell of which soaked under this rule keeps flo = +inf, fhi = -inf and is
+            # not compared; an infinite bound on a real one (unlimited snow beside a finite depth)
+            # is a spread, and inf on both (no swefile) subtracts to nan, which compares False
+            with np.errstate(invalid="ignore"):
+                span = np.where(seen, fhi - flo, 0.0)
+                varies |= span > 1e-12 * np.maximum(np.maximum(np.abs(flo), np.abs(fhi)), 1.0)
+        varies |= n_soak < size              # some cells of the group cannot soak what is poured
+        takes = (size > 1) & (n_soak > 0) & (took > 0.0)   # a one-cell group is the uniform grid;
+        varies &= takes                                    # one that soaked nothing cannot soak
+        return {"coarse_groups": int(takes.sum()), "varying_groups": int(varies.sum()),   # too much
                 "cells_in_varying_groups": int(size[varies].sum())}
 
     def book_runon(self, took):
