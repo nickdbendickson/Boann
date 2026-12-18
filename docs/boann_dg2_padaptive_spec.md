@@ -63,10 +63,15 @@ Computed in `k_tgrow_dg2` (which already visits each tile), a cheap JRL-style ma
 - a **surface-elevation jump** to a neighbour, `|Δη| / dx` beyond `padapt_deta` (a front / shock), or
 - a **Froude number** beyond `padapt_fr` (fast flow), or
 - a **wet/dry edge** (one neighbour wet, one dry), or
-- a **source of a new front in the window** — a cell that already seeds the dry-tile mask: a point
-  source, a culvert patch cell, a water-level (HFIX/HVAR) edge cell, or a breach cell. These inject
-  flow and will raise a front from an otherwise flat, subcritical tile; the surface/Froude/wet-dry
-  tests see nothing at redraw, so force those tiles **p1** unconditionally (bug 3, below).
+- a **time-varying forcing location** — any cell or face whose forcing can raise a front within the
+  freeze window: a point source, a culvert patch cell, a water-level (HFIX/HVAR) edge cell, a
+  **breach cell** (its bed drops between batches with the depth unchanged, so the next redraw looks
+  calm), and a **structure / gate face with a time-series opening** (a closed gate at matched levels
+  can open mid-chunk). The surface/Froude/wet-dry tests see nothing at redraw, so force these tiles
+  **p1** unconditionally. Important: `k_tseed_dg2` seeds only wet cells, point sources, and culvert
+  cells — **breach cells and gate/structure faces are NOT dry-tile seeds** — so p-adaptivity must
+  keep its **own explicit p1 force-list** of these forcing locations (built host-side from the deck,
+  the same lists the engine already holds), not piggy-back on the dry-tile seed set.
 
 Otherwise **p0**. A dry tile is already off (never reached). Thresholds live in `Params`
 (`padapt_deta`, `padapt_fr`); conservative defaults keep DG2 wherever in doubt (a looser indicator
