@@ -57,21 +57,41 @@ not a silent fallback.
 
 ## Indicator (per tile, in the tile pass, parameter-light)
 
-Computed in `k_tgrow_dg2` (which already visits each tile) over the tile and its 1-cell ring, a
-cheap JRL-style marker. Mark a tile **p1** if any cell in it has, above small deadbands:
+Computed in `k_tgrow_dg2` (which already visits each tile), a cheap JRL-style marker. Mark a tile
+**p1** if any cell in it (or its reach region, below) has, above small deadbands:
 
 - a **surface-elevation jump** to a neighbour, `|Δη| / dx` beyond `padapt_deta` (a front / shock), or
 - a **Froude number** beyond `padapt_fr` (fast flow), or
-- a **wet/dry edge** in its ring (one neighbour wet, one dry).
+- a **wet/dry edge** (one neighbour wet, one dry), or
+- a **source of a new front in the window** — a cell that already seeds the dry-tile mask: a point
+  source, a culvert patch cell, a water-level (HFIX/HVAR) edge cell, or a breach cell. These inject
+  flow and will raise a front from an otherwise flat, subcritical tile; the surface/Froude/wet-dry
+  tests see nothing at redraw, so force those tiles **p1** unconditionally (bug 3, below).
 
 Otherwise **p0**. A dry tile is already off (never reached). Thresholds live in `Params`
 (`padapt_deta`, `padapt_fr`); conservative defaults keep DG2 wherever in doubt (a looser indicator
-trades a little speed for safety). The indicator reuses reads the dry-skip pass already does.
+trades a little speed for safety).
+
+**Reach / freeze window (bug 2).** The order is frozen for the dry-skip redraw chunk (4 steps for
+DG2 = 2 stages × 2). A front travels up to that chunk's reach before the next redraw, so a 1-cell
+ring is not enough: a tile a front reaches mid-chunk must already be p1. Grow the p1 region by the
+**same reach the dry-tile skip uses** — p1 tiles are dilated exactly as `k_tgrow` dilates the on-tile
+set for the chunk (chunk 4 + ring). Equivalently, redraw the order every time the dry skip redraws,
+with the same grow. This keeps the p1 set a superset of "cells any front can reach this chunk," the
+same exactness argument the dry-skip's ring rests on. The indicator reuses the reads the dry-skip
+pass already does over the same neighbourhood.
 
 ## Kernel changes
 
-- `k_limit_dg2`: early-out on a p0 cell exactly as the dry path does — write the six slopes to 0 and
-  return (skips the minmod work). p1 cells: unchanged.
+- `k_limit_dg2`: clear a p0 cell's six slopes to 0 **ahead of the limiter gate** — the p0 clear must
+  run regardless of `Params.limiter`. DG2's limiter is **off by default**, and `k_limit_dg2` returns
+  early when `limiter == 0`; if the p0 clear sat behind that gate (as the dry-cell clear does), a
+  tile demoted to p0 under `nolimitslopes` would keep its stale p1 slopes and present them to the
+  faces. So the kernel order is: `if (dt<=0 || !on) return;` → `if (p0) { zero the six slopes;
+  return; }` → `if (limiter==0) return;` → the minmod work. And `k_limit_dg2` is **dispatched
+  whenever p-adaptivity is on** (not only when the limiter is on). It runs before the face sweep in
+  **both** SSP-RK2 stages, so a p0 cell's slopes are zero before every face read, every stage.
+  p1 cells with the limiter off: unchanged (fall straight through to the `limiter==0` return).
 - `k_cont_dg2`: wrap the slope reads (`mf_sx`/`mf_sy`), the internal-Gauss physical fluxes, and the
   six slope residuals (`dhx…dhvy`) in `if (p1) { … } else { slopes = 0; dh* = 0; }`. The element
   average update (`dh0/dhu0/dhv0`), source, rainfall, friction, culvert/bridge terms, and the SSP-RK2
