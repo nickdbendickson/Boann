@@ -321,6 +321,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     mfe.refuse_rain(deck, "sub-grid FV")
     mfe.refuse_breach(deck, "sub-grid FV")
     mfe.refuse_levels(deck, "sub-grid FV")
+    mfe.refuse_padaptive(deck, "sub-grid FV")
     mfe.rough.refuse(deck, "Boann sub-grid FV")
     mfe.rough.refuse_visc(deck.par, "Boann sub-grid FV")
     try:
