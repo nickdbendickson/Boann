@@ -132,6 +132,21 @@ class Deck:
                 self.cfl, self.theta))
         self.fric2d = "1dfriction" not in par
         self.dg2_limiter = "nolimitslopes" not in par
+        # DG2 p-adaptivity (off by default): the bare word 'padaptive' runs full DG2 (p1) only at
+        # wave fronts and active inflows / structures and first order (p0) on the calm interior,
+        # riding on the dry-tile skip. 'padapt_deta' (m) and 'padapt_fr' are the front thresholds:
+        # a free-surface jump over padapt_deta across a wet neighbour, or a Froude number over
+        # padapt_fr, makes a cell p1. Off, or with the skip off, every on cell is p1 (uniform DG2).
+        # 'padaptive_all' forces every wet cell p1 (uniform DG2 under the p-adaptive machinery):
+        # a reference that must match ordinary DG2 bit for bit, and a way to keep the dry-tile skip
+        # semantics while running full order everywhere.
+        self.dg2_padapt_all = "padaptive_all" in par
+        self.dg2_padapt = self.dg2_padapt_all or "padaptive" in par
+        self.padapt_deta = num("padapt_deta", 0.005)
+        self.padapt_fr = num("padapt_fr", 0.25)
+        if self.padapt_deta <= 0.0 or self.padapt_fr <= 0.0:
+            raise EngineError("padapt_deta and padapt_fr must be positive (deta {}, fr {})".format(
+                self.padapt_deta, self.padapt_fr))
         # Boann 14.6.0: DG2's Wu eddy viscosity (C3D, C2D) or None (roughness.visc_from_par)
         self.visc = rough.visc_from_par(par)
         res = os.path.join(wd, str(par.get("dirroot", "results")))
