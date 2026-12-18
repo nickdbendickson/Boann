@@ -934,6 +934,7 @@ inline float mf_culverts_dg2(device const float* z, device const float* Uh, devi
 // rest. A face is a crest only where breakline.kernel_pack put a crest above both beds.
 #define MF_OK_CX 32u
 #define MF_OK_CY 64u
+#define MF_OK_BREACH 128u   // p-adaptivity: a terrain-breach cell (engine marks it); always on + p1
 #define MF_ZBLK 4u
 #define MF_NOCREST (-3.0e38f)
 
@@ -1936,15 +1937,15 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
         nhy  = 0.5f * (Uh0[j + 2u]  + shy);
         nhuy = 0.5f * (Uhu0[j + 2u] + shuy);
         nhvy = 0.5f * (Uhv0[j + 2u] + shvy);
-        if (sh0 <= MF_HVEL && nh0 > MF_HVEL) {   // overdrawn stage: retard the blend instead
+        if (!p1) {    // p-adaptive p0 cell holds zero slopes. The corrector blends against the
+            nhx = 0.0f; nhux = 0.0f; nhvx = 0.0f;   // saved U^n (Uh0): when a tile has just dropped
+            nhy = 0.0f; nhuy = 0.0f; nhvy = 0.0f;   // from p1 to p0, U^n still carries slopes, so the
+        }                                           // blend would revive half of them -- zero them
+        if (sh0 <= MF_HVEL && nh0 > MF_HVEL) {   // ahead of the overdrawn-stage friction below.
             mf_dg2_fric(nh0, nhx, nhy, &nhu0, &nhux, &nhuy, &nhv0, &nhvx, &nhvy, n2[i], dt, g);
         }
     }
-
-    if (!p1) {        // p-adaptive p0 cell holds zero slopes. The corrector blends against the
-        nhx = 0.0f; nhux = 0.0f; nhvx = 0.0f;   // saved U^n (Uh0): when a tile has just dropped
-        nhy = 0.0f; nhuy = 0.0f; nhvy = 0.0f;   // from p1 to p0, U^n still carries slopes, so the
-    }                                            // blend would otherwise revive half of them here.
+    // (a predictor-stage p0 cell already has zero slopes: shx..shvy are 0 when p1 is false)
 
     if (nh0 <= 0.0f) {               // positivity: a dry element average is first order and still
         clip = -nh0 * dx * dx;
@@ -2290,6 +2291,12 @@ kernel void k_tseed_dg2(MF_ARGS_DG2) {
             atomic_fetch_or_explicit((device atomic_uint*)(tseed + tile),
                                      2u, memory_order_relaxed);
         }
+    }
+    // a terrain-breach cell is forced on AND p1 every redraw, outside the guard above and whatever
+    // its depth: a breach lowers the bed between batches, so the notch must run full order from the
+    // first step it carries flow even if it was dry (and below the front threshold) at the redraw.
+    if (p.maxhflow > 0.0f && (ok[(p.r0 + gid.y) * nx + (p.c0 + gid.x)] & MF_OK_BREACH) != 0u) {
+        atomic_fetch_or_explicit((device atomic_uint*)(tseed + tile), 3u, memory_order_relaxed);
     }
     uint ibit = p.maxhflow > 0.0f ? 3u : 1u;   // inflow cells are p1 too when p-adaptive
     if (gid.x == 0u && gid.y == 0u) {

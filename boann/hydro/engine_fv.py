@@ -230,6 +230,12 @@ class Engine:
                 p.velmin = float(getattr(deck, "padapt_fr", 0.25))
                 if getattr(deck, "dg2_padapt_all", False):
                     p.velmin = 0.0                   # sentinel: force every wet cell p1 (mf_dg2_front)
+                if self.breach_rc is not None and len(self.breach_rc[0]):
+                    # mark the terrain-breach cells so k_tseed_dg2 forces their tile on + p1 every
+                    # redraw (MF_OK_BREACH = bit 7 of ok, unused by every kernel); a breach cell dry
+                    # or sub-threshold at a redraw would otherwise sit first order through the chunk.
+                    br, bc = np.asarray(self.breach_rc[0], int), np.asarray(self.breach_rc[1], int)
+                    a["ok"].reshape(ny, nx)[br, bc] |= np.uint8(128)
             if getattr(d, "visc", None) is not None:
                 p.visc3d, p.visc2d = d.visc          # Boann 14.6.0 Wu eddy viscosity
         self.win = self._window_from(hgrid > 0)
@@ -708,8 +714,12 @@ def _run(d, bk, progress, cancel, say, limiter=False):
              "cell_steps": getattr(bk, "cells_run", None)}
     if eng.is_dg2 and getattr(eng, "padapt", False):
         # p-adaptivity snapshot from the last redraw's tile map (bit 0 = on, bit 1 = p1): how many
-        # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it.
-        ton = np.asarray(eng.a["ton"], np.uint32)
+        # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it. Count only
+        # the current window's tiles -- ton is sized for the whole grid but k_tgrow_dg2 writes just
+        # the window's, densely from 0, so entries past it are stale from an earlier (larger) window.
+        ntx = (int(eng.p.wc) + be.TILE - 1) // be.TILE
+        nty = (int(eng.p.wr) + be.TILE - 1) // be.TILE
+        ton = np.asarray(eng.a["ton"], np.uint32)[:ntx * nty]
         stats["on_tiles"] = int(np.count_nonzero(ton & 1))
         stats["p1_tiles"] = int(np.count_nonzero(ton & 2))
     # where the time went (backends.Profile); timing only, no result depends on it

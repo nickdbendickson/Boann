@@ -20,6 +20,7 @@ from boann.hydro import backends as mfb
 from boann.hydro import engine_fv as fve
 from boann.hydro.cases import write_asc
 from test_boann_dry_skip import _files, _need_cpu_build, diagonal_deck
+from test_boann_terrain_breach import _ridge_deck, _spec, _write_breach
 from common import Skip
 
 ENVS = ("DAMSAFETY_MF_SKIP", "DAMSAFETY_MF_CPU_TILES", "DAMSAFETY_MF_TILES")
@@ -161,5 +162,32 @@ def test_dg2_padaptive_conserves_mass_across_a_p0_p1_boundary():
             csi, rms, sp["mass_error_m3"]), flush=True)
         assert csi > 0.98, ("wet footprint drifted from uniform DG2", csi)
         assert rms < 0.10, ("depths drifted from uniform DG2", rms)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_dg2_padaptive_forces_a_terrain_breach_to_full_order():
+    """A terrain breach lowers the bed between batches; its notch cells must run full DG2 (p1)
+    even when the indicator would miss them (sub-threshold bed drop, still dry at a redraw).
+    `k_tseed_dg2` forces every breach cell's tile on + p1 unconditionally (the MF_OK_BREACH mark).
+    The notch opens, water crosses, mass closes, and at least one tile runs p1."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp()
+    try:
+        fb = os.path.join(d, "breach")
+        z, cells, _pool = _ridge_deck(fb)
+        _write_breach(fb, _spec(cells, formation_s=20.0, update_s=10.0))
+        with open(os.path.join(fb, "run.par"), "a", encoding="utf-8") as f:
+            f.write("padaptive\n")
+        sp = _run(os.path.join(fb, "run.par"))
+        assert sp.get("on_tiles", 0) > 0 and sp.get("p1_tiles", 0) > 0, ("breach not p1", sp)
+        # the ridge (column 8) opened: water reached the east basin (columns > 8), dry at the start
+        depth = _grid(fb, "max")
+        east = depth[1:-1, 9:-1]
+        assert east.size and float(np.max(east)) > 0.01, ("breach did not open", float(np.max(east)))
+        tol = 1.0e-3 * max(sp.get("injected_m3", 0.0), 1.0) + 1.0
+        assert abs(sp["mass_error_m3"]) <= tol, (sp["mass_error_m3"], tol)
+        print("terrain breach: {} of {} on-tiles p1, east peak {:.3f} m".format(
+            sp["p1_tiles"], sp["on_tiles"], float(np.max(east))), flush=True)
     finally:
         shutil.rmtree(d, True)
