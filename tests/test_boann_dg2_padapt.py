@@ -191,3 +191,28 @@ def test_dg2_padaptive_forces_a_terrain_breach_to_full_order():
             sp["p1_tiles"], sp["on_tiles"], float(np.max(east))), flush=True)
     finally:
         shutil.rmtree(d, True)
+
+
+def test_padaptive_is_refused_on_a_non_dg2_engine():
+    """p-adaptivity is DG2-only. FV1 / FV2 / sub-grid FV / quadtree FV1 share the FV Deck and so
+    PARSE 'padaptive', but have no p0/p1 machinery. Boann must FAIL LOUD (as it refuses every other
+    feature on an engine that cannot honour it), not run uniform order and silently drop the word."""
+    _need_cpu_build()
+    from boann.hydro import deckio as bl
+    d = tempfile.mkdtemp()
+    try:
+        # FV1 (order 1) shares the Deck that parses 'padaptive' but is not DG2: it must refuse.
+        par = diagonal_deck(d, ny=40, nx=60, sim_s=300.0, extra=("theta 0.7", "padaptive"))
+        raised = False
+        try:
+            fve.run_par(par, backend="cpu", order=1)
+        except bl.EngineError as e:
+            raised = True
+            assert "padaptive" in str(e) and "DG2" in str(e), str(e)
+        assert raised, "FV1 accepted 'padaptive' silently instead of refusing it"
+        # DG2 (order 3) on the same deck must still run it -- the refusal is engine-specific.
+        s = _run(diagonal_deck(os.path.join(d, "dg2"), ny=40, nx=60, sim_s=300.0,
+                               extra=("theta 0.7", "padaptive")))
+        assert "p1_tiles" in s, "DG2 should honour 'padaptive'"
+    finally:
+        shutil.rmtree(d, True)

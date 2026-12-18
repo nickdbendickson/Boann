@@ -86,6 +86,11 @@ class Engine:
         self.is_dg2 = spec is be.DG2_SPEC
         is_fv2 = spec is be.FV2_SPEC
         self.scheme = "dg2" if self.is_dg2 else ("fv2" if is_fv2 else "fv")
+        if not self.is_dg2:
+            # p-adaptivity is a DG2-only option; this Deck is shared with FV1 / FV2, which parse
+            # the word but have no p0/p1 machinery. Fail loud rather than run uniform order (as
+            # Boann refuses every other feature on an engine that cannot honour it).
+            mfe.refuse_padaptive(d, "Boann " + ("FV2" if is_fv2 else "FV1"))
         lay = (be.dg2_buffer_layout if self.is_dg2 else
                be.fv2_buffer_layout if is_fv2 else be.fv_buffer_layout)
         n_wl = len(mfe.wl_faces(d))

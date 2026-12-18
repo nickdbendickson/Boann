@@ -60,7 +60,8 @@ not a silent fallback.
 Computed in `k_tgrow_dg2` (which already visits each tile), a cheap JRL-style marker. Mark a tile
 **p1** if any cell in it (or its reach region, below) has, above small deadbands:
 
-- a **surface-elevation jump** to a neighbour, `|Δη| / dx` beyond `padapt_deta` (a front / shock), or
+- a **surface-elevation jump** to a wet neighbour, `|Δη|` (metres) beyond `padapt_deta` (a front /
+  shock) — an absolute free-surface jump, not a slope `|Δη|/dx`, matching the engine and deck docs, or
 - a **Froude number** beyond `padapt_fr` (fast flow), or
 - a **wet/dry edge** (one neighbour wet, one dry), or
 - a **time-varying forcing location** — any cell or face whose forcing can raise a front within the

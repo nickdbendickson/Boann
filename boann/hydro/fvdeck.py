@@ -335,6 +335,17 @@ def refuse_bridges(deck, engine):
             "ACC, NIT, FV1, FV2, DG2 or sub-grid FV engine for bridges.".format(engine))
 
 
+def refuse_padaptive(deck, engine):
+    """DG2 p-adaptivity ('padaptive' / 'padaptive_all') runs only on the DG2 engine: every other
+    FV-family engine parses the word (it shares this Deck) but has no p0/p1 machinery, so stop
+    rather than run uniform order and silently drop what the deck asked for."""
+    if getattr(deck, "dg2_padapt", False):
+        raise EngineError(
+            "the .par file asks for DG2 p-adaptivity ('padaptive'), which only Boann's DG2 engine "
+            "runs; this is the {} engine. Drop 'padaptive' (and 'padapt_deta' / 'padapt_fr') or "
+            "run the deck with Boann DG2.".format(engine))
+
+
 def refuse_breach(deck, engine):
     """The sub-grid solvers build their tables from the bed at the start, so a bed that keeps
     falling would not be the bed they solved. Stop rather than ignore the file."""
