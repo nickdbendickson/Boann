@@ -117,6 +117,18 @@ def _basin_deck(folder, ny=256, nx=320, dx=10.0, level=6.0, peak_cms=400.0,
     return os.path.join(folder, "run.par")
 
 
+def _opencl_is_gpu():
+    """True/False if the OpenCL device the engine would pick is a GPU, else None if it can't be
+    told. Reuses the backend's own device list + picker, so it sees exactly the device that ran
+    (same DAMSAFETY_MF_CL_DEVICE, same 'first GPU else first of any kind' rule). The is_gpu flag
+    is CL_DEVICE_TYPE_GPU, so a CPU OpenCL runtime (e.g. PoCL) reports False."""
+    try:
+        from boann.hydro import opencl_backend as ocl
+        return bool(ocl._pick(ocl.devices())[4])
+    except Exception:
+        return None
+
+
 def _csi(du, dp, thr):
     valid = (du != -9999.0) & (dp != -9999.0)
     wu, wp = du[valid] > thr, dp[valid] > thr
@@ -241,16 +253,29 @@ def main():
     # fall-back) can satisfy every numerical gate, so outside TEST mode the run must
     # actually be on a GPU or the whole thing is reported FAIL -- a CPU pass is not a
     # GPU confirmation. TEST mode is the explicit CPU self-check and is exempt.
-    on_gpu = ran in ("metal", "opencl")
+    # Metal only ever exposes a GPU device. OpenCL's kind is 'opencl' even for a CPU OpenCL
+    # runtime (PoCL) or a CPU device picked by DAMSAFETY_MF_CL_DEVICE, so confirm the chosen
+    # device is actually a GPU (CL_DEVICE_TYPE_GPU) before counting it.
+    if ran == "metal":
+        on_gpu = True
+    elif ran == "opencl":
+        on_gpu = _opencl_is_gpu() is True
+    else:
+        on_gpu = False
     if TEST:
         say("# backend: {} (TEST self-check -- GPU not required)".format(ran))
-    elif not on_gpu:
-        ok = False
-        say("# backend: {} -- NOT a GPU. This kit must run on Metal (Mac) or OpenCL".format(ran))
-        say("#   (BACKEND=opencl). A CPU run cannot confirm the GPU path, so this is a FAIL.")
-        say("#   To only check the kit's logic on CPU, run with TEST=1.")
-    else:
+    elif on_gpu:
         say("# backend: {} -- real GPU, good.".format(ran))
+    else:
+        ok = False
+        if ran == "opencl":
+            say("# backend: opencl but the chosen device is NOT a GPU (CPU OpenCL / PoCL, or a")
+            say("#   CPU picked by DAMSAFETY_MF_CL_DEVICE). A CPU run cannot confirm the GPU path,")
+            say("#   so this is a FAIL. Point DAMSAFETY_MF_CL_DEVICE at a GPU, or use TEST=1.")
+        else:
+            say("# backend: {} -- NOT a GPU. This kit must run on Metal (Mac) or an OpenCL".format(ran))
+            say("#   GPU (BACKEND=opencl). A CPU run cannot confirm the GPU path, so this is a FAIL.")
+            say("#   To only check the kit's logic on CPU, run with TEST=1.")
 
     say("# OVERALL: {}".format("PASS" if ok else "FAIL (see above)"))
     with open(args.out, "w") as f:
