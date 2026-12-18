@@ -931,8 +931,17 @@ Run-on (`runon`, Boann 14.14.0) runs too: each fine cell soaks the water standin
 pour depth (the leaf's one level spread over its fine beds, lowest first) and the volume comes back
 off the one leaf level, the mass check exact and `runon_m3` reported. On a mesh of fine cells only
 it matches the uniform engine bit for bit; on coarse leaves the pour concentrates a leaf's water
-into its low fine beds, so a coarse leaf soaks less than the uniform grid (a one-level-per-leaf
-sub-grid closure, not a mass error) — localise run-on to a fine sub-mesh to shrink the gap. A mesh
+into its low fine beds, a one-level-per-leaf sub-grid closure, not a mass error — localise run-on
+to a fine sub-mesh to shrink the gap. Which way the closure errs depends on the ground
+(Boann 14.14.1; 14.14.0 said a coarse leaf always soaks less, which is wrong). Where one `ga_ks`,
+one `ga_psi` x `ga_dtheta` and one dry-at-the-start state cover the whole leaf, its remaining
+capacity is one number, `min(depth, room)` is concave in depth, and pouring soaks **less** than
+spreading: the run comes out deeper than the uniform grid, the safe direction. Where any of them
+differs inside the leaf the pour can land its whole column on the cells that drink fastest and the
+leaf soaks **more**, so peak depths come out **lower** than the same deck on a uniform grid — on a
+32 x 32 pitted test with `ga_ksfile` permeable only on the pits, 1.11x the run-on and 12 mm off the
+peak. `losses.runon_subgrid` counts those leaves, `run.json` warns about them by name, and the
+remedy is a uniform-grid check run or a lower `qt_tol` over that ground. A mesh
 of fine cells only runs a losses deck to the uniform engine's bits; on the test valley with coarse
 cells (1.8x fewer) the net rain, loss and returned volume are the uniform engine's within 0.1 % and
 peak depths within 2 cm (test_boann_qt_losses.py). Rain on the grid switches the dry-tile skip off.

@@ -594,6 +594,49 @@ class Losses:
         room = np.maximum(pot - self.F, 0.0)
         return np.minimum(h, room)
 
+    def runon_subgrid(self, group, ngroups):
+        """For an engine that holds ONE water level over a group of loss cells (a quadtree leaf):
+        how many groups hold more than one kind of run-on ground. Returns None when run-on is off.
+
+        Pouring a group's water into its low cells, as such an engine must, soaks a different
+        amount than spreading it over the cells at their own depths. Where every cell of a group
+        takes run-on (runon_mask) and shares one Ks and one psi x dtheta, the group's remaining
+        capacity `room` is a single number, min(depth, room) is concave in depth, and pouring can
+        therefore only soak LESS than spreading: the closure understates infiltration and leaves
+        more water on the grid than the uniform grid would -- the safe direction.
+
+        Where any of the three differs inside a group that argument does not hold. The pour puts
+        the group's water on its lowest cells, which may be exactly the cells that drink fastest,
+        and the group can then soak MORE than the uniform grid: peak depths come out LOWER than a
+        uniform-grid run of the same deck (Boann 14.14.1 -- measured at 1.11x the run-on and
+        -0.012 m of peak depth on a valley with a ga_ksfile). Uniform ground is necessary for the
+        conservative direction, not sufficient: each cell's infiltrated depth F also drifts apart
+        inside a group as its share of the rain differs, which this check does not test.
+        """
+        if not self.runon:
+            return None
+        g = np.asarray(group, np.int64)
+        inside = g >= 0
+        n = int(ngroups)
+        if n <= 0 or not inside.any():
+            return None
+        gi = g[inside]
+        size = np.bincount(gi, minlength=n)
+        mask = (self.runon_mask if self.runon_mask is not None
+                else np.ones(self.valid.shape, bool))
+        varies = np.zeros(n, bool)
+        for f in (np.asarray(mask, np.float64), self.K, self.S):
+            fv = np.asarray(f, np.float64)[inside]
+            flo = np.full(n, np.inf)
+            fhi = np.full(n, -np.inf)
+            np.minimum.at(flo, gi, fv)
+            np.maximum.at(fhi, gi, fv)
+            span = np.where(np.isfinite(flo) & np.isfinite(fhi), fhi - flo, 0.0)
+            varies |= span > 1e-12 * np.maximum(np.maximum(np.abs(flo), np.abs(fhi)), 1.0)
+        varies &= size > 1                     # a group of one cell is the uniform grid
+        return {"coarse_groups": int((size > 1).sum()), "varying_groups": int(varies.sum()),
+                "cells_in_varying_groups": int(size[varies].sum())}
+
     def book_runon(self, took):
         """The engine took `took` (m per cell) off the grid: it soaked in."""
         took = np.where(self.valid, np.maximum(np.asarray(took, np.float64), 0.0), 0.0)
