@@ -221,6 +221,15 @@ class Engine:
             lim = getattr(deck, "dg2_limiter", True) if limiter is None else bool(limiter)
             p.fric2d = 1 if lim else 0
             self.limiter = bool(lim)
+            # DG2 p-adaptivity (Boann p-adaptive DG2): p.maxhflow > 0 turns it on and holds the
+            # free-surface-jump threshold (m); p.velmin holds the Froude threshold. Both are unused
+            # by the DG scheme otherwise, so this adds no field. Off => maxhflow 0 => uniform DG2.
+            self.padapt = bool(getattr(deck, "dg2_padapt", False))
+            if self.padapt:
+                p.maxhflow = float(getattr(deck, "padapt_deta", 0.005))
+                p.velmin = float(getattr(deck, "padapt_fr", 0.25))
+                if getattr(deck, "dg2_padapt_all", False):
+                    p.velmin = 0.0                   # sentinel: force every wet cell p1 (mf_dg2_front)
             if getattr(d, "visc", None) is not None:
                 p.visc3d, p.visc2d = d.visc          # Boann 14.6.0 Wu eddy viscosity
         self.win = self._window_from(hgrid > 0)
@@ -697,6 +706,12 @@ def _run(d, bk, progress, cancel, say, limiter=False):
              "mass_error_m3": vol - (vol0 + vin - vout - loss_tot["runon"] + loss_tot["ret"]),
              "clipped_m3": clip, "rain_m3": vrain,
              "cell_steps": getattr(bk, "cells_run", None)}
+    if eng.is_dg2 and getattr(eng, "padapt", False):
+        # p-adaptivity snapshot from the last redraw's tile map (bit 0 = on, bit 1 = p1): how many
+        # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it.
+        ton = np.asarray(eng.a["ton"], np.uint32)
+        stats["on_tiles"] = int(np.count_nonzero(ton & 1))
+        stats["p1_tiles"] = int(np.count_nonzero(ton & 2))
     # where the time went (backends.Profile); timing only, no result depends on it
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if br is not None:
