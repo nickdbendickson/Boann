@@ -160,7 +160,8 @@ def main():
     fa = os.path.join(d, "A_allp1")
     su = _run(valley_deck(fu, ny=fny, nx=fnx, dx=10.0, sim_s=fsim))
     sa = _run(valley_deck(fa, ny=fny, nx=fnx, dx=10.0, sim_s=fsim, extra=("padaptive_all",)))
-    say("   backend ran: {} / {}".format(su["backend"], su["device"]))
+    ran = su["backend"]
+    say("   backend ran: {} / {}".format(ran, su["device"]))
     fiu, fia = _files(fu), _files(fa)
     bit = fiu.keys() == fia.keys() and all(fiu[k] == fia[k] for k in fiu)
     mass = all(su.get(k) == sa.get(k)
@@ -235,6 +236,21 @@ def main():
     say("     CPU run can show ~1x without anything being wrong -- the GPU + a calm pool is the test.")
     ok = ok and gate_c
     say("")
+
+    # This kit exists to confirm the GPU path. A CPU run (non-Mac default, or a Metal
+    # fall-back) can satisfy every numerical gate, so outside TEST mode the run must
+    # actually be on a GPU or the whole thing is reported FAIL -- a CPU pass is not a
+    # GPU confirmation. TEST mode is the explicit CPU self-check and is exempt.
+    on_gpu = ran in ("metal", "opencl")
+    if TEST:
+        say("# backend: {} (TEST self-check -- GPU not required)".format(ran))
+    elif not on_gpu:
+        ok = False
+        say("# backend: {} -- NOT a GPU. This kit must run on Metal (Mac) or OpenCL".format(ran))
+        say("#   (BACKEND=opencl). A CPU run cannot confirm the GPU path, so this is a FAIL.")
+        say("#   To only check the kit's logic on CPU, run with TEST=1.")
+    else:
+        say("# backend: {} -- real GPU, good.".format(ran))
 
     say("# OVERALL: {}".format("PASS" if ok else "FAIL (see above)"))
     with open(args.out, "w") as f:
