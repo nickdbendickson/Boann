@@ -18,7 +18,10 @@ a wave front ('padapt_deta' m free-surface jump, 'padapt_fr' Froude, or a wet/dr
 inflow / structure cell -- and first order (p0, the slope modes held at 0, the well-balanced dry-cell
 path) on the calm interior, riding on the dry-tile skip; with the skip off every on cell is p1 =
 uniform DG2. 'padaptive_all' forces every wet cell p1 (uniform DG2, a bit-for-bit reference). It saves
-the per-cell slope work on calm tiles (~1.5x), not step count; a deck without 'padaptive' is unchanged.
+the per-cell slope work on calm tiles -- a modest win that scales with the p0 share, since only the
+slope volume term (one k_cont_dg2 sub-block) is skipped while the dominant interface Riemann sweep
+(k_faces_dg2) runs for p0 and p1 alike: ~1.05-1.15x on a calm CPU pool, ~1.0x (sometimes a touch
+slower) on a memory-bound GPU, not a step-count win; a deck without 'padaptive' is unchanged.
 
 Run it alone:  python -m metalflood.engine_dg2 run.par [-backend metal|cpu] [-nolimit] [-v]"""
 from .engine_fv import Deck, Engine, EngineError, Cancelled  # noqa: F401

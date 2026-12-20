@@ -14,7 +14,8 @@ prove about wall time, plus a dam-break speed + accuracy comparison:
   C. dam-break front      : a valley flood, uniform DG2 vs p-adaptive DG2 on the
      SAME GPU. Reports engine wall-time speed-up, the wet-footprint CSI of the
      p-adaptive answer against uniform, and that mass closes. Gate: CSI within
-     0.005 of 1.0 (>= 0.995) and p-adaptive not slower than uniform (target ~1.5x).
+     0.005 of 1.0 (>= 0.995) and mass closes; speed is reported but does not gate (the win is
+     small -- only the per-cell slope work is skipped -- and is ~1x or a touch slower on a GPU).
 
 Self-contained: every deck is generated here from boann.hydro.cases + numpy, so
 no external DEM or lidar is needed. Writes a results block to stdout and to the
@@ -226,8 +227,9 @@ def main():
     engaged = 0 < scp.get("p1_tiles", 0) < scp.get("on_tiles", 0)
     # Correctness gate: the answer matches uniform DG2 and mass closes, and the adaptivity
     # actually dropped order on part of the pool. Speed is reported (below) but does not gate
-    # the kit: the win is ~1.5x at best and depends on how calm the pool is and on the GPU --
-    # a CPU run or a mostly-active deck can show no win without anything being wrong.
+    # the kit: the win is small (~1.05-1.15x at best, scaling with the p0 share) and depends on how
+    # calm the pool is and on the GPU -- a CPU run, a mostly-active deck, or a memory-bound GPU can
+    # show ~1x (or a touch slower) without anything being wrong.
     gate_c = csi >= 0.995 and mass_ok and engaged
     say("   cells {}   steps uniform {} / p-adapt {}".format(
         scu["cells"], scu["steps"], scp["steps"]))
@@ -243,9 +245,10 @@ def main():
         ew_u, ew_p, sp_engine))
     say("     call   wall  uniform {:.2f} s   p-adapt {:.2f} s   speed-up {:.2f}x".format(
         tu, tp, sp_call))
-    say("     honest expected win ~1.5x (slope work on p0 tiles only; global dt and both RK2")
-    say("     stages unchanged). The win scales with the p0 share, so a mostly-active deck or a")
-    say("     CPU run can show ~1x without anything being wrong -- the GPU + a calm pool is the test.")
+    say("     expected win is small and scales with the p0 share: only the per-cell slope work (one")
+    say("     k_cont sub-block) is skipped -- the dominant interface Riemann sweep, global dt and both")
+    say("     RK2 stages run for p0 and p1 alike. ~1.05-1.15x on a calm CPU pool; ~1.0x or a touch")
+    say("     slower on a memory-bound GPU, so a mostly-active or GPU run showing ~1x is not a fault.")
     ok = ok and gate_c
     say("")
 
