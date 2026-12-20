@@ -2215,12 +2215,14 @@ inline bool mf_dg2_front(uint gx, uint gy, constant Params& p, device const floa
     if (ok[i] == 0) {
         return false;
     }
+    if (p.velmin <= 0.0f) {
+        return true;                                  // force-all-p1 sentinel: every on cell is p1
+                                                      // (uniform DG2), sub-dry included, so
+                                                      // padaptive_all is bit-for-bit uniform DG2
+    }
     float h0 = Uh[3u * i];
     if (h0 <= p.dry) {
         return false;                                 // a dry cell is p0 anyway
-    }
-    if (p.velmin <= 0.0f) {
-        return true;                                  // force every wet on cell p1 (uniform DG2)
     }
     if (src[i] != 0.0f) {
         return true;                                  // point source / breach injection / culvert draw

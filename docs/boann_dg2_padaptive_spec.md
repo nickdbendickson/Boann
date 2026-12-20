@@ -57,10 +57,14 @@ not a silent fallback.
 
 ## Indicator (per tile, in the tile pass, parameter-light)
 
-Computed in `k_tgrow_dg2` (which already visits each tile), a cheap JRL-style marker. Mark a tile
-**p1** if any cell in it (or its reach region, below) has, above small deadbands:
+Computed per cell in `k_tseed_dg2` (which seeds each tile's on/p1 bits); `k_tgrow_dg2` then only
+ORs those seed bits over the one-tile ring (it does not re-evaluate the indicator). A cheap
+JRL-style marker. Mark a tile **p1** if any cell in it (or its reach region, below) has, above
+small deadbands:
 
-- a **surface-elevation jump** to a neighbour, `|Δη| / dx` beyond `padapt_deta` (a front / shock), or
+- a **surface-elevation jump** to a neighbour, `|Δη|` beyond `padapt_deta` (a front / shock) —
+  an **absolute** jump in metres (`padapt_deta` is in metres everywhere else), *not* a per-cell
+  slope `|Δη|/dx`; the as-built code tests `fabs(etaC - (z_nb + h_nb)) > padapt_deta`, or
 - a **Froude number** beyond `padapt_fr` (fast flow), or
 - a **wet/dry edge** (one neighbour wet, one dry), or
 - a **time-varying forcing location** — any cell or face whose forcing can raise a front within the

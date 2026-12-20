@@ -68,6 +68,54 @@ def lake_deck(folder, ny=96, nx=128, dx=10.0, level=12.0, sim_s=1800.0, extra=()
     return os.path.join(folder, "run.par")
 
 
+def test_padaptive_on_a_non_dg2_engine_is_refused():
+    """Fail-loud: 'padaptive' is a DG2-only word. An FV1/FV2/sub-grid-FV/quadtree-FV deck that
+    carries it must stop with an error, not run silently without the (inert) adaptivity."""
+    from boann.hydro.deckio import EngineError
+    d = tempfile.mkdtemp()
+    try:
+        par = diagonal_deck(os.path.join(d, "fv"), ny=48, nx=96, sim_s=600.0,
+                            extra=("padaptive",))
+        for order in (1, 2):                                 # FV1, FV2
+            try:
+                fve.run_par(par, backend="cpu", order=order)
+            except EngineError as e:
+                assert "padaptive" in str(e).lower(), str(e)
+            else:
+                raise AssertionError("FV{} ran a 'padaptive' deck without refusing".format(order))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_dg2_padaptive_all_forces_every_on_tile_full_order():
+    """Gate A corollary (the sub-dry hole): under 'padaptive_all' every on-tile must be p1, even a
+    tile whose only wet cells are sub-dry (0 < h <= dry) and isolated from deeper water. Before the
+    fix such a tile ran p0 under padaptive_all, so padaptive_all was not bit-for-bit uniform DG2."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp()
+    try:
+        ny, nx, dx = 48, 96, 10.0
+        z = np.zeros((ny, nx))                               # flat, dry bed
+        h0 = np.zeros((ny, nx))
+        h0[6:30, 6:30] = 0.0008                              # an isolated sub-dry film (< dry = 1 mm),
+        #                                                      > one 16-cell tile, far from any wet cell
+        folder = os.path.join(d, "film")
+        os.makedirs(folder, exist_ok=True)
+        write_asc(os.path.join(folder, "run.dem.asc"), z, 0.0, 0.0, dx)
+        write_asc(os.path.join(folder, "run.start"), h0, 0.0, 0.0, dx)
+        lines = ["DEMfile run.dem.asc", "resroot run", "dirroot results", "sim_time 120.0",
+                 "initial_tstep 2.0", "massint 300.0", "saveint 130.0", "fpfric 0.03",
+                 "startfile run.start", "padaptive_all"]
+        with open(os.path.join(folder, "run.par"), "w") as f:
+            f.write("\n".join(lines) + "\n")
+        s = _run(os.path.join(folder, "run.par"))
+        assert s.get("on_tiles", 0) > 0, ("the sub-dry film seeded no on tile", s)
+        assert s["p1_tiles"] == s["on_tiles"], (
+            "padaptive_all left an on-tile at p0 (the sub-dry hole)", s["p1_tiles"], s["on_tiles"])
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_dg2_padaptive_all_matches_uniform_dg2_bit_for_bit():
     """Gate A: 'padaptive_all' forces every wet cell p1, so the p-adaptive run must equal ordinary
     DG2 bit for bit (same on-tiles from the dry skip, same slope math)."""
