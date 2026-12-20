@@ -107,12 +107,21 @@ class Deck:
         self.free = {s for s in bc9.SIDES if np.any(b.edge_kind[s] == bc9.FREE)}
         self.gauges = bl._load("gauge file", bl.read_gauges, path("gaugefile")) \
             if "gaugefile" in par else []
-        # the cell holding (x, y) must be on the grid, as bc9.load_gauges requires for the ACC
-        # family (Boann audit #41): a line is clipped at the far edge, never placed off the grid
-        for k, (gx, gy, _dd, _w) in enumerate(self.gauges):
+        # the gauge's line must start on the grid (Boann audit #41): it is clipped at the far
+        # edge, never placed off the grid. Along its own axis the gauge reads faces, and the
+        # grid has nx + 1 x faces (ny + 1 y faces): an E/W gauge with x on the east boundary
+        # (c == nx) reads the east boundary face, an N/S gauge with y on the south boundary
+        # (r == ny) the south one -- the FREE outflow faces, which engine_fv.gauge_sections and
+        # qtmesh.gauge_faces reach with clip(c, 0, nx). Both ran before the audit and still do.
+        # (bc9.load_gauges, the ACC family's reader, measures cells and refuses c == nx.)
+        for k, (gx, gy, dd, _w) in enumerate(self.gauges):
             r = int(np.floor((yll + self.ny * dx - gy) / dx))
             c = int(np.floor((gx - xll) / dx))
-            if not (0 <= r < self.ny and 0 <= c < self.nx):
+            if dd in ("E", "W"):
+                ok = 0 <= r < self.ny and 0 <= c <= self.nx
+            else:
+                ok = 0 <= r <= self.ny and 0 <= c < self.nx
+            if not ok:
                 raise EngineError("gauge {} at ({:g}, {:g}) is off the grid (gauge file {})".format(
                     k + 1, gx, gy, os.path.basename(path("gaugefile"))))
         self.rain = bl._load("rainfall (.rain) file", bl.read_rain, path("rainfall")) \

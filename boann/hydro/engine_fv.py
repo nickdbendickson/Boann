@@ -395,7 +395,9 @@ def gauge_sections(gauges, ny, nx, dx, xll, yll):
     far edge has no face to read and is dropped, so a line that reaches past the edge measures
     each face it crosses once (Boann audit #41: np.clip used to repeat the last in-grid face once
     per such cell, and the fancy-indexed sum then reported up to k times the flux through that
-    face). fvdeck refuses a gauge whose own cell is off the grid."""
+    face). fvdeck refuses a gauge whose line starts off the grid; one anchored on the east
+    (c == nx) or south (r == ny) boundary reads that boundary face, which is what the clip on
+    c / r below is for."""
     ytop = yll + ny * dx
     out = []
     for gx, gy, dd, w in gauges:
