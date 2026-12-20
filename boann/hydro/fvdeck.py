@@ -453,7 +453,10 @@ class TerrainBreach:
             mask_path = name if os.path.isabs(name) else os.path.join(os.path.dirname(path), name)
             data, _, _, _, nod = bl._load("pool mask", bl._read_asc, mask_path,
                                           (deck.ny, deck.nx))
-            pool = np.flatnonzero((data != nod) & (data != 0) & np.isfinite(data))
+            # only the DEM's valid cells: a NoData hole under the mask (a masked water surface in
+            # a lidar DEM) holds no water on any engine and must not reach the pool sum (#42)
+            pool = np.flatnonzero((data != nod) & (data != 0) & np.isfinite(data)
+                                  & np.asarray(deck.valid, bool))
             if pool.size == 0:
                 raise EngineError("the pool mask has no pool cells")
             if getattr(deck, "rain", None) is not None:

@@ -124,15 +124,20 @@ class _PoolDepth:
     so that the sum over the mask is the water of the leaves mostly under it (a leaf with half
     or more of its fine cells in the mask: all its water, spread over its masked cells; any other
     leaf: none). A leaf that straddles the pool's edge then counts whole or not at all, so water
-    moving inside the pool never shows as outflow. On fine leaves every weight is 1."""
+    moving inside the pool never shows as outflow. On fine leaves every weight is 1. A NoData
+    cell under the mask has no leaf (own = OWN_NODATA) and weighs 0: it is neither counted
+    toward any leaf nor read (Boann audit #42: it used to be sent to leaf 0, inflating leaf 0's
+    count and adding that unrelated corner leaf's water to the pool volume)."""
 
     def __init__(self, h, mesh, pool_idx):
-        own = np.where(mesh.own >= 0, mesh.own, 0).ravel()[pool_idx]
-        cnt = np.bincount(own, minlength=mesh.nc).astype(np.float64)
+        raw = mesh.own.ravel()[pool_idx]
+        has = raw >= 0                                   # a fine cell with a leaf (not NoData)
+        own = np.where(has, raw, 0)
+        cnt = np.bincount(own[has], minlength=mesh.nc).astype(np.float64)
         cells = mesh.size.astype(np.float64) ** 2
         inpool = cnt * 2.0 >= cells
         self.idx, self.own = pool_idx, own
-        self.w = np.where(inpool[own], cells[own] / np.maximum(cnt[own], 1.0), 0.0)
+        self.w = np.where(has & inpool[own], cells[own] / np.maximum(cnt[own], 1.0), 0.0)
         self.h = h
 
     def __getitem__(self, idx):
