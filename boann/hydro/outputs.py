@@ -863,8 +863,9 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                  "usable")
     elif mass_pct is not None and abs(mass_pct) > 1.0:
         w.append("cumulative volume error {:.2f}% is over 1%".format(mass_pct))
-    held = float(stats.get("injected_m3") or 0.0) + float(stats.get("rain_m3") or 0.0) + float(
-        stats.get("initial_volume_m3") or 0.0)
+    # the water budget: injected_m3 already holds the rain in every engine (Boann audit #44:
+    # adding rain_m3 again put the gate up to 2x too high on a rain-fed run), so rain is not added
+    held = float(stats.get("injected_m3") or 0.0) + float(stats.get("initial_volume_m3") or 0.0)
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")
@@ -1079,8 +1080,8 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         if os.path.isfile(extra) and extra not in written:
             written.append(extra)
     now = datetime.datetime.utcnow().replace(microsecond=0)
-    held = sum(float(stats.get(k) or 0.0) for k in ("initial_volume_m3", "injected_m3",
-                                                     "rain_m3"))
+    # injected_m3 already holds the rain in every engine (Boann audit #44), as above
+    held = sum(float(stats.get(k) or 0.0) for k in ("initial_volume_m3", "injected_m3"))
     run = {
         "boann_version": stats.get("boann_version"),
         "solver": solver or stats.get("solver"),
