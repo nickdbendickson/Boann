@@ -83,6 +83,7 @@ def refuse(d):
     if mfe.wl_faces(d):
         raise EngineError("the .bci file holds a water-level boundary (HFIX or HVAR), which "
                           "Boann's quadtree FV1 does not support yet. Use the FV1 engine.")
+    mfe.refuse_padaptive(d, "quadtree FV1")
 
 
 def culvert_cells(d):

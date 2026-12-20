@@ -132,6 +132,21 @@ class Deck:
                 self.cfl, self.theta))
         self.fric2d = "1dfriction" not in par
         self.dg2_limiter = "nolimitslopes" not in par
+        # DG2 p-adaptivity (off by default): the bare word 'padaptive' runs full DG2 (p1) only at
+        # wave fronts and active inflows / structures and first order (p0) on the calm interior,
+        # riding on the dry-tile skip. 'padapt_deta' (m) and 'padapt_fr' are the front thresholds:
+        # a free-surface jump over padapt_deta across a wet neighbour, or a Froude number over
+        # padapt_fr, makes a cell p1. Off, or with the skip off, every on cell is p1 (uniform DG2).
+        # 'padaptive_all' forces every wet cell p1 (uniform DG2 under the p-adaptive machinery):
+        # a reference that must match ordinary DG2 bit for bit, and a way to keep the dry-tile skip
+        # semantics while running full order everywhere.
+        self.dg2_padapt_all = "padaptive_all" in par
+        self.dg2_padapt = self.dg2_padapt_all or "padaptive" in par
+        self.padapt_deta = num("padapt_deta", 0.005)
+        self.padapt_fr = num("padapt_fr", 0.25)
+        if self.padapt_deta <= 0.0 or self.padapt_fr <= 0.0:
+            raise EngineError("padapt_deta and padapt_fr must be positive (deta {}, fr {})".format(
+                self.padapt_deta, self.padapt_fr))
         # Boann 14.6.0: DG2's Wu eddy viscosity (C3D, C2D) or None (roughness.visc_from_par)
         self.visc = rough.visc_from_par(par)
         res = os.path.join(wd, str(par.get("dirroot", "results")))
@@ -318,6 +333,32 @@ def refuse_bridges(deck, engine):
         raise EngineError(
             "the .par file has a bridgefile, which Boann's {} engine does not run yet. Use the "
             "ACC, NIT, FV1, FV2, DG2 or sub-grid FV engine for bridges.".format(engine))
+
+
+def _asks_padaptive(deck):
+    """True if the deck asked for DG2 p-adaptivity, whichever Deck built it. The FV family shares
+    this Deck and sets dg2_padapt; ACC, quadtree ACC and NIT read the .par into a raw
+    {keyword: value} dict (engine_acc9.Deck.par / engine_nit.Deck.par, or the dict passed straight
+    in) that silently keeps unknown words, so check that too -- both spellings of the word."""
+    if getattr(deck, "dg2_padapt", False):
+        return True
+    par = deck if isinstance(deck, dict) else getattr(deck, "par", None)
+    if isinstance(par, dict):
+        return ("padaptive" in par) or ("padaptive_all" in par)
+    return False
+
+
+def refuse_padaptive(deck, engine):
+    """p-adaptivity (the 'padaptive' / 'padaptive_all' deck word) is a DG2-only feature -- it
+    drops the DG2 slope modes on calm tiles. Every other engine would parse the word and run
+    without it, so stop rather than let a user believe the cheaper scheme engaged. The FV family
+    shares this Deck (dg2_padapt); ACC, quadtree ACC and NIT keep the word verbatim in their raw
+    par dict -- _asks_padaptive covers both."""
+    if _asks_padaptive(deck):
+        raise EngineError(
+            "the .par file has 'padaptive' (p-adaptivity), which only Boann's DG2 engine runs "
+            "(it drops the DG2 slope modes on calm tiles). The {} engine does not; run it with "
+            "DG2 (--solver dg2), or remove the word.".format(engine))
 
 
 def refuse_breach(deck, engine):
