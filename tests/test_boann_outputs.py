@@ -242,6 +242,93 @@ def test_boann_mass_csv_reads_the_rain_column_as_a_running_total():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_water_budget_does_not_count_the_rain_twice():
+    """Boann 14.14.1. Every engine that takes rain folds it into injected_m3, so a budget that
+    adds rain_m3 as well measures a rain-driven run against twice the water it held and halves
+    every per-cent measured against it -- the understating direction. One helper (water_budget_m3)
+    now serves the three sites that were doubled: the clipped-water gate, run.json's error_pct and
+    the ensemble member-drop test. (The ">1 % volume error" warning was never one of them: it reads
+    mass_pct from the .mass log, not this budget.) This pins the helper against a rain-only deck, a
+    mixed deck and NIT's differently-named starting volume, then shows the clipped-water gate it
+    feeds firing on the single budget where the old doubled one would have stayed silent."""
+    rain_only = {"injected_m3": 8000.0, "rain_m3": 8000.0, "initial_volume_m3": 0.0}
+    assert o.water_budget_m3(rain_only) == 8000.0                 # not 16000
+    mixed = {"injected_m3": 1200.0, "rain_m3": 200.0, "initial_volume_m3": 300.0}
+    assert o.water_budget_m3(mixed) == 1500.0                     # not 1700
+    assert o.water_budget_m3({"start_volume_m3": 50.0, "injected_m3": 10.0}) == 60.0   # nit
+    assert o.water_budget_m3({}) == 0.0 and o.water_budget_m3({"injected_m3": None}) == 0.0
+    # a gate water_budget_m3 actually feeds: the clipped-water warning fires when the clipped
+    # volume is over 0.1 % of the water held. 12 m3 is 0.15 % of the 8000 m3 the rain-only run
+    # held, so it must fire; against the old doubled 16000 m3 budget it was 0.075 % and stayed
+    # silent -- exactly the understating the single budget removes. mass_pct is passed 0 so only
+    # the clipped-water branch can speak.
+    st = dict(rain_only, clipped_m3=12.0)
+    hit = [w for w in o.manifest_warnings(st, 0.0, None) if "was clipped" in w]
+    assert hit and "0.15%" in hit[0], hit
+
+
+def test_boann_run_json_carries_the_runon_subgrid_count():
+    """Boann 14.14.1 (PR #39 review, finding 1). version.py promises the quadtree run-on leaf
+    count is recorded in run.json, but post_run built the run dict from a fixed set of keys and the
+    count reached run.json only inside a prose warning string, and only when varying_groups > 0. A
+    run whose coarse leaves all soaked over uniform ground (varying_groups == 0, coarse_groups > 0)
+    left no field and no warning at all -- the documented audit trail did not exist. post_run now
+    copies it into run['losses']['runon_subgrid'], so it is a parseable field on every run that
+    reports one, warning or no warning."""
+    tmp = tempfile.mkdtemp(prefix="boann_runon_json_")
+    try:
+        with open(os.path.join(tmp, "run.dem.asc"), "w") as f:
+            f.write("ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n"
+                    "NODATA_value -9999\n1 1\n1 1\n")
+        os.makedirs(os.path.join(tmp, "results"))        # a real run's engine makes this
+        par = os.path.join(tmp, "run.par")
+        with open(par, "w") as f:
+            f.write("DEMfile run.dem.asc\nresroot run\ndirroot results\ncrs EPSG:26914\n")
+        rs = {"coarse_groups": 7, "varying_groups": 0, "cells_in_varying_groups": 0}
+        stats = {"losses": {"runon_m3": 5.0}, "runon_subgrid": rs,
+                 "injected_m3": 100.0, "initial_volume_m3": 0.0}
+        run = o.post_run(par, stats, solver="accq")
+        assert run["losses"].get("runon_subgrid") == rs, run["losses"]
+        # it survives to the written run.json (the documented location)
+        on_disk = json.load(open(os.path.join(tmp, "results", "run_run.json")))
+        assert on_disk["losses"].get("runon_subgrid") == rs, on_disk["losses"]
+        # varying_groups == 0 emits no prose warning, so the field is the only record there is
+        assert not any("run-on did not soak uniformly" in w
+                       for w in (on_disk.get("warnings") or [])), on_disk.get("warnings")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_mass_balance_never_infers_a_negative_starting_volume():
+    """Boann 14.14.1. With no starting volume given, _mass_series infers one from the first row by
+    an equation with no run-on or return-flow term, so a log that has them yields a NEGATIVE
+    volume; `held` then collapsed to its 1e-9 floor and a run whose balance was exact reported a
+    -100 % cumulative error (FV-family run-on runs, which reported no initial_volume_m3 at all).
+    The inference is clamped at zero, so `held` falls back to the inflow and rain the log itself
+    records. The clamp only ever shrinks the denominator, so it cannot quieten a real error."""
+    tmp = tempfile.mkdtemp(prefix="boann_mass_runon_")
+    try:
+        m = os.path.join(tmp, "run.mass")
+        # a run-on run: 1000 m3 of rain fell, 900 soaked away, the balance is off by 1 m3
+        with open(m, "w") as f:
+            f.write("Time Tstep MinTstep NumTsteps Area Vol Qin Hds Qout Qerror Verror Rain\n")
+            f.write("100.0 1.0 0.5 100 400.0 99.0 0.0 0.0 0.0 0.0 -1.0 1000.0\n")
+        pct = o.mass_balance_pct(m)
+        assert abs(pct - 100.0 * -1.0 / 1000.0) < 1e-9, pct      # -0.1 %, not -100 %
+        assert not o.manifest_warnings({}, pct, "EPSG:26914")
+        # a real divergence on the same shape of log is still loud
+        with open(m, "w") as f:
+            f.write("Time Tstep MinTstep NumTsteps Area Vol Qin Hds Qout Qerror Verror Rain\n")
+            f.write("100.0 1.0 0.5 100 400.0 500.0 0.0 0.0 0.0 0.0 -400.0 1000.0\n")
+        bad = o.mass_balance_pct(m)
+        assert abs(bad - (-40.0)) < 1e-9, bad
+        assert any("over 1%" in w for w in o.manifest_warnings({}, bad, "EPSG:26914"))
+        # an explicit starting volume is still used as given, clamp or no clamp
+        assert abs(o.mass_balance_pct(m, initial_volume=1000.0) - 100.0 * -400.0 / 2000.0) < 1e-9
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _need_cpu_build():
     from boann.hydro import backends as mfb
     if mfb.prebuilt_available():
