@@ -107,6 +107,14 @@ class Deck:
         self.free = {s for s in bc9.SIDES if np.any(b.edge_kind[s] == bc9.FREE)}
         self.gauges = bl._load("gauge file", bl.read_gauges, path("gaugefile")) \
             if "gaugefile" in par else []
+        # the cell holding (x, y) must be on the grid, as bc9.load_gauges requires for the ACC
+        # family (Boann audit #41): a line is clipped at the far edge, never placed off the grid
+        for k, (gx, gy, _dd, _w) in enumerate(self.gauges):
+            r = int(np.floor((yll + self.ny * dx - gy) / dx))
+            c = int(np.floor((gx - xll) / dx))
+            if not (0 <= r < self.ny and 0 <= c < self.nx):
+                raise EngineError("gauge {} at ({:g}, {:g}) is off the grid (gauge file {})".format(
+                    k + 1, gx, gy, os.path.basename(path("gaugefile"))))
         self.rain = bl._load("rainfall (.rain) file", bl.read_rain, path("rainfall")) \
             if "rainfall" in par else None
         # losses (losses.py, Boann 11.2.0 / 13.3.0; FV1, and FV2 14.10.0, as rain is)
