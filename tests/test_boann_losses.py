@@ -211,6 +211,189 @@ def test_boann_losses_off_writes_the_same_files():
             shutil.rmtree(d1, True)
 
 
+def _subgrid_case(ks, cap=None, frozen=None, h0=None, ny=8, nx=8, side=4, h=0.10):
+    """A Losses with run-on on an ny x nx loss grid, grouped into side x side leaves, asked the
+    question a quadtree engine asks it at the end of a run. `h` is the water standing on the grid
+    when run-on runs (a number, or a grid). Returns (runon_subgrid dict, the capacity
+    runon_capacity gave)."""
+    lo = losses.Losses(np.ones((ny, nx), bool), 60.0, "greenampt")
+    lo.set_greenampt(np.asarray(ks, np.float64), np.full((ny, nx), 100.0),
+                     np.full((ny, nx), 0.3), 0.0)
+    lo.runon = True
+    if frozen is not None:
+        lo.set_frozen(frozen, cap, np.inf)              # frozen for the whole run
+    lo.set_runon_cells(np.zeros((ny, nx)) if h0 is None else h0)
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    own = (yy // side) * (nx // side) + (xx // side)
+    lo.t0, lo.t1 = 0.0, 60.0
+    c = lo.runon_capacity(np.broadcast_to(np.asarray(h, np.float64), (ny, nx)))
+    if c is not None:
+        lo.book_runon(c)                    # the engine books what it took; runon_subgrid reads it
+    return lo.runon_subgrid(own, int(own.max()) + 1), c
+
+
+def test_boann_losses_runon_subgrid_reads_the_capacity_the_run_actually_used():
+    """Boann 14.14.1 (PR #39 review). runon_subgrid tells a quadtree engine whether its
+    one-level-per-leaf run-on pour is the conservative closure on this ground, and post_run warns
+    when it is not. It must therefore compare the fields runon_capacity really read, and only the
+    cells that really soak -- getting either wrong makes it miss a leaf that can understate depth,
+    or cry wolf over one that cannot soak at all.
+
+    Under `frozen limited` runon_capacity caps the soak by frozen_cap and reads neither ga_ks nor
+    ga_psi x ga_dtheta, so a leaf with uniform soil and a varying frozen_cap has a varying
+    capacity and must be counted (it was not, and stayed silent). A leaf that began wholly under
+    water takes no run-on whatever its soil, so it must not be counted (it was). Nor may a leaf
+    that could have soaked but never saw any water, nor any leaf at all on a run that soaked
+    nothing -- on a wide DEM most leaves never flood, and under a soils grid each of those has a
+    varying ga_ks, so counting them would bury the leaves that really did soak."""
+    yy, xx = np.mgrid[0:8, 0:8]
+    low = ((yy % 4) == 0) & ((xx % 4) == 0)             # one cell per 4 x 4 leaf
+    # frozen ground: one soil, but only one cell per leaf has any frozen capacity
+    sg, c = _subgrid_case(np.full((8, 8), 20.0), cap=np.where(low, 0.5, 0.0), frozen="limited")
+    assert sorted(np.unique(np.round(c, 6))) == [0.0, 0.1], np.unique(c)   # room really varies
+    assert sg == {"coarse_groups": 4, "varying_groups": 4,
+                  "cells_in_varying_groups": 64}, sg
+    # the same frozen deck with one frozen_cap everywhere is the conservative closure: silent
+    sg, _c = _subgrid_case(np.full((8, 8), 20.0), cap=np.full((8, 8), 0.5), frozen="limited")
+    assert sg == {"coarse_groups": 4, "varying_groups": 0, "cells_in_varying_groups": 0}, sg
+    # ... and a varying ga_ks does not raise it, because frozen ground never reads ga_ks
+    sg, _c = _subgrid_case(np.where(low, 400.0, 1e-4), cap=np.full((8, 8), 0.5), frozen="limited")
+    assert sg["varying_groups"] == 0, sg
+    # unfrozen, varying ga_ks: every leaf counted
+    sg, _c = _subgrid_case(np.where(low, 400.0, 1e-4))
+    assert sg == {"coarse_groups": 4, "varying_groups": 4,
+                  "cells_in_varying_groups": 64}, sg
+    # leaf 0 starts wholly under water: it soaks nothing, so it is left out of both counts
+    h0 = np.zeros((8, 8))
+    h0[0:4, 0:4] = 2.0
+    sg, c = _subgrid_case(np.where(low, 400.0, 1e-4), h0=h0)
+    assert float(c[0:4, 0:4].max()) == 0.0                      # really soaks nothing
+    assert sg == {"coarse_groups": 3, "varying_groups": 3,
+                  "cells_in_varying_groups": 48}, sg
+    # a leaf only PARTLY wet at the start is counted: the cells that stayed wet hold poured water
+    # they cannot soak, so the leaf's room is not one number
+    h0 = np.zeros((8, 8))
+    h0[0, 0:4] = 2.0
+    sg, _c = _subgrid_case(np.full((8, 8), 20.0), h0=h0)        # one uniform soil
+    assert sg == {"coarse_groups": 4, "varying_groups": 1,
+                  "cells_in_varying_groups": 16}, sg
+    # all cells dry, one soil: the conservative closure, and silent
+    sg, _c = _subgrid_case(np.full((8, 8), 20.0))
+    assert sg == {"coarse_groups": 4, "varying_groups": 0, "cells_in_varying_groups": 0}, sg
+    # a leaf whose cells COULD soak but that never saw water is not counted
+    h = np.zeros((8, 8))
+    h[0:4, 0:4] = 0.10                                  # water reaches leaf 0 only
+    sg, _c = _subgrid_case(np.where(low, 400.0, 1e-4), h=h)
+    assert sg == {"coarse_groups": 1, "varying_groups": 1,
+                  "cells_in_varying_groups": 16}, sg
+    # ... and with no water anywhere, nothing is counted at all
+    sg, _c = _subgrid_case(np.where(low, 400.0, 1e-4), h=0.0)
+    assert sg == {"coarse_groups": 0, "varying_groups": 0, "cells_in_varying_groups": 0}, sg
+    # `frozen restricted` soaks nothing ever (runon_capacity returns None every interval), so no
+    # field was read and no leaf may be flagged, varying ga_ks or not
+    sg, c = _subgrid_case(np.where(low, 400.0, 1e-4), frozen="restricted")
+    assert c is None, c
+    assert sg == {"coarse_groups": 0, "varying_groups": 0, "cells_in_varying_groups": 0}, sg
+    # run-on off: nothing to report at all
+    lo = losses.Losses(np.ones((8, 8), bool), 60.0, "greenampt")
+    lo.set_greenampt(np.full((8, 8), 20.0), np.full((8, 8), 100.0), np.full((8, 8), 0.3), 0.0)
+    assert lo.runon_subgrid(np.zeros((8, 8), int), 1) is None
+
+
+def test_boann_losses_runon_subgrid_counts_uneven_snow_as_uneven_ground():
+    """Boann 14.14.1 (PR #39 review). Snow is a deck grid (swefile) that changes how much of an
+    interval's water a cell's ground has already taken, and so the room run-on finds there -- on
+    the frozen branch through Ffz, on the Green-Ampt branch through F. A leaf of one soil under
+    one frozen_cap but UNEVEN snow therefore has uneven room from the first interval on, and the
+    pour can land its column on the bare, roomy cells. runon_subgrid must count it (it did not).
+
+    Unlike F's own drift this is not run-on feeding back on itself: run-on never adds to the snow,
+    so the unevenness is the deck's, not the scheme's, and it can push the pour the dangerous way.
+    (self.swe is spent down as the snow melts, so the comparison is against the deck's own grid,
+    self.swe0.)"""
+    mm = 0.001
+    ny = nx = 4                                      # one 4 x 4 coarse leaf
+    own = np.zeros((ny, nx), np.int64)
+
+    def frozen_case(swe):
+        lo = losses.Losses(np.ones((ny, nx), bool), 3600.0, "greenampt")
+        lo.set_greenampt(np.full((ny, nx), 10.0 * mm / 3600.0), np.full((ny, nx), 100.0 * mm),
+                         np.full((ny, nx), 0.3), 0.0)
+        lo.runon = True
+        lo.set_frozen("limited", np.full((ny, nx), 20.0 * mm), np.inf)   # one cap, frozen all run
+        lo.set_snow((np.array([0.0, 3600.0]), np.array([30.0, 30.0]) * mm / 3600.0), swe)
+        lo.set_runon_cells(np.zeros((ny, nx)))
+        lo.plan(0.0, 3600.0)
+        lo.commit(32.0 * mm)                          # a frozen hour of melt and rain
+        lo.t0, lo.t1 = 0.0, 3600.0
+        c = lo.runon_capacity(np.full((ny, nx), 10.0 * mm))
+        if c is not None:
+            lo.book_runon(c)
+        return lo.runon_subgrid(own, 1), c
+
+    # snow on the top half only: the bare cells keep their room, the snowed ones spent it
+    sg, c = frozen_case(np.where(np.arange(ny)[:, None] < 2, 50.0 * mm, 0.0) * np.ones((1, nx)))
+    assert sorted(np.unique(np.round(c / mm, 6))) == [0.0, 10.0], np.unique(c)
+    assert sg == {"coarse_groups": 1, "varying_groups": 1,
+                  "cells_in_varying_groups": 16}, sg
+    # one snow depth everywhere, room left over: it soaks, and Boann keeps quiet
+    sg, c = frozen_case(np.zeros((ny, nx)))
+    assert float(c.min()) > 0.0, c
+    assert sg == {"coarse_groups": 1, "varying_groups": 0, "cells_in_varying_groups": 0}, sg
+    # a melt series with no swefile is unlimited snow everywhere: still one ground, and here the
+    # melt spends the whole frozen cap, so nothing soaks and nothing is counted
+    sg, c = frozen_case(None)
+    assert c is None or float(c.max()) == 0.0
+    assert sg == {"coarse_groups": 0, "varying_groups": 0, "cells_in_varying_groups": 0}, sg
+
+
+def test_boann_losses_runon_subgrid_judges_each_leaf_on_the_room_it_actually_met():
+    """Boann 14.14.1 (PR #39 review). Frozen ground and thawed ground set a cell's run-on room by
+    different fields, and a run with `frozen_until` is frozen for part of it and thawed for the
+    rest. Which room a leaf met is therefore a property of WHEN it ponded, not of the run: a leaf
+    that only ponded after the thaw never saw frozen_cap and must not be judged on a varying
+    frozen_capfile, nor a frozen-only leaf on a varying ga_ksfile. runon_subgrid used to keep one
+    run-wide record, so one frozen interval anywhere made every leaf answer for frozen_cap."""
+    mm = 0.001
+    ny, nx, side = 4, 8, 4                           # two 4 x 4 leaves, side by side
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    own = (xx // side).astype(np.int64)
+
+    def run(cap, ks, before, after):
+        lo = losses.Losses(np.ones((ny, nx), bool), 60.0, "greenampt")
+        lo.set_greenampt(ks, np.full((ny, nx), 100.0 * mm), np.full((ny, nx), 0.3), 0.0)
+        lo.runon = True
+        lo.set_frozen("limited", cap, 1800.0)        # frozen until t = 1800 s, then thawed
+        lo.set_runon_cells(np.zeros((ny, nx)))
+        for t0, t1, wet in ((0.0, 60.0, before), (3600.0, 3660.0, after)):
+            lo.t0, lo.t1 = t0, t1
+            h = np.zeros((ny, nx))
+            h[:, wet] = 10.0 * mm
+            c = lo.runon_capacity(h)
+            if c is not None:
+                lo.book_runon(c)
+        return lo.runon_subgrid(own, 2)
+
+    one_k = np.full((ny, nx), 20.0 * mm / 3600.0)
+    vary_k = np.where((yy % 2) == 0, 400.0, 0.1) * mm / 3600.0
+    one_cap = np.full((ny, nx), 50.0 * mm)
+    vary_cap = np.where((yy % 2) == 0, 50.0 * mm, 1.0 * mm)
+    lo_0, hi_1 = slice(0, side), slice(side, 2 * side)   # leaf 0 ponds frozen, leaf 1 thawed
+
+    # a varying frozen_capfile answers for the frozen-only leaf alone
+    assert run(vary_cap, one_k, lo_0, hi_1) == {
+        "coarse_groups": 2, "varying_groups": 1, "cells_in_varying_groups": 16}
+    # ... and a varying ga_ksfile for the thawed-only leaf alone
+    assert run(one_cap, vary_k, lo_0, hi_1) == {
+        "coarse_groups": 2, "varying_groups": 1, "cells_in_varying_groups": 16}
+    # one cap and one soil: both leaves soaked, neither is flagged
+    assert run(one_cap, one_k, lo_0, hi_1) == {
+        "coarse_groups": 2, "varying_groups": 0, "cells_in_varying_groups": 0}
+    # a leaf that ponds on BOTH sides of the thaw answers for both fields
+    assert run(vary_cap, one_k, lo_0, lo_0)["varying_groups"] == 1
+    assert run(one_cap, vary_k, lo_0, lo_0)["varying_groups"] == 1
+
+
 def test_boann_losses_refuses_a_bad_deck():
     need_cpu_build()
     z = np.full((6, 6), 50.0)
