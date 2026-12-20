@@ -244,22 +244,59 @@ def test_boann_mass_csv_reads_the_rain_column_as_a_running_total():
 
 def test_boann_water_budget_does_not_count_the_rain_twice():
     """Boann 14.14.1. Every engine that takes rain folds it into injected_m3, so a budget that
-    adds rain_m3 as well measures a rain-driven run against twice the water it held and reports
-    half its true error -- a run at the 1 % warning threshold then reads 0.5 % and says nothing.
-    One helper now serves the >1 % gate, the clipped-water gate, run.json's error_pct and the
-    ensemble member-drop test; this pins it against a rain-only deck, a mixed deck and NIT's
-    differently-named starting volume."""
+    adds rain_m3 as well measures a rain-driven run against twice the water it held and halves
+    every per-cent measured against it -- the understating direction. One helper (water_budget_m3)
+    now serves the three sites that were doubled: the clipped-water gate, run.json's error_pct and
+    the ensemble member-drop test. (The ">1 % volume error" warning was never one of them: it reads
+    mass_pct from the .mass log, not this budget.) This pins the helper against a rain-only deck, a
+    mixed deck and NIT's differently-named starting volume, then shows the clipped-water gate it
+    feeds firing on the single budget where the old doubled one would have stayed silent."""
     rain_only = {"injected_m3": 8000.0, "rain_m3": 8000.0, "initial_volume_m3": 0.0}
     assert o.water_budget_m3(rain_only) == 8000.0                 # not 16000
     mixed = {"injected_m3": 1200.0, "rain_m3": 200.0, "initial_volume_m3": 300.0}
     assert o.water_budget_m3(mixed) == 1500.0                     # not 1700
     assert o.water_budget_m3({"start_volume_m3": 50.0, "injected_m3": 10.0}) == 60.0   # nit
     assert o.water_budget_m3({}) == 0.0 and o.water_budget_m3({"injected_m3": None}) == 0.0
-    # the gate that reads it: 1.4 % of the water held must be flagged, not halved into silence
-    st = dict(rain_only, mass_error_m3=-112.0, clipped_m3=0.0)
-    hit = [w for w in o.manifest_warnings(st, 100.0 * -112.0 / 8000.0, None)
-           if "cumulative volume error" in w]
-    assert hit and "-1.40%" in hit[0], hit
+    # a gate water_budget_m3 actually feeds: the clipped-water warning fires when the clipped
+    # volume is over 0.1 % of the water held. 12 m3 is 0.15 % of the 8000 m3 the rain-only run
+    # held, so it must fire; against the old doubled 16000 m3 budget it was 0.075 % and stayed
+    # silent -- exactly the understating the single budget removes. mass_pct is passed 0 so only
+    # the clipped-water branch can speak.
+    st = dict(rain_only, clipped_m3=12.0)
+    hit = [w for w in o.manifest_warnings(st, 0.0, None) if "was clipped" in w]
+    assert hit and "0.15%" in hit[0], hit
+
+
+def test_boann_run_json_carries_the_runon_subgrid_count():
+    """Boann 14.14.1 (PR #39 review, finding 1). version.py promises the quadtree run-on leaf
+    count is recorded in run.json, but post_run built the run dict from a fixed set of keys and the
+    count reached run.json only inside a prose warning string, and only when varying_groups > 0. A
+    run whose coarse leaves all soaked over uniform ground (varying_groups == 0, coarse_groups > 0)
+    left no field and no warning at all -- the documented audit trail did not exist. post_run now
+    copies it into run['losses']['runon_subgrid'], so it is a parseable field on every run that
+    reports one, warning or no warning."""
+    tmp = tempfile.mkdtemp(prefix="boann_runon_json_")
+    try:
+        with open(os.path.join(tmp, "run.dem.asc"), "w") as f:
+            f.write("ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n"
+                    "NODATA_value -9999\n1 1\n1 1\n")
+        os.makedirs(os.path.join(tmp, "results"))        # a real run's engine makes this
+        par = os.path.join(tmp, "run.par")
+        with open(par, "w") as f:
+            f.write("DEMfile run.dem.asc\nresroot run\ndirroot results\ncrs EPSG:26914\n")
+        rs = {"coarse_groups": 7, "varying_groups": 0, "cells_in_varying_groups": 0}
+        stats = {"losses": {"runon_m3": 5.0}, "runon_subgrid": rs,
+                 "injected_m3": 100.0, "initial_volume_m3": 0.0}
+        run = o.post_run(par, stats, solver="accq")
+        assert run["losses"].get("runon_subgrid") == rs, run["losses"]
+        # it survives to the written run.json (the documented location)
+        on_disk = json.load(open(os.path.join(tmp, "results", "run_run.json")))
+        assert on_disk["losses"].get("runon_subgrid") == rs, on_disk["losses"]
+        # varying_groups == 0 emits no prose warning, so the field is the only record there is
+        assert not any("run-on did not soak uniformly" in w
+                       for w in (on_disk.get("warnings") or [])), on_disk.get("warnings")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_boann_mass_balance_never_infers_a_negative_starting_volume():

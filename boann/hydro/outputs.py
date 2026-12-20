@@ -578,8 +578,9 @@ WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3")
 
 def water_budget_m3(stats):
     """The water a run held, in m3: the denominator of every "per cent of the water" gate Boann
-    applies to a statistics dict (the >1% volume-error warning, the clipped-water warning, the
-    run.json mass balance, the ensemble member-drop test).
+    applies to a statistics dict (the clipped-water warning, the run.json mass balance, the
+    ensemble member-drop test). It is NOT the denominator of the ">1% volume-error" manifest
+    warning, which reads mass_pct from the .mass log rather than this budget.
 
     rain_m3 is deliberately NOT added. Every engine that can take rain already folds it into
     injected_m3 -- acc9 and accq add tot["rain"] to it by name, fv and fvq add out["vrain"] to
@@ -1156,7 +1157,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         run["warnings"] = list(run["warnings"]) + grid_errors
     if stats.get("losses"):
         run["losses"] = dict(stats["losses"])
-        for k in ("rain_gross_m3", "loss_m3", "runon_m3", "melt_m3"):
+        for k in ("rain_gross_m3", "loss_m3", "runon_m3", "melt_m3", "runon_subgrid"):
             if stats.get(k) is not None:
                 run["losses"][k] = stats[k]
     if stats.get("reservoir_mode"):

@@ -404,7 +404,6 @@ class Losses:
         self.method = method
         self.runon = False
         self.runon_mask = None
-        self.runon_uses = set()        # which capacity fields runon_capacity has read (14.14.1)
         self.scs_dry = None
         self.ga_recover = None
         self.frozen = None
@@ -601,14 +600,13 @@ class Losses:
             if self.frozen == "limited":
                 cap = np.maximum(self.frozen_cap - self.Ffz, 0.0)
                 # frozen ground caps the soak by frozen_cap and reads neither K nor S, so that is
-                # the field runon_subgrid must compare over this interval (Boann 14.14.1)
-                self.runon_uses.add("frozen_cap")
+                # the field runon_subgrid must compare over this interval: record per cell that
+                # run-on met the frozen rule here (runon_seen_fz), Boann 14.14.1
                 self.runon_seen_fz += h
                 return np.minimum(h, cap)
         pot = ga_after_ponding(self.F_start, dt, self.K, self.S)
         room = np.maximum(pot - self.F, 0.0)
-        self.runon_uses.add("greenampt")
-        self.runon_seen_ga += h
+        self.runon_seen_ga += h          # per cell: run-on met the Green-Ampt rule here (14.14.1)
         return np.minimum(h, room)
 
     def runon_subgrid(self, group, ngroups):
