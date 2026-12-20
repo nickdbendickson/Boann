@@ -239,3 +239,35 @@ def test_dg2_padaptive_forces_a_terrain_breach_to_full_order():
             sp["p1_tiles"], sp["on_tiles"], float(np.max(east))), flush=True)
     finally:
         shutil.rmtree(d, True)
+
+
+def test_padaptive_is_refused_on_the_acc_accq_and_nit_engines():
+    """Fail-loud on the engines that do NOT share the FV Deck. ACC, quadtree ACC and NIT read the
+    deck through deckio.read_par, which keeps unknown words verbatim, so none parses 'padaptive'
+    into a flag -- refuse_padaptive reads their raw par dict instead. A 'padaptive' deck on any of
+    them must stop with an error that names that engine (not the uniform ACC), not run uniform
+    order and silently drop the word. The refusal fires before any backend is built, so it needs no
+    compiled kernel. Both spellings of the word, and a clean deck stays silent."""
+    from boann.hydro import deckio as bl
+    from boann.hydro import engine_acc9, engine_accq, engine_nit, fvdeck
+    d = tempfile.mkdtemp()
+    try:
+        for mod, name in ((engine_acc9, "ACC"),
+                          (engine_accq, "quadtree ACC"),
+                          (engine_nit, "NIT")):
+            folder = os.path.join(d, name.replace(" ", "_"))
+            for word in ("padaptive", "padaptive_all"):
+                par = diagonal_deck(folder + "_" + word, ny=20, nx=24, sim_s=60.0, extra=(word,))
+                try:
+                    mod.run_par(par, backend="cpu")
+                except bl.EngineError as e:
+                    msg = str(e)
+                    assert "padaptive" in msg and "DG2" in msg and name in msg, (name, word, msg)
+                else:
+                    raise AssertionError(
+                        "{} ran a '{}' deck without refusing".format(name, word))
+            # the refusal keys on the word, not the engine: the same deck without it is silent
+            clean = bl.read_par(diagonal_deck(folder + "_clean", ny=20, nx=24, sim_s=60.0))
+            fvdeck.refuse_padaptive(clean, name)             # must not raise
+    finally:
+        shutil.rmtree(d, True)

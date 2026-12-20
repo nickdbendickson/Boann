@@ -335,11 +335,26 @@ def refuse_bridges(deck, engine):
             "ACC, NIT, FV1, FV2, DG2 or sub-grid FV engine for bridges.".format(engine))
 
 
+def _asks_padaptive(deck):
+    """True if the deck asked for DG2 p-adaptivity, whichever Deck built it. The FV family shares
+    this Deck and sets dg2_padapt; ACC, quadtree ACC and NIT read the .par into a raw
+    {keyword: value} dict (engine_acc9.Deck.par / engine_nit.Deck.par, or the dict passed straight
+    in) that silently keeps unknown words, so check that too -- both spellings of the word."""
+    if getattr(deck, "dg2_padapt", False):
+        return True
+    par = deck if isinstance(deck, dict) else getattr(deck, "par", None)
+    if isinstance(par, dict):
+        return ("padaptive" in par) or ("padaptive_all" in par)
+    return False
+
+
 def refuse_padaptive(deck, engine):
     """p-adaptivity (the 'padaptive' / 'padaptive_all' deck word) is a DG2-only feature -- it
     drops the DG2 slope modes on calm tiles. Every other engine would parse the word and run
-    without it, so stop rather than let a user believe the cheaper scheme engaged."""
-    if getattr(deck, "dg2_padapt", False):
+    without it, so stop rather than let a user believe the cheaper scheme engaged. The FV family
+    shares this Deck (dg2_padapt); ACC, quadtree ACC and NIT keep the word verbatim in their raw
+    par dict -- _asks_padaptive covers both."""
+    if _asks_padaptive(deck):
         raise EngineError(
             "the .par file has 'padaptive' (p-adaptivity), which only Boann's DG2 engine runs "
             "(it drops the DG2 slope modes on calm tiles). The {} engine does not; run it with "

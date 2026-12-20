@@ -50,6 +50,7 @@ from . import bridge as br
 from . import culvert as cv
 from . import deckio as dio
 from . import engine_acc9 as e9
+from . import fvdeck
 from . import qtbuild
 from . import qtmesh
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
@@ -67,6 +68,7 @@ def refuse(d):
     if getattr(d, "structures", None) is not None:
         raise EngineError("the .par file has a structurefile, which Boann's quadtree ACC does "
                           "not run yet. Use the uniform engine for weirs, gates and pumps.")
+    fvdeck.refuse_padaptive(d, "quadtree ACC")
 
 
 def _edge_codes(d, series_of):
