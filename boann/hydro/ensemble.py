@@ -372,10 +372,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         elif grid[0] != mx.shape:
             raise EnsembleError("member {} wrote a {} grid, the first a {}".format(
                 m["name"], mx.shape, grid[0]))
-        # the member's water budget: injected_m3 already holds the rain in every engine (Boann
-        # audit #44: adding rain_m3 again let a rain-fed member with up to 2 x MASS_TOL of true
-        # error into the maps)
-        held_m = float(st.get("injected_m3") or 0.0) + float(st.get("initial_volume_m3") or 0.0)
+        held_m = outputs.water_budget_m3(st)
         me = st.get("mass_error_m3")
         ext = st.get("external_unverified")
         reason = None
