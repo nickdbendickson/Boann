@@ -147,7 +147,7 @@ class Engine:
             # DG2: the cell-average depth is modal coefficient 0; the slopes start at 0 (flat within
             # each cell), which is exact and well balanced for a lake at rest over a piecewise-
             # constant bed. The discharge modes (Uhu, Uhv) start at 0.
-            a["Uh"][0::3] = d.h0.ravel()
+            a["Uh"][:ny * nx] = d.h0.ravel()
         else:
             a["h"][:] = d.h0.ravel()
         a["ok"][:] = d.valid.ravel()
@@ -267,16 +267,17 @@ class Engine:
         average keeps (the culvert inlet rule, Boann 14.4.0)."""
         a = self.a
         if self.is_dg2:
-            old = np.array(a["Uh"][0::3], np.float64)
+            n = self.d.ny * self.d.nx
+            old = np.array(a["Uh"][:n], np.float64)
             new = np.maximum(old - np.asarray(depth, np.float64).ravel(), 0.0).astype(np.float32)
             keep = np.where(old > 0.0, new.astype(np.float64) / np.where(old > 0.0, old, 1.0), 0.0)
             for name in ("Uh", "Uhu", "Uhv"):
                 for m in range(3):
                     if name == "Uh" and m == 0:
                         continue
-                    v = np.array(a[name][m::3], np.float64)
-                    a[name][m::3] = (v * keep).astype(np.float32)
-            a["Uh"][0::3] = new
+                    v = np.array(a[name][m * n:(m + 1) * n], np.float64)
+                    a[name][m * n:(m + 1) * n] = (v * keep).astype(np.float32)
+            a["Uh"][:n] = new
             return (old - new.astype(np.float64)).reshape(self.d.ny, self.d.nx)
         h = a["h"]
         old = np.array(h, np.float64)
@@ -294,20 +295,21 @@ class Engine:
         what it added (the float32 grid's own difference). DG2: into the element average only,
         the slopes as they are (the culvert outlet rule)."""
         a = self.a
-        h = a["Uh"][0::3] if self.is_dg2 else a["h"]
+        n = self.d.ny * self.d.nx
+        h = a["Uh"][:n] if self.is_dg2 else a["h"]
         old = np.array(h, np.float64)
         add = np.where(self.d.valid.ravel(), np.maximum(np.asarray(depth, np.float64).ravel(),
                                                         0.0), 0.0)
         new = (old + add).astype(np.float32)
         if self.is_dg2:
-            a["Uh"][0::3] = new
+            a["Uh"][:n] = new
         else:
             a["h"][:] = new
         return (new.astype(np.float64) - old).reshape(self.d.ny, self.d.nx)
 
     def h2(self):
         if self.is_dg2:
-            return self.a["Uh"][0::3].reshape(self.d.ny, self.d.nx)
+            return self.a["Uh"][:self.d.ny * self.d.nx].reshape(self.d.ny, self.d.nx)
         return self.a["h"].reshape(self.d.ny, self.d.nx)
 
     def _bbox(self, rmin, rmax, cmin, cmax):
@@ -518,7 +520,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         def track(tt):
             h = h_out()
             if eng.is_dg2:
-                hu, hv = a["Uhu"][0::3], a["Uhv"][0::3]
+                hu, hv = a["Uhu"][:ny * nx], a["Uhv"][:ny * nx]
             else:
                 hu, hv = a["hu"], a["hv"]
             hu = np.asarray(hu, np.float64).reshape(ny, nx)

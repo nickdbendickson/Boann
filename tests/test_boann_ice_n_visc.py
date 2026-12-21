@@ -426,17 +426,17 @@ def test_boann_dg2_eddy_viscosity_step_matches_numpy():
                 v = 0.4 * np.sin(xx / 2.0)
                 for k in ("Uh", "Uhu", "Uhv"):
                     a[k][:] = 0.0
-                a["Uh"][0::3] = h.ravel()
-                a["Uhu"][0::3] = (h * u).ravel()
-                a["Uhv"][0::3] = (h * v).ravel()
+                a["Uh"][:ny * nx] = h.ravel()
+                a["Uhu"][:ny * nx] = (h * u).ravel()
+                a["Uhv"][:ny * nx] = (h * v).ravel()
                 wm = float(np.max(np.abs(u) + np.abs(v) + np.sqrt(9.81 * h)))
                 a["st"][engine_fv.S_WMAX] = np.float32(wm).view(np.uint32)
                 eng.win = (0, ny, 0, nx)
                 out = eng.batch(0.0, 1000.0, 1, False)
                 assert out["steps"] == 1
-                res[tag] = (np.array(a["Uh"][0::3], np.float64).reshape(ny, nx),
-                            np.array(a["Uhu"][0::3], np.float64).reshape(ny, nx),
-                            np.array(a["Uhv"][0::3], np.float64).reshape(ny, nx),
+                res[tag] = (np.array(a["Uh"][:ny * nx], np.float64).reshape(ny, nx),
+                            np.array(a["Uhu"][:ny * nx], np.float64).reshape(ny, nx),
+                            np.array(a["Uhv"][:ny * nx], np.float64).reshape(ny, nx),
                             out["dt"], np.array(a["n2"][:ny * nx], np.float64).reshape(ny, nx),
                             deck.valid.copy(), deck.dx)
             finally:
