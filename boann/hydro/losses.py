@@ -95,7 +95,7 @@ import os
 
 import numpy as np
 
-from .deckio import EngineError, _load, _read_asc
+from .deckio import EngineError, _load, _read_asc, _time_scale
 
 METHODS = ("scs", "greenampt", "none")
 FROZEN = ("restricted", "limited", "unlimited")
@@ -138,15 +138,19 @@ def _grid(par, wd, key, shape, fallback):
 
 def read_series(path, allow_negative=False):
     """(t s, values) from a file in the .rain layout: line 1 a comment, then '<count> <unit>'
-    (seconds / minutes / hours / days), then count '<value> <time>' lines."""
+    (seconds / minutes / hours / days or their usual abbreviations, the table read_bdy / bc9.py
+    use), then count '<value> <time>' lines. An unknown unit word is refused (Boann audit #43
+    follow-up): this reader used to map only 'minutes'/'hours'/'days' and read every other word --
+    'min', 'hr', 'h' or a typo -- as seconds silently, so a 'snowmelt' series in 'h' ran 3600x too
+    fast and understated the melt a cell had already taken."""
     with open(path) as f:
         lines = [ln.split() for ln in f]
     lines = [p for p in lines[1:] if p]
     if not lines:
         raise ValueError("no '<count> <unit>' line")
     n = int(float(lines[0][0]))
-    unit = lines[0][1].lower() if len(lines[0]) > 1 else "seconds"
-    scale = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}.get(unit, 1.0)
+    unit = lines[0][1] if len(lines[0]) > 1 else "seconds"
+    scale = _time_scale(os.path.basename(path), unit)
     rows = lines[1:1 + n]
     if len(rows) < n or n < 1:
         raise ValueError("the file has {} of the {} values it announces".format(len(rows), n))
