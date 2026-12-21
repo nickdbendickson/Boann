@@ -356,17 +356,21 @@ def read_bdy(path):
 
 def read_rain(path):
     """(t_s, rate m/s) from a .rain file (the "rainfall" keyword): line 1 a comment,
-    then "<count> <units>" (seconds / minutes / hours / days), then <count> lines "<mm/hr> <time>",
-    (the usual time-series layout). One rate over the whole grid, linear between
-    the times. A negative rate (evaporation) is refused."""
+    then "<count> <units>" (seconds / minutes / hours / days or their usual abbreviations, the
+    table read_bdy / bc9.py use), then <count> lines "<mm/hr> <time>", (the usual time-series
+    layout). One rate over the whole grid, linear between the times. A negative rate (evaporation)
+    is refused. An unknown unit word is refused (Boann audit #43 follow-up): read_rain used to map
+    only 'minutes'/'hours'/'days' and read every other word -- 'min', 'hr', 'h' or a typo -- as
+    seconds with no message, so a '6 h' rain event ran as 6 s, ~3600x too little rain (a silent
+    hazard understatement), on NIT and the whole FV family, which read .rain through this reader."""
     with open(path) as f:
         lines = [ln.strip() for ln in f]
     i = 1                                               # line 1 is a comment
     while i < len(lines) and not lines[i]:
         i += 1
     p = lines[i].split()
-    n, unit = int(float(p[0])), (p[1].lower() if len(p) > 1 else "seconds")
-    scale = {"minutes": 60.0, "hours": 3600.0, "days": 86400.0}.get(unit, 1.0)
+    n, unit = int(float(p[0])), (p[1] if len(p) > 1 else "seconds")
+    scale = _time_scale("rainfall", unit)
     vals, ts = [], []
     for ln in lines[i + 1:]:
         if len(vals) == n:
