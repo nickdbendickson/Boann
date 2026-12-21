@@ -403,26 +403,43 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
         bk.close()
 
 
+def gauge_sections(gauges, ny, nx, dx, xll, yll):
+    """[(axis, rows, cols, sign)] of the deck's gauge lines (deckio gauges: (x, y, direction,
+    width)) on the grid's faces. An E or W section runs south from the cell holding (x, y) over
+    round(width / dx) cells (at least 1) and reads the x faces at that cell's column; an N or S
+    section runs east and reads the y faces at that cell's row. A section cell beyond the grid's
+    far edge has no face to read and is dropped, so a line that reaches past the edge measures
+    each face it crosses once (Boann audit #41: np.clip used to repeat the last in-grid face once
+    per such cell, and the fancy-indexed sum then reported up to k times the flux through that
+    face). fvdeck refuses a gauge whose line starts off the grid; one anchored on the east
+    (c == nx) or south (r == ny) boundary reads that boundary face, which is what the clip on
+    c / r below is for."""
+    ytop = yll + ny * dx
+    out = []
+    for gx, gy, dd, w in gauges:
+        k = max(1, int(round(w / dx)))
+        c = int(np.floor((gx - xll) / dx))
+        r = int(np.floor((ytop - gy) / dx))
+        if dd in ("E", "W"):
+            rows = np.arange(r, r + k)
+            rows = rows[(rows >= 0) & (rows < ny)]
+            out.append(("x", rows, int(np.clip(c, 0, nx)), 1.0 if dd == "E" else -1.0))
+        else:
+            cols = np.arange(c, c + k)
+            cols = cols[(cols >= 0) & (cols < nx)]
+            out.append(("y", int(np.clip(r, 0, ny)), cols, -1.0 if dd == "N" else 1.0))
+    return out
+
+
 def _run(d, bk, progress, cancel, say, limiter=False):
     eng = Engine(d, bk, limiter=limiter)
     a = eng.a
     ny, nx, dx = d.ny, d.nx, d.dx
     xll, yll = d.xll, d.yll
-    ytop = yll + ny * dx
     root = d.root
     sim, massint, saveint = d.sim, d.massint, d.saveint
 
-    gauge_cells = []
-    for gx, gy, dd, w in d.gauges:
-        k = max(1, int(round(w / dx)))
-        c = int(np.floor((gx - xll) / dx))
-        r = int(np.floor((ytop - gy) / dx))
-        if dd in ("E", "W"):
-            gauge_cells.append(("x", np.clip(np.arange(r, r + k), 0, ny - 1),
-                                np.clip(c, 0, nx), 1.0 if dd == "E" else -1.0))
-        else:
-            gauge_cells.append(("y", np.clip(r, 0, ny), np.clip(np.arange(c, c + k), 0, nx - 1),
-                                -1.0 if dd == "N" else 1.0))
+    gauge_cells = gauge_sections(d.gauges, ny, nx, dx, xll, yll)
 
     def gauge_q():
         fx = a["fxh"].reshape(ny, nx + 1)
