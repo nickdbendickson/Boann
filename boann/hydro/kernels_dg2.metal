@@ -1320,11 +1320,16 @@ kernel void k_save_dg2(MF_ARGS_DG2) {
     uint c = p.c0 + gid.x;
     uint i = r * p.nx + c;
     uint cells = mf_cells(p);
-    for (uint m = 0u; m < 3u; ++m) {
-        uint k = m * cells + i;
-        Uh0[k] = Uh[k];
-        Uhu0[k] = Uhu[k];
-        Uhv0[k] = Uhv[k];
+    Uh0[i] = Uh[i];
+    Uhu0[i] = Uhu[i];
+    Uhv0[i] = Uhv[i];
+    // a p-adaptive p0 cell holds zero slopes, and its corrector (k_cont_dg2) writes 0 for the slope
+    // modes without reading the saved copy, so skip copying the two slope blocks: a calm p0 pool
+    // saves only its three element-average arrays, not all nine. p1 is always true when not adaptive.
+    if (mf_p1(st, ton, gid.x, gid.y, p)) {
+        Uh0[cells + i]  = Uh[cells + i];  Uh0[2u * cells + i]  = Uh[2u * cells + i];
+        Uhu0[cells + i] = Uhu[cells + i]; Uhu0[2u * cells + i] = Uhu[2u * cells + i];
+        Uhv0[cells + i] = Uhv[cells + i]; Uhv0[2u * cells + i] = Uhv[2u * cells + i];
     }
 }
 
@@ -1949,17 +1954,18 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
         nh0  = 0.5f * (Uh0[i]       + sh0);
         nhu0 = 0.5f * (Uhu0[i]      + shu0);
         nhv0 = 0.5f * (Uhv0[i]      + shv0);
-        nhx  = 0.5f * (Uh0[cells + i]  + shx);
-        nhux = 0.5f * (Uhu0[cells + i] + shux);
-        nhvx = 0.5f * (Uhv0[cells + i] + shvx);
-        nhy  = 0.5f * (Uh0[2u * cells + i]  + shy);
-        nhuy = 0.5f * (Uhu0[2u * cells + i] + shuy);
-        nhvy = 0.5f * (Uhv0[2u * cells + i] + shvy);
-        if (!p1) {    // p-adaptive p0 cell holds zero slopes. The corrector blends against the
-            nhx = 0.0f; nhux = 0.0f; nhvx = 0.0f;   // saved U^n (Uh0): when a tile has just dropped
-            nhy = 0.0f; nhuy = 0.0f; nhvy = 0.0f;   // from p1 to p0, U^n still carries slopes, so the
-        }                                           // blend would revive half of them -- zero them
-        if (sh0 <= MF_HVEL && nh0 > MF_HVEL) {   // ahead of the overdrawn-stage friction below.
+        if (p1) {
+            nhx  = 0.5f * (Uh0[cells + i]  + shx);
+            nhux = 0.5f * (Uhu0[cells + i] + shux);
+            nhvx = 0.5f * (Uhv0[cells + i] + shvx);
+            nhy  = 0.5f * (Uh0[2u * cells + i]  + shy);
+            nhuy = 0.5f * (Uhu0[2u * cells + i] + shuy);
+            nhvy = 0.5f * (Uhv0[2u * cells + i] + shvy);
+        } else {    // p-adaptive p0 cell holds zero slopes, and k_save_dg2 did not save its slope
+            nhx = 0.0f; nhux = 0.0f; nhvx = 0.0f;   // blocks, so do not blend (do not read Uh0's
+            nhy = 0.0f; nhuy = 0.0f; nhvy = 0.0f;   // slope blocks): the blend result was zeroed
+        }                                           // here anyway (U^n slopes would revive half).
+        if (sh0 <= MF_HVEL && nh0 > MF_HVEL) {   // overdrawn-stage friction, as below.
             mf_dg2_fric(nh0, nhx, nhy, &nhu0, &nhux, &nhuy, &nhv0, &nhvx, &nhvy, n2[i], dt, g);
         }
     }
