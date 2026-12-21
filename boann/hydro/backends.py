@@ -177,8 +177,8 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
                       loss=False, ndep=False):
     """[(name, dtype, count)] in the order of kernels_dg2.metal's buffer indices 0..29. The three
     conserved variables (Uh, Uhu, Uhv) and their previous-step RK2 copy (Uh0, Uhu0, Uhv0) are stored
-    packed, three modal coefficients per cell (3*cells floats): [3 i + 0] element average, [3 i + 1]
-    x-slope, [3 i + 2] y-slope. The bed z is piecewise constant (one float per cell). fs holds each
+    de-interleaved (SoA, 3*cells floats): [mean block (cells) | x-slope block | y-slope block], so
+    coefficient m of cell i is at m*cells + i. The bed z is piecewise constant (one float per cell). fs holds each
     face's surface-reconstruction bed terms (Boann 12: four runs over the x faces, then four over the
     y faces), written by k_faces_dg2 and read by k_cont_dg2. tseed and ton are the dry-tile skip.
     30 buffers plus Params at 30 fill Metal's 31-slot cap. Culverts (Boann 14.1.0) as FV1's:
@@ -468,7 +468,8 @@ PROFILE_TILES = (16, 32, 64)
 # the CPU dry-cell skip's rule (#488): columns within this many cells of water, redrawn every 8 steps
 PROFILE_ROW_MARGIN = 9
 PROFILE_SERIES_MAX = 200
-# the grid that says where the water is, per solver: (buffer, values per cell)
+# the grid that says where the water is, per solver: (buffer, values per cell). The DG2 Uh buffer
+# is de-interleaved (SoA): its depth mean is the leading `cells` block, not a stride (see look()).
 _WET_BUFFERS = (("h", 1), ("Uh", 3), ("V", 1))
 
 
@@ -614,7 +615,9 @@ class Profile:
         for name, stride in _WET_BUFFERS:
             a = self.b.arrays.get(name)
             if a is not None and a.size == ny * nx * stride:
-                arr = a[0::stride] if stride > 1 else a
+                # DG2's Uh is de-interleaved (SoA): the depth mean is the leading `cells` block.
+                # (The other wet buffers are one value per cell.)
+                arr = a[:ny * nx] if stride > 1 else a
                 break
         if arr is None or wr <= 0 or wc <= 0:
             return
