@@ -12,7 +12,7 @@ import tempfile
 import numpy as np
 
 from boann.hydro import cli
-from boann.hydro.cases import read_asc, valley_deck
+from boann.hydro.cases import read_asc, slot_channel_deck, valley_deck
 from common import need_cpu_build, need_metal
 import test_boann_breakline_thin_fill as tf
 import test_boann_structure as tst
@@ -137,3 +137,21 @@ def test_boann_metal_restart_resumes_like_the_straight_run():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     assert not failed, "; ".join(failed)
+
+
+def test_metal_window_follows_a_narrow_flood():
+    """A flood 5 cells wide between high banks, FV1, FV2 and DG2: the water reaches the far end of
+    the channel and none is lost (the Metal twin of
+    test_boann_opencl_window_follows_a_narrow_flood)."""
+    need_metal()
+    d = tempfile.mkdtemp(prefix="boann_metal_slot_")
+    try:
+        for solver in ("fv", "fv2", "dg2"):
+            par = slot_channel_deck(os.path.join(d, solver))
+            s = cli.run(par, solver=SOLVERS[solver], backend=GPU, quiet=True)
+            h = read_asc(os.path.join(d, solver, "results", "run.max"))
+            last = int(np.flatnonzero((h > 0.01).any(axis=1)).max())
+            assert last == h.shape[0] - 1, (solver, "the water stops at row", last)
+            assert abs(s["mass_error_m3"]) < 1e-4 * s["injected_m3"], (solver, s["mass_error_m3"])
+    finally:
+        shutil.rmtree(d, True)

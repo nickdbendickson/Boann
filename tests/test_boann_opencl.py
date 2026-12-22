@@ -19,7 +19,7 @@ from boann.hydro import backends as mfb
 from boann.hydro import engine as mfe
 from boann.hydro import engine_fv as fve
 from boann.hydro import engine_subfv as sfe
-from boann.hydro.cases import read_asc, valley_deck, diagonal_valley_deck
+from boann.hydro.cases import read_asc, valley_deck, diagonal_valley_deck, slot_channel_deck
 from boann.hydro.cases import write_asc as _write_asc
 
 from boann.hydro import opencl_backend as ob
@@ -107,6 +107,28 @@ def test_boann_opencl_solvers_match_cpu_build():
                 assert abs(sb["mass_error_m3"]) < 1e-4 * max(sb["injected_m3"], 1.0), (solver, sb)
             print("  {:<4} OpenCL vs CPU: steps {} vs {}, worst {}".format(
                 solver, sb["steps"], sa["steps"], w))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_opencl_window_follows_a_narrow_flood():
+    """A flood 5 cells wide between high banks, FV1, FV2 and DG2: the water reaches the far end of
+    the channel, no water is lost, and the peak depths match the CPU build. Before Boann 14.16.2 a
+    SIMD group whose first cell was dry did not report its wet cells, the run window stopped
+    growing at row 71, and the water past it was lost."""
+    _need_opencl()
+    d = tempfile.mkdtemp(prefix="boann_ocl_slot_")
+    try:
+        for solver in ("fv1", "fv2", "dg2"):
+            a = slot_channel_deck(os.path.join(d, solver + "_cpu"))
+            b = slot_channel_deck(os.path.join(d, solver + "_ocl"))
+            sa = _run(solver, a, "cpu")
+            sb = _run(solver, b, "opencl")
+            h = _res(os.path.dirname(b), "max")
+            last = int(np.flatnonzero((h > 0.01).any(axis=1)).max())
+            assert last == h.shape[0] - 1, (solver, "the water stops at row", last)
+            assert abs(sb["mass_error_m3"]) < 1e-4 * sb["injected_m3"], (solver, sb)
+            _compare(os.path.dirname(a), os.path.dirname(b), sa, sb, solver + " slot")
     finally:
         shutil.rmtree(d, True)
 
