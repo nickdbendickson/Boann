@@ -10,7 +10,8 @@ from .engine_fv import Deck, Engine, EngineError, Cancelled  # noqa: F401
 from .engine_fv import run_par as _run_par_fv
 
 NAME = "Boann, shock-capturing 2nd order (MUSCL + SSP-RK2, on the GPU via Metal)"
-VERSION = "0.10.0"    # 0.10.0 (Boann 14.10.0): rainfall and rainfall losses (rainfall, losses; new inputs, no existing result moves).
+VERSION = "0.10.1"    # 0.10.1 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
+# was: VERSION = "0.10.0"    # 0.10.0 (Boann 14.10.0): rainfall and rainfall losses (rainfall, losses; new inputs, no existing result moves).
                       # 0.9.0 (Boann 14.10.0): weirs, roads, gates and pumps (structurefile; new input, no existing result moves).
                       # 0.8.0 (Boann 14.10.0): breaklines (breaklinefile; new input, no existing result moves).
                       # 0.7.0 (Boann 14.10.0): bridges (bridgefile; new input, no existing result moves).

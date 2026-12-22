@@ -1742,7 +1742,7 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
             atomic_fetch_max_explicit((device atomic_uint*)(st + S_WNEXT), as_type<uint>(wm),
                                       memory_order_relaxed);
         }
-        if (wet) {
+        if (rmin != 0xffffffffu) {   // any wet cell in the group, not only this first one
             atomic_fetch_min_explicit((device atomic_uint*)(st + S_RMIN), rmin, memory_order_relaxed);
             atomic_fetch_max_explicit((device atomic_uint*)(st + S_RMAX), rmax, memory_order_relaxed);
             atomic_fetch_min_explicit((device atomic_uint*)(st + S_CMIN), cmin, memory_order_relaxed);
