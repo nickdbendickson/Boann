@@ -115,6 +115,10 @@ metres, depths in metres, flows in m3/s (a `.bdy` series in m2/s, per metre of w
 n in s/m^(1/3), times in seconds in the deck and hours in the arrival grids. Its GeoTIFFs name
 their unit (`m`, `m/s`, `m2/s`, `h`).
 
+A series (`.bdy`, `.rain`, snowmelt or temperature file, a gate's opening) is linear between its
+knots and held at its end values outside them. Two knots at one time are a sudden step: the first
+value holds up to that time and the last from then on. Every solver ends a time step there.
+
 `boann run` therefore stops before the solver starts when the case's coordinate system is in
 feet (a State Plane system in feet, for example EPSG:2265) or in degrees (EPSG:4326, EPSG:4269):
 such a grid would run and give a wrong flood, a 10 ft cell read as 10 m. Since Boann 13.5.1 it
@@ -383,7 +387,7 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   clip in one step. Prefer the CPU build when you need an exact mass ledger (see
   [docs/EMBEDDING.md](../../docs/EMBEDDING.md)).
 - **Step** (spec order): dt from the last state, alpha dx / max(sqrt(g h) + |u|), cut to land
-  on the next knot, snapshot, bed update or sim_time; every series at mid-step; every face from the
+  on the next knot (a gate opening's too), snapshot, bed update or sim_time; every series at mid-step; every face from the
   old state ([A12] weighting, Manning friction on the new discharge, no flow up the surface gradient,
   FREE / HFIX / HVAR edges); the positivity limiter with the step's point inflow and rain counted
   as the cell's water; continuity; point inflows in deck order; rain; the clamp at 0 (reported);
@@ -1203,7 +1207,7 @@ structurefile works.geojson
 |---|---|---|
 | `weir` | `crest_z` (or line z, or `breaklinedem`), `c` (1.705), `n` (1.5) | q = C H^1.5 (1 - (Hd/H)^n)^0.385, linear to 0 past Hd/H 0.95 |
 | `road` | as weir, `c` 1.656 (HDS-5 Cr in SI), `culvert` (name in the culvert file) | the weir law; reported with its culvert as one crossing |
-| `gate` | `sill` (or the face bed), `opening` (m, or [[hours, m], ...]), `cc` / `cs` (0.61), `width` | the sill weir while H <= a; above it the smaller of the weir and the gate: free Cc a sqrt(2gH)/sqrt(1+Cc a/H), submerged Cs a sqrt(2g(H-Hd)), blended over 5 % of a |
+| `gate` | `sill` (or the face bed), `opening` (m, or [[hours, m], ...]; two entries at one time are a sudden step, in the order written), `cc` / `cs` (0.61), `width` | the sill weir while H <= a; above it the smaller of the weir and the gate: free Cc a sqrt(2gH)/sqrt(1+Cc a/H), submerged Cs a sqrt(2g(H-Hd)), blended over 5 % of a |
 | `pump` | line from intake to outlet; `on`, `off`, `curve` [[lift m, Q m3/s], ...] or `q`, `radius` | Q from the curve at the static lift while running |
 
 - **Head.** H is on the upstream energy level (level + approach velocity head, at most half the

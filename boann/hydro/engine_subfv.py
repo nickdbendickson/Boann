@@ -123,6 +123,11 @@ class Engine:
                               else ([0.0], [float(op)]))
                     gate_series[id(op)] = len(self.series)
                     self.series.append(("gate " + s.name, ts, vs))
+        # the inflow is read at a solver step's end, a gate's opening at its start
+        n_in = len(d.series)
+        inflow, t_in = mfe.step_knots(self.series[:n_in], late=True)
+        gates, t_gate = mfe.step_knots(self.series[n_in:])
+        self.series, self.steps = inflow + gates, np.union1d(t_in, t_gate)
         n_values = sum(len(s[1]) for s in self.series)
         n_src = len(d.src_cells)
         cpack = None
@@ -403,7 +408,8 @@ def _run(d, bk, progress, cancel, say):
                 bl._write_asc("{}-{:04d}.wd".format(root, snap_k), fine_depth_now(), xll, yll, dx)
                 snap_k += 1
                 next_snap = snap_k * saveint if snap_k * saveint <= sim + 1e-9 else None
-            t_event = min(sim, next_mass, next_snap if next_snap is not None else sim)
+            t_event = min(sim, next_mass, next_snap if next_snap is not None else sim,
+                          mfe.next_step(eng.steps, t))         # its solver steps end on t_event
             want = int(math.ceil((t_event - t) / max(mean_dt, 1e-3))) + 1
             n = max(1, min(BATCH_STEPS, want))
             out = eng.batch(t, t_event, n, False)

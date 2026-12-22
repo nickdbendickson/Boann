@@ -79,6 +79,7 @@ class Engine:
                               else ([0.0], [float(op)]))
                     gate_series[id(op)] = len(self.series)
                     self.series.append(("gate " + s.name, ts, vs))
+        self.series, self.steps = mfe.step_knots(self.series)
         n_values = sum(len(s[1]) for s in self.series)
         spec = getattr(backend, "spec", None)
         # each 2nd-order scheme needs its own layout: FV2 adds the previous-step state; DG2 stores
@@ -628,7 +629,12 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                         eng.set_rain_factor(f)
                     loss_tot["t_next"] = t_next
                 t_event = min(t_event, loss_tot["t_next"])
-            cut = False      # the clip_end flag; NOT the clipped-volume total `clip`
+            t_step = mfe.next_step(eng.steps, t)
+            t_event = min(t_event, t_step)
+            # the clip_end flag (NOT the clipped-volume total `clip`): a solver step ends on every
+            # sudden step of a series, so no solver step reads one side's value past it; and on an
+            # event so close before it that the solver step past the event could cross it
+            cut = t_step - t_event <= d.dt0
             if lo is not None and eng.is_dg2 and t_event == loss_tot["t_next"]:
                 # DG2 losses: the interval's last step ends on its end time, so run-on and return
                 # flow get the time they were planned for. FV1 keeps the first step past it (its

@@ -241,6 +241,43 @@ class Deck:
                 self.src_cells.append((r, c, k))
 
 
+def step_knots(series, late=False):
+    """(the kernel series [(name, t, v)], the times of their sudden steps). A step in a series is
+    two or more knots at one time (as the kernels hold it, in float32), of which mf_series reads
+    the first at that very time. The engine ends a solver step on each step time; the series'
+    knots there become two, the value before it and the value after, a hair apart in time: the
+    first just earlier, so the solver step that starts there reads the value after. late (sub-grid
+    FV, which reads its inflow at the solver step's end): both just later, so the solver step that
+    ends there still reads the value before. A series with no such step is returned as it is."""
+    out, times = [], []
+    for name, ts, vs in series:
+        t64, v = np.asarray(ts, np.float64), np.asarray(vs, np.float64)
+        t = t64.astype(np.float32)
+        first = np.flatnonzero(np.concatenate([[True], t[1:] != t[:-1]]))
+        last = np.concatenate([first[1:], [t.size]]) - 1
+        if not any(np.any(v[a:b + 1] != v[a]) for a, b in zip(first, last) if b > a):
+            out.append((name, ts, vs))
+            continue
+        tk, vk = [], []
+        for a, b in zip(first, last):
+            if b > a and t[a] > 0.0:
+                hair = np.spacing(t[a])
+                tk += [t[a] + 2 * hair, t[a] + 3 * hair] if late else [t[a] - hair, t[a]]
+                vk += [v[a], v[b]]
+                times.append(float(t64[a]))
+            else:
+                tk.append(t[a])                   # a step at the start: only the value after
+                vk.append(v[b])
+        out.append((name, np.maximum.accumulate(np.asarray(tk, np.float32)), np.asarray(vk)))
+    return out, np.unique(np.asarray(times, np.float64))
+
+
+def next_step(times, t):
+    """The first sudden step (step_knots) after t, inf for none."""
+    k = int(np.searchsorted(times, t + bc9.side_tol(t), "right"))
+    return float(times[k]) if k < len(times) else math.inf
+
+
 def wl_faces(d):
     """[(side, row, col, kind, level or None, series index or -1)] of every water-level edge
     face, sides in N, S, E, W order."""

@@ -225,6 +225,7 @@ class Engine:
         except qtmesh.MeshError as e:
             raise EngineError("quadtree mesh: {}".format(e))
         self.series = list(d.series) + ([("rain",) + tuple(d.rain)] if d.rain is not None else [])
+        self.series, self.steps = mfe.step_knots(self.series)
         n_values = sum(len(s[1]) for s in self.series)
         nc, nf = m.nc, m.nf
         self.culverts = list(getattr(d, "culverts", None) or [])
@@ -630,9 +631,12 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                         eng.set_rain_factor(f)
                     loss_tot["t_next"] = t_next
                 t_event = min(t_event, loss_tot["t_next"])
+            t_step = mfe.next_step(eng.steps, t)
+            t_event = min(t_event, t_step)
+            cut = t_step - t_event <= d.dt0      # end on a series' sudden step (engine_fv._run)
             want = int(math.ceil((t_event - t) / max(mean_dt, 1e-3))) + 1
             n = max(1, min(BATCH_STEPS, want))
-            out = eng.batch(t, t_event, n, False)
+            out = eng.batch(t, t_event, n, cut)
             batches += 1
             if out["steps"]:
                 vin += out["vin"] + out["vrain"]
@@ -655,9 +659,12 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                     br.note_in(out["vin"])
             if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
                 raise EngineError("Boann (quadtree FV1) made no progress at t = {:.1f} s".format(t))
-            t += out["t_local"]
-            if (t_event - t) <= 2e-3:
-                t = max(t, t_event)
+            if cut and (t_event - t) - out["t_local"] <= 2e-3:
+                t = t_event
+            else:
+                t += out["t_local"]
+                if (t_event - t) <= 2e-3:
+                    t = max(t, t_event)
             if t >= next_mass - 1e-6:
                 write_mass(t)
                 if br is not None:

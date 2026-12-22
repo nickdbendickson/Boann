@@ -926,6 +926,7 @@ def _run(d, bk, progress, cancel, say):
                             if lo is not None else None},
                     logs=logs, tracker=trk)
 
+        knots = np.concatenate([np.zeros(0)] + [np.asarray(ts, float) for ts, _v in d.series])
         while t < sim - 1e-9:
             if cancel and cancel():
                 raise Cancelled("cancelled")
@@ -969,12 +970,16 @@ def _run(d, bk, progress, cancel, say):
                     tot["loss"] += gross - out["vrain"]
                     tot["melt"] += mel * dxf * dxf
                 st["steps"] += out["steps"]
+                # a step cut to land on a knot or an event says nothing of the next one: keep the
+                # estimate, or the next batch runs past the rows due after it
+                mean_dt = max((out["t"] - t) / out["steps"],
+                              max(mean_dt, st["last_dt"]) if out["t"] >= t_event - 1e-9 or
+                              np.any(np.abs(knots - out["t"]) <= 1e-6) else 0.0)
                 st["min_dt"] = out["min_dt"] if st["min_dt"] is None else min(st["min_dt"],
                                                                               out["min_dt"])
                 st["last_dt"] = out["last_dt"]
                 st["hmax"] = max(st["hmax"], out["hmax"])
                 st["vmax"] = max(st["vmax"], out["vmax"])
-                mean_dt = (out["t"] - t) / out["steps"]
             elif out["t"] < t_event - 1e-6:
                 raise EngineError("Boann NIT made no progress at t = {:.1f} s".format(t))
             if not np.isfinite(out["t"]):

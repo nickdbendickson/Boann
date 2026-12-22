@@ -68,8 +68,13 @@ class _Series:
         self.series = series
         self.const = float(const)
 
-    def at(self, t):
-        return self.const if self.series is None else self.series.sample(t)
+    def line(self, t0, t1):
+        """(value at t0, slope) over [t0, t1], which holds no knot inside it. A sudden step at
+        either end stays outside the line."""
+        if self.series is None:
+            return self.const, 0.0
+        a, b = self.series.ends(t0, t1)
+        return a, (b - a) / (t1 - t0) if t1 > t0 else 0.0
 
 
 class Deck:
@@ -524,12 +529,8 @@ class Engine:
 
     def set_series(self, t0, t1):
         ab_ = self.bk.arrays["ser_ab"]
-        span = t1 - t0
         for k, s in enumerate(self.series):
-            a = s.at(t0)
-            b = (s.at(t1) - a) / span if (s.series is not None and span > 0.0) else 0.0
-            ab_[2 * k] = a
-            ab_[2 * k + 1] = b
+            ab_[2 * k], ab_[2 * k + 1] = s.line(t0, t1)
 
     def batch(self, t0, t_end, t_soft, nsteps):
         """Steps from t0 until t_end (landing on it) or until a step would start at or after
@@ -600,7 +601,8 @@ def _run(d, bk, progress, cancel, say):
 
     # events a step lands on
     snaps = d.snapshot_times()
-    ev = [bc9.event_times(d.bounds, d.rain, d.breach, d.sim_time), snaps, [d.sim_time]]
+    ev = [bc9.event_times(d.bounds, d.rain, d.breach, d.sim_time), snaps, [d.sim_time],
+          stc.opening_times(d.structures)]
     lo = d.losses
     if lo is not None:
         ev.append(lo.times(d.sim_time))       # the factors change only at these times
