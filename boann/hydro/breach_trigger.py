@@ -25,10 +25,11 @@ each above the bed of the other, make a body of water, and a body is standing wa
 DEEP_M deep or covers WIDE_M2. Its level is read where it reaches the breach cells or their
 neighbours, whatever their bed. A sheet of SHEET_M or more counts too when it joins a body that
 covers WIDE_M2 or is POOL_M deep, at a level no higher than that water's, so shallow overtopping of
-a wide crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the breach,
-a pond that wide or POOL_M deep near it that drains onto it, and rain ponded on its land side (for
-a trigger below the crest). A shallow pool under WIDE_M2 is seen late or never. Before rain or melt
-falls every wet cell at the breach counts, as without it.
+a wide crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the
+breach, a pond that wide or POOL_M deep near it that drains onto it, and rain ponded on its land
+side (for a trigger below the crest). Seen late or never: a sheet under SHEET_M, a shallow pool
+under WIDE_M2, and a flood under DEEP_M that runs down steps higher than it is deep. Before rain or
+melt falls every wet cell at the breach counts, as without it.
 
 After Shustikova (2020, PhD thesis, University of Bologna, ch. 4): a levee breach triggered by
 a threshold level held for a set duration. Unlike there, the notch still grows over

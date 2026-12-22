@@ -913,12 +913,21 @@ breach cells (5 cells if that is more). Its level is read where it reaches the b
 neighbours, whatever their bed. A body that covers 1000 m2 or is 1 m deep is also followed over the
 sheet it runs onto, 0.01 m deep or more, at a level that never rises on the way, so shallow
 overtopping of a wide crest is seen. The breach starts early in three cases: rain ponded 0.3 m deep in
-a hollow at the breach; a pond of 1000 m2 or more, however shallow (0.05 m), or 1 m deep, within 200 m
-and joined to the breach by water 0.01 m deep or more; and, for a trigger below the crest, rain ponded
-on the land side. It starts late, or never where the water stays under these depths, in two: water
-under 0.01 m deep over the crest; and a pool under 1000 m2 that is under 0.3 m deep, or that is under
-1 m deep with less than 0.05 m over the crest. List the breach cells along the crest's river side,
-where they meet the pool itself.
+a hollow at the breach; a pond of 1000 m2 or more, however shallow (0.05 m, such as a level or rutted
+crest road holds in a heavy storm), or 1 m deep, within 200 m and joined to the breach by water 0.01 m
+deep or more; and, for a trigger below the crest, rain ponded on the land side. It starts late, or
+never where the water stays under these depths, in three:
+
+- the water over the crest is under 0.01 m deep;
+- the pool covers less than 1000 m2 and is under 0.3 m deep, or is under 1 m deep with less than 0.05 m
+  over the crest;
+- the flood beside the bank is under 0.3 m deep and runs down ground that drops more from cell to cell
+  than the water is deep (0.25 m of water on 20 m cells: slopes over about 1.2 %). Each step then counts
+  as a body of its own, however large the flood is.
+
+List the breach cells along the crest's river side, where they meet the pool itself, and look in
+`run.json`: it warns when a trigger never fired. For the third case use smaller cells, or a breach
+without a trigger that starts at a set time.
 
 The breach starts at the first check where the level has stood at or above `trigger_level_m` for
 `trigger_duration_s` (resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start

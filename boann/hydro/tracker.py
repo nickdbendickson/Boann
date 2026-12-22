@@ -373,9 +373,10 @@ class Tracker(object):
         nc = getattr(self, "nc", None)
         if nc is None:
             return
+        nc._new = None                  # a file not made yet is never made
         f = getattr(nc, "f", None)
         if f is None:
-            return                      # already closed by finish(): the file is a real product
+            return                      # not made, or closed by finish(): a real product
         try:
             f.close()
         except OSError:

@@ -600,7 +600,7 @@ class NetcdfFrames(object):
         self.nrec += 1
 
     def close(self, fixed=None):
-        self._create()
+        self._create()                  # a run without a frame still gets its file
         if self.f is None:
             return
         for name in self.fixed_vars:

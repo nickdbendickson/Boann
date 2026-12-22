@@ -76,8 +76,8 @@ def test_boann_cancelled_run_drops_netcdf_and_can_rerun():
                     raised = True
                 assert raised, "{}: a cancelled run must raise Cancelled".format(name)
                 assert calls[0] >= 3, "{}: the cancel callback was never polled".format(name)
-                # the tracker opens the frame file in its constructor (before the loop), so by the
-                # time cancel fires the file exists -- the assertion below is not vacuous.
+                # every engine writes the first frame at t = 0, before its loop, so by the time
+                # cancel fires the file exists -- the assertion below is not vacuous.
                 assert not os.path.exists(nc), \
                     "{}: a cancelled run left a NetCDF frame file that looks finished: {}".format(
                         name, nc)
@@ -143,6 +143,7 @@ def test_boann_tracker_abort_keeps_resumed_file_removes_fresh():
         h2 = _Holder()
         h2.nc = _frames(p, resume=False)
         Tracker.abort(h2)
+        h2.nc.close()                       # an aborted file is never made
         with open(p, "rb") as f:
             assert f.read() == was, "a run that wrote no frame changed the earlier file"
 
