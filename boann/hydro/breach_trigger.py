@@ -28,8 +28,9 @@ covers WIDE_M2 or is POOL_M deep, at a level no higher than that water's, so sha
 a wide crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the
 breach, a pond that wide or POOL_M deep near it that drains onto it, and rain ponded on its land
 side (for a trigger below the crest). Seen late or never: a sheet under SHEET_M, a shallow pool
-under WIDE_M2, and a flood under DEEP_M that runs down steps higher than it is deep. Before rain or
-melt falls every wet cell at the breach counts, as without it.
+under WIDE_M2 (or WIDE_CELLS), and a flood under DEEP_M (POOL_M where no breach cell touches it)
+that runs down steps higher than it is deep. Before rain or melt falls every wet cell at the
+breach counts, as without it.
 
 After Shustikova (2020, PhD thesis, University of Bologna, ch. 4): a levee breach triggered by
 a threshold level held for a set duration. Unlike there, the notch still grows over

@@ -50,7 +50,8 @@ document is the place that does.
   `Tracker.abort()` drops a half-written NetCDF that this run created. Once a restart file counts
   its frames (this run wrote one, or was **resumed** from one) it is kept for the next resume. A
   kept file is not a result: it reads as zero time steps with peak grids of no data. A resume that
-  writes the NetCDF needs that file in the results folder, and stops without it.
+  writes the NetCDF needs that file in the results folder, and stops without it. If the run before
+  it wrote no NetCDF, the resume starts a new file, without the frames before the restart.
 - Restart: `restartint` / `restartfile` / `boann run --restart`. A resumed run is bit-for-bit the
   uninterrupted one on the CPU build for the engines that support it.
 - Products (`outputs` / `--outputs`): GeoTIFF, CSV, GeoJSON, NetCDF frames. Mass balance and

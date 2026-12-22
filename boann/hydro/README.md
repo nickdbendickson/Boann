@@ -234,7 +234,8 @@ an uninterrupted run. The file records Boann's version, the solver, the grid and
 the case file, and is refused for anything else. Runs with a breach file do not write one.
 A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
 folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
-missing, short or laid out differently (Boann 14.16.2). Until a run finishes it, the file reads as
+missing, short or laid out differently (Boann 14.16.2). If the run before it wrote no NetCDF there is
+nothing to go on from: the resume starts a new file, without the frames before the restart. Until a run finishes it, the file reads as
 zero time steps with peak grids of no data.
 
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
@@ -913,20 +914,21 @@ breach cells (5 cells if that is more). Its level is read where it reaches the b
 neighbours, whatever their bed. A body that covers 1000 m2 or is 1 m deep is also followed over the
 sheet it runs onto, 0.01 m deep or more, at a level that never rises on the way, so shallow
 overtopping of a wide crest is seen. The breach starts early in three cases: rain ponded 0.3 m deep in
-a hollow at the breach; a pond of 1000 m2 or more, however shallow (0.05 m, such as a level or rutted
-crest road holds in a heavy storm), or 1 m deep, within 200 m and joined to the breach by water 0.01 m
+a hollow at the breach; a pond of 1000 m2 or more, however shallow (0.05 m, such as a rutted crest
+road holds in a heavy storm), or 1 m deep, within 200 m and joined to the breach by water 0.01 m
 deep or more; and, for a trigger below the crest, rain ponded on the land side. It starts late, or
 never where the water stays under these depths, in three:
 
 - the water over the crest is under 0.01 m deep;
-- the pool covers less than 1000 m2 and is under 0.3 m deep, or is under 1 m deep with less than 0.05 m
-  over the crest;
-- the flood beside the bank is under 0.3 m deep and runs down ground that drops more from cell to cell
+- the pool covers less than 1000 m2 (on cells over 14 m, less than 5 cells) and is under 0.3 m deep, or
+  is under 1 m deep with less than 0.05 m over the crest;
+- the flood beside the bank is under 0.3 m deep (1 m where no breach cell touches it) and runs down ground that drops more from cell to cell
   than the water is deep (0.25 m of water on 20 m cells: slopes over about 1.2 %). Each step then counts
   as a body of its own, however large the flood is.
 
-List the breach cells along the crest's river side, where they meet the pool itself, and look in
-`run.json`: it warns when a trigger never fired. For the third case use smaller cells, or a breach
+List every cell the notch has to cut, from the river side of the crest to its land side: only listed
+cells are lowered, and those on the river side meet the pool itself, which avoids most late starts.
+Look in `run.json`: it warns when a trigger never fired. For the third case use smaller cells, or a breach
 without a trigger that starts at a set time.
 
 The breach starts at the first check where the level has stood at or above `trigger_level_m` for
