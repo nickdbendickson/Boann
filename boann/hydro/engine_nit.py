@@ -1006,7 +1006,7 @@ def _run(d, bk, progress, cancel, say):
                 d.valid, m.fine_depth(m.eta()), NODATA), xll, yll, dxf)
     except BaseException:
         # any failure or a cancel: the NetCDF frame file is not a finished product, so drop
-        # its handle and remove it rather than leave one that looks complete.
+        # its handle and remove it (kept only once a restart file counts its frames).
         if trk is not None:
             trk.abort()
         raise

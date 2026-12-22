@@ -689,7 +689,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             bl._write_asc("{}-{:04d}.wd".format(root, snap_k), h_out(), xll, yll, dx)
     except BaseException:
         # any failure or a cancel: the NetCDF frame file is not a finished product, so drop
-        # its handle and remove it rather than leave one that looks complete.
+        # its handle and remove it (kept only once a restart file counts its frames).
         if trk is not None:
             trk.abort()
         raise

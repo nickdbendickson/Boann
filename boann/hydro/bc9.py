@@ -591,7 +591,7 @@ class Breach:
     rows, cols, offset: the listed cells and their signed distance along the crest from the notch
     centre (m). pool_mask: bool (ny, nx), True inside the reservoir."""
 
-    def __init__(self, spec, grid, rows, cols, offset, pool_mask, path):
+    def __init__(self, spec, grid, rows, cols, offset, pool_mask, path, rain=False):
         self.path = path
         self.grid = grid
         self.start_s = float(spec["start_s"])
@@ -610,20 +610,20 @@ class Breach:
         except btr.TriggerError as e:
             raise DeckError("{}: {}".format(path, e))
         if self.trigger is not None:
-            self.watch_rows, self.watch_cols = btr.watch_cells(rows, cols, grid.valid)
+            self.watch = btr.Watch(rows, cols, grid.valid, grid.dx, rain)
+            self.watch_rows, self.watch_cols = self.watch.rows, self.watch.cols
 
     def waiting(self):
         """True while a level trigger has not started the breach (the bed is not touched)."""
         return self.trigger is not None and self.trigger.fired_at is None
 
     def check(self, t, h, z):
-        """At a bed-update time t, before apply: feed the level trigger the highest water
-        surface on the watch cells (h, z: depths and beds at watch_rows, watch_cols). Once it
+        """At a bed-update time t, before apply: feed the level trigger the water
+        level at the breach (h, z: depths and beds at watch_rows, watch_cols). Once it
         fires the breach starts at t and forms as a fixed start_s breach from there."""
         if not self.waiting():
             return
-        from . import breach_trigger as btr
-        if self.trigger.observe(t, btr.surface(h, z)):
+        if self.trigger.observe(t, self.watch.surface(h, z)):
             self.start_s = float(t)
 
     def stats(self):
@@ -682,8 +682,9 @@ def refuse_breach(solver):
                         "the start (use acc, fv1, fv2 or dg2)".format(solver))
 
 
-def load_breach(path, grid, solver=None):
-    """Breach from a <name>.breach.json; the pool_mask ASC is read from the JSON's folder."""
+def load_breach(path, grid, solver=None, rain=False):
+    """Breach from a <name>.breach.json; the pool_mask ASC is read from the JSON's folder.
+    rain: rain or snowmelt falls on the grid (what a level trigger then reads: breach_trigger.py)."""
     if solver is not None:
         refuse_breach(solver)
     try:
@@ -741,7 +742,7 @@ def load_breach(path, grid, solver=None):
             mask_path, m.shape, (grid.ny, grid.nx)))
     nod = float(head.get("nodata_value", -9999))
     pool = (m == 1.0) & (m != nod) & grid.valid
-    return Breach(spec, grid, rows, cols, arr[:, 2].copy(), pool, path)
+    return Breach(spec, grid, rows, cols, arr[:, 2].copy(), pool, path, rain)
 
 
 class PoolLog:

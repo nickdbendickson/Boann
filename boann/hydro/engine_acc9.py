@@ -167,7 +167,9 @@ class Deck:
             self.rain = bc9.read_rain(path("rainfall")) if path("rainfall") else None
             self.gauges = bc9.load_gauges(path("gaugefile"), self.grid) if path("gaugefile") \
                 else []
-            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc") \
+            wets = (self.rain is not None and np.max(self.rain.v) > 0) or \
+                getattr(self.losses, "melt", None) is not None
+            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", wets) \
                 if path("breachfile") else None
         except bc9.DeckError as e:
             raise EngineError(str(e))
@@ -787,7 +789,7 @@ def _run(d, bk, progress, cancel, say):
                 progress(t, d.sim_time)
     except BaseException:
         # any failure or a cancel: the NetCDF frame file is not a finished product, so drop
-        # its handle and remove it rather than leave one that looks complete.
+        # its handle and remove it (kept only once a restart file counts its frames).
         if trk is not None:
             trk.abort()
         raise

@@ -536,10 +536,15 @@ class NetcdfFrames(object):
         for v in vars_:
             if v[4] is not None:
                 self.f.write(_pad4(np.asarray(v[4], _NC_NP[v[3]]).tobytes()))
-            else:
-                self.f.seek(begins[v[0]] + sizes[v[0]])
+            else:                       # no data until close(), not a dry result
+                self.f.write(np.full(cell, NODATA, ">f4").tobytes())
         self.f.truncate(rec_start)
         self.f.seek(rec_start)
+
+    def frames_held(self):
+        """Whole frames in the file, of an earlier session's when it was reopened."""
+        self.f.flush()
+        return max(0, os.path.getsize(self.path) - self.rec_start) // self.recsize
 
     def add(self, t, grids):
         """Append one time frame; `grids` maps each frame variable to an (ny, nx) grid."""
@@ -965,7 +970,8 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                      "so the breach was NOT cut and this run has no breach; the highest water "
                      "level it checked was {} (check the trigger level, its datum and units)"
                      .format(bt["trigger_level_m"], bt.get("trigger_duration_s") or 0.0,
-                             "none (no wet cell at the breach)" if peak is None
+                             "none (no wet cell at the breach or, with rain on "
+                             "the grid, none joined to standing water)" if peak is None
                              else "{:.3f} m".format(peak)))
             break
     return w

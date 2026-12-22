@@ -490,8 +490,10 @@ class TerrainBreach:
             raise EngineError(str(e))
         if self.trigger is not None:
             self.next_u = self.start_s
-            wr, wc = btr.watch_cells(self.rows, self.cols, deck.valid)
-            self.watch = wr * nx + wc
+            self.near = btr.Watch(self.rows, self.cols, deck.valid, deck.dx,
+                                  getattr(deck, "rain", None) is not None and
+                                  np.max(deck.rain[1]) > 0)
+            self.watch = self.near.rows * nx + self.near.cols
 
     @classmethod
     def read(cls, deck, path):
@@ -591,11 +593,11 @@ class TerrainBreach:
             self.catch_up(eng, t)
 
     def _level(self, eng):
-        """Highest water surface (datum) on the wet watch cells now (the bed is still z0)."""
+        """Water level (datum) at the breach now (the bed is still z0)."""
         get = getattr(eng, "breach_depth", None)
         h = get(self.watch) if get is not None else eng.h2().ravel()[self.watch]
         z = np.asarray(eng.a["z"][self.watch], np.float64) + eng.zref
-        return btr.surface(h, z)
+        return self.near.surface(h, z)
 
     def _check(self, eng, t):
         """Walk the check grid up to t; on the first check that meets the rule the breach
