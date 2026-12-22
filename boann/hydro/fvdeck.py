@@ -33,7 +33,7 @@ Cancelled = bl.Cancelled
 NODATA = bl.NODATA
 # the FV family's Courant number when the deck names none (their kernels cap it lower still)
 CFL_DEFAULT = 0.6
-EVENT_MIN = 0.01           # s: the shortest interval between events (Deck._event_interval)
+EVENT_MIN = 0.003          # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
 
@@ -230,11 +230,12 @@ class Deck:
 
     @staticmethod
     def _event_interval(key, v):
-        """Stop on an interval too short to step to: the kernels leave the last millisecond before
-        an event unrun, so with an event every millisecond the time passed and no water moved."""
+        """Stop on an interval too short to step to: the kernels leave the last 2 ms before an event
+        unrun, so with an event every 2 ms the time passed and no water moved. Longer intervals
+        on a fine grid lose a share of the time: skipped_s, which run.json warns of."""
         if 0.0 < v < EVENT_MIN:
             raise EngineError("the .par file's '{}' is {:g} s: the shock-capturing solvers and "
-                              "sub-grid FV stop on each one and need {:g} s or more".format(
+                              "sub-grid FV cannot step to events that close and need {:g} s or more".format(
                                   key, v, EVENT_MIN))
 
     def _points(self, b, dx):
@@ -258,20 +259,25 @@ class Deck:
                 self.src_cells.append((r, c, k))
 
 
-def step_knots(series, late=False):
+def step_knots(series, late=False, gap=0.0):
     """(the kernel series [(name, t, v)], the times of their sudden steps). A step in a series is
     two or more knots at one time (as the kernels hold it, in float32), of which mf_series reads
     the first at that very time. The engine ends a solver step on each step time; the series'
     knots there become two, the value before it and the value after, a hair apart in time: the
     first just earlier, so the solver step that starts there reads the value after. late (sub-grid
     FV, which reads its inflow at the solver step's end): both just later, so the solver step that
-    ends there still reads the value before. A series with no such step is returned as it is."""
+    ends there still reads the value before. A series with no such step is returned as it is. Two knots less
+    than gap (initial_tstep) apart, a step written over a second, are both step times too: a solver
+    step across them would read one side's value for all of it."""
     out, times = [], []
     for name, ts, vs in series:
         t64, v = np.asarray(ts, np.float64), np.asarray(vs, np.float64)
         t = t64.astype(np.float32)
         first = np.flatnonzero(np.concatenate([[True], t[1:] != t[:-1]]))
         last = np.concatenate([first[1:], [t.size]]) - 1
+        for b, a in zip(last[:-1], first[1:]):
+            if t64[a] - t64[b] < gap and v[a] != v[b]:
+                times += [x for x in (float(t64[b]), float(t64[a])) if x > 0.0]
         if not any(np.any(v[a:b + 1] != v[a]) for a, b in zip(first, last) if b > a):
             out.append((name, ts, vs))
             continue

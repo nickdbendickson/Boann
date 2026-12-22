@@ -255,6 +255,46 @@ def test_boann_series_step_gate():
                 shutil.rmtree(d, ignore_errors=True)
 
 
+def test_boann_series_step_written_over_a_second():
+    """A step whose two knots lie a second apart, not at one time: a solver step across them read
+    the old rate for all of it, 3 % of an hour's rain with initial_tstep 60."""
+    need_cpu_build()
+    knots = [(0.0, 0.0), (1800.0, 0.0), (1801.0, 60.0), (3600.0, 60.0), (3600.0, 0.0),
+             (3700.0, 0.0)]
+    want = 60.0 / 3.6e6 * (0.5 + 1799.0) * 6400.0
+    for engine in ("acc", "nit", "fv1", "fvq", "fv2", "dg2"):
+        extra = ["rainfall r.rain", "initial_tstep 60"] + (["subgrid 2"] if engine == "nit" else [])
+        got = _volume(engine, 3700.0, {"r.rain": "rain\n" + _series(knots)}, extra)
+        assert abs(got - want) < 1.5e-3 * want, (engine, got, want)
+    out, at = fvdeck.step_knots([("s", [0.0, 100.0, 101.0, 200.0], [0.0, 0.0, 1.0, 2.0])], gap=10.0)
+    assert list(at) == [100.0, 101.0] and list(out[0][1]) == [0.0, 100.0, 101.0, 200.0]
+    assert list(fvdeck.step_knots([("s", [0.0, 5.0, 9.0], [1.0, 1.0, 1.0])], gap=10.0)[1]) == []
+
+
+def test_boann_series_step_subfv_lands_on_a_gate_step():
+    """Off the mass rows too, which its solver steps end on anyway."""
+    need_cpu_build()
+    d = tempfile.mkdtemp(prefix="ser_")
+    try:
+        op = [[0, 0], [617 / 3600, 0], [617 / 3600, 0.3], [1, 0.3]]
+        par = tst._channel(d, [({"type": "gate", "name": "g1", "sill": 0.0, "opening": op},
+                                [[61.0, -5.0], [61.0, 13.0]])], 0.2, np.zeros((4, 60)), W=8.0,
+                           sim=900.0)
+        ends, real = [], es.Engine.batch
+
+        def batch(self, t, *a, **k):
+            ends.append(t)
+            return real(self, t, *a, **k)
+        es.Engine.batch = batch
+        try:
+            RUN["subfv"](par)
+        finally:
+            es.Engine.batch = real
+        assert min(abs(t - 617.0) for t in ends) < 1e-6, ends
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_series_step_nit_keeps_its_log_rows():
     """NIT writes a log row on the first step end past each massint. The short step that lands on
     a knot (or a snapshot) once set the length of the next batch, which ran past the rows due

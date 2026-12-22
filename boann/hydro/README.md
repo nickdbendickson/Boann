@@ -183,13 +183,14 @@ one that is not a number, stops the run; 0 means:
 | Word | 0 | Left out |
 |---|---|---|
 | `saveint` | no depth snapshots (`-NNNN.wd`) | no snapshots |
-| `massint` | one row of `<resroot>.mass`, at the end of the run | 300 s |
+| `massint` | one row of `<resroot>.mass`, at the end of the run | 300 s; NIT one row, at the end |
 | `restartint` | no restart files | no restart files |
 | `sampleint` | the default, with a warning in `run.json` | 60 s |
 | `ncint` | the default, with a warning in `run.json` | `saveint`, else about 96 frames |
 
-FV1, FV2, DG2, `fvq` and `subfv` stop their time step on every `saveint`, `massint` and `lossint`, so
-they need 0.01 s or more there.
+FV1, FV2, DG2, `fvq` and `subfv` pass over up to 2 ms of simulated time before each `saveint`, `massint`
+or `lossint` event, with its inflow and rain. That is nothing at ordinary intervals. An interval under
+0.003 s stops the run, and `run.json` warns when the time passed over is more than 0.1 % of the run.
 
 **The deck's declaration (Boann 14.1.0, the DEM unit contract).** `z_units` and `xy_units` in the
 `.par` (`[domain] z_units` / `xy_units` in a TOML case) say what the DEM's heights and coordinates
@@ -253,23 +254,35 @@ spread over its fine cells, while depths are the fine grid's.
 every that many simulated seconds (written whole, then renamed, so a crash never leaves half a
 file). `boann run CASE --restart results/run.restart.npz` (or `restartfile` in the case) picks the
 run up there: the result files, the logs and the time-sampled products are byte for byte those of
-an uninterrupted run. The file records Boann's version, the solver, the grid and the SHA-256 of
-the case file, and is refused for anything else. Runs with a breach file do not write one. Sub-grid
+an uninterrupted run. The file records Boann's version, the solver, the grid, DG2's limiter setting
+(`--no-limiter`) and the SHA-256 of the case's lines and of every input file it names (also those a
+reservoir file names; not a `.prj`, which moves no water), and is refused, with the name of what differs,
+for anything else: a run that has begun cannot take a new inflow, DEM or structure. It is also refused
+when a member is missing. Where the files lie does not count, so a case folder that has moved, `.par`
+or TOML, resumes, and a `restartfile` line may be added to the case. Runs with a breach file do not
+write one. Sub-grid
 FV and the quadtree solvers (`accq`, `fvq`) have no restart files: they stop on `restartfile` or
 `--restart`, and say on the console and in `run.json` that `restartint` does nothing. A reservoir
 case with tailwater `"grid"` is run in several passes, which write over the restart file, so it
 cannot be resumed either (`passes` 1 can).
 A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
 folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
-missing, short or laid out differently (Boann 14.16.2). If the run before it wrote no NetCDF there is
-nothing to go on from: the resume starts a new file, without the frames before the restart. Until a run finishes it, the file reads as
-zero time steps with peak grids of no data.
+missing, short or laid out differently (Boann 14.16.2), or holds another run's frames (their checksums
+are in the restart file). If the run before it wrote no NetCDF there is
+nothing to go on from: the resume starts a new file, without the frames before the restart, and
+run.json warns of it. Until a run finishes it, the file reads as
+zero time steps with peak grids of no data. The other time-sampled products need their samples from the
+start too: when the first run was asked for none (`--outputs none`, or an engine called without
+`boann run`), a resume that is asked for them samples from the restart on, and run.json warns that the
+arrival, duration and recession maps, points and flow lines miss the time before (arrivals read late).
+The engine's own grids, `<resroot>.max` and `<resroot>.inittm` among them, are always whole.
 
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
 case file. `nscale` multiplies every Manning n (fpfric and the manningfile grid), `qscale` every
-QVAR inflow series; any other key replaces that case key. Input files, the case's and a member's own,
-are read from the case's folder. Then, with every member weighted the
+QVAR inflow series; any other key replaces that case key. The case's input files are
+read from the case's folder. A member's own is read from the member's folder `<out>/<name>/` when it
+is there, else from the case's folder. Then, with every member weighted the
 same:
 
 | File | What it holds |

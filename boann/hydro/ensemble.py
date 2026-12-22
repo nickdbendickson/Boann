@@ -239,11 +239,12 @@ def check_keys(asked, members, say=lambda m: None):
     return bad
 
 
-def write_member(case, member, folder, leave=()):
+def write_member(case, member, folder, leave=(), base=None):
     """The member's case file in folder: the case's lines with keys replaced, input paths made
     absolute, nscale / qscale applied to copies of the inputs. `leave` are the member's columns
-    that are no deck word (check_keys). Returns its path."""
-    base = os.path.dirname(os.path.abspath(case))
+    that are no deck word (check_keys); base: the case's folder (a TOML case's deck lies elsewhere).
+    Returns its path."""
+    base = base or os.path.dirname(os.path.abspath(case))
     par = read_par(case)
     os.makedirs(folder, exist_ok=True)
     over = {k: v for k, v in member.items()
@@ -252,13 +253,13 @@ def write_member(case, member, folder, leave=()):
 
     def found(k, v):
         """An input's path made absolute; a crs that is a code or WKT text stays as it is."""
-        if k not in FILE_KEYS or v in (None, True, "") or k == "crs" and (
-                outputs.is_crs_code(v) or not os.path.isfile(_abs(base, v))):
+        if k not in FILE_KEYS or v in (None, True, "") or k == "crs" and outputs.is_crs_code(v):
             return v
-        p = _abs(base, v)
-        # a member's own value may also be given from its folder
-        return v if k in over and not os.path.exists(p) and \
-            os.path.exists(_abs(folder, v)) else p
+        # a member's own value: a file in its folder comes first, as each member may hold its own
+        p = _abs(os.path.abspath(folder), v)
+        if k not in over or not os.path.isfile(p):
+            p = _abs(base, v)
+        return v if k == "crs" and not os.path.isfile(p) else p
     with open(case, encoding="utf-8-sig") as f:
         for line in f:
             body = line.split("#", 1)[0].strip()
@@ -367,7 +368,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             raise EnsembleError(str(e))
         solver = solver or name
         backend = backend or t_backend
-        case, base = par, out_dir
+        case = par
     solver = solver or "acc"
     backend = backend or "auto"
     members = []
@@ -415,7 +416,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     dropped = []
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
-        p = write_member(case, m, folder, leave)
+        p = write_member(case, m, folder, leave, base)
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
         # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that

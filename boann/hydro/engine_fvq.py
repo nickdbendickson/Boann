@@ -225,7 +225,7 @@ class Engine:
         except qtmesh.MeshError as e:
             raise EngineError("quadtree mesh: {}".format(e))
         self.series = list(d.series) + ([("rain",) + tuple(d.rain)] if d.rain is not None else [])
-        self.series, self.steps = mfe.step_knots(self.series)
+        self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0)
         n_values = sum(len(s[1]) for s in self.series)
         nc, nf = m.nc, m.nf
         self.culverts = list(getattr(d, "culverts", None) or [])
@@ -550,6 +550,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     mean_dt = d.dt0
     next_mass = massint
     snap_k = 0
+    skipped = 0.0
     next_snap = 0.0 if 0.0 < saveint <= sim else None
     vol0 = eng.volume()
     vin = vout = clip = vrain = 0.0
@@ -660,7 +661,10 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                     br.note_in(out["vin"])
             if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
                 raise EngineError("Boann (quadtree FV1) made no progress at t = {:.1f} s".format(t))
-            if cut and (t_event - t) - out["t_local"] <= 2e-3:
+            rest = (t_event - t) - out["t_local"]
+            if 0.0 < rest <= 2e-3:              # left unrun by the kernels
+                skipped += rest
+            if cut and rest <= 2e-3:
                 t = t_event
             else:
                 t += out["t_local"]
@@ -722,7 +726,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     vol = eng.volume()
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
-             "scheme": "fvq", "steps": steps, "batches": batches, "sim_time_s": t,
+             "scheme": "fvq", "steps": steps, "batches": batches, "sim_time_s": t, "skipped_s": skipped,
              "wall_s": round(wall, 2), "cells": nx * ny, "leaf_cells": nc,
              # Boann 14.14.1: see engine_fv.py -- post_run must not have to infer this.
              "injected_m3": vin, "outflow_m3": vout, "initial_volume_m3": vol0,

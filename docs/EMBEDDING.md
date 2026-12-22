@@ -50,12 +50,17 @@ document is the place that does.
   `Tracker.abort()` drops a half-written NetCDF that this run created. Once a restart file counts
   its frames (this run wrote one, or was **resumed** from one) it is kept for the next resume. A
   kept file is not a result: it reads as zero time steps with peak grids of no data. A resume that
-  writes the NetCDF needs that file in the results folder, and stops without it. If the run before
-  it wrote no NetCDF, the resume starts a new file, without the frames before the restart.
+  writes the NetCDF needs that file in the results folder, and stops without it or with another run's
+  frames in it. If the run before it wrote no NetCDF, the resume starts a new file, without the frames
+  before the restart, and `run.json` warns of it.
 - Restart: `restartint` / `restartfile` / `boann run --restart`. A resumed run is bit-for-bit the
   uninterrupted one on the CPU build for the engines that support it (ACC, FV1, FV2, DG2, NIT). The
   others stop on `restartfile` / `--restart` and warn that `restartint` does nothing; a reservoir
-  run of several passes (tailwater `"grid"`) cannot be resumed.
+  run of several passes (tailwater `"grid"`) cannot be resumed. It raises `RestartError`
+  (`CliError` from `cli.run`) when the case's lines, the contents of any input file it names, the
+  solver, DG2's `limiter`, the precision or Boann's version differ from the first run's. An engine's
+  `run_par` called without `boann run` writes restart files with no product samples in them; a later
+  `boann run --restart` that is asked for products warns in `run.json` of what they miss.
 - `saveint 0`: no depth snapshots; `massint 0`: one mass row, at the end; `restartint 0`: no restart
   files; `sampleint 0` / `ncint 0`: the default, with a warning. Negative or not a number stops.
 - A reused results folder: files of the same `resroot` that the run did not write are named in

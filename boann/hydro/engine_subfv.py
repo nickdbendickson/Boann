@@ -125,8 +125,8 @@ class Engine:
                     self.series.append(("gate " + s.name, ts, vs))
         # the inflow is read at a solver step's end, a gate's opening at its start
         n_in = len(d.series)
-        inflow, t_in = mfe.step_knots(self.series[:n_in], late=True)
-        gates, t_gate = mfe.step_knots(self.series[n_in:])
+        inflow, t_in = mfe.step_knots(self.series[:n_in], late=True, gap=d.dt0)
+        gates, t_gate = mfe.step_knots(self.series[n_in:], gap=d.dt0)
         self.series, self.steps = inflow + gates, np.union1d(t_in, t_gate)
         n_values = sum(len(s[1]) for s in self.series)
         n_src = len(d.src_cells)
@@ -365,6 +365,7 @@ def _run(d, bk, progress, cancel, say):
     mean_dt = d.dt0
     next_mass = massint
     snap_k = 0
+    skipped = 0.0
     next_snap = 0.0 if 0.0 < saveint <= sim else None
     vol0 = eng.volume()
     vin = vout = clip = 0.0
@@ -424,6 +425,9 @@ def _run(d, bk, progress, cancel, say):
                 mean_dt = out["t_local"] / out["steps"]
             if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
                 raise EngineError("Boann (sub-grid FV) made no progress at t = {:.1f} s".format(t))
+            rest = (t_event - t) - out["t_local"]
+            if 0.0 < rest <= 2e-3:              # left unrun by the kernels
+                skipped += rest
             t += out["t_local"]
             if (t_event - t) <= 2e-3:
                 t = max(t, t_event)
@@ -468,7 +472,7 @@ def _run(d, bk, progress, cancel, say):
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
              "scheme": "subfv", "subgrid_r": r, "coarse_cells": eng.nyc * eng.nxc,
-             "fine_cells": nyf * nxf, "steps": steps, "batches": batches, "sim_time_s": t,
+             "fine_cells": nyf * nxf, "steps": steps, "batches": batches, "sim_time_s": t, "skipped_s": skipped,
              "wall_s": round(wall, 2), "injected_m3": vin, "outflow_m3": vout,
              "initial_volume_m3": vol0,   # Boann 14.14.1: see engine_fv.py
              "final_volume_m3": vol, "mass_error_m3": vol - (vol0 + vin - vout), "clipped_m3": clip}

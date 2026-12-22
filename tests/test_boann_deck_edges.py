@@ -101,7 +101,7 @@ def test_boann_deck_edges_an_interval_with_no_meaning_stops():
 
     def go(d):
         for w in deckwords.INTERVALS:
-            for v in ("-1", "nan", "-inf"):
+            for v in ("-1", "nan", "-inf", "5min"):
                 p = _deck(d, ["{} {}".format(w, v)])
                 for run in (lambda: _run(p), lambda: cli.solver_module("fv").run_par(
                         p, backend="cpu", log=None)):
@@ -143,11 +143,11 @@ def test_boann_deck_edges_sample_times_step_as_before():
         a = b = t = 0.0
         for dt in rng.uniform(0.0, 90.0, 3000):
             t += dt
-            a, b = tracker._past(a, step, t), before(b, step, t)
+            a, b = tracker.past(a, step, t), before(b, step, t)
             assert a == b, (step, t, a, b)
     # far behind: at once, and still the first one past t
     for step in (1e-6, 1e-3):
-        n = tracker._past(0.0, step, 1e5)
+        n = tracker.past(0.0, step, 1e5)
         assert 1e5 < n <= 1e5 + 1.01 * step + 2e-4, (step, n)
 
 
@@ -175,6 +175,14 @@ def test_boann_deck_edges_bad_points_and_lines_stop_before_anything_opens():
                     assert not os.path.isdir(left) or not os.listdir(left), (s, os.listdir(left))
         finally:
             outputs.NetcdfFrames = real
+        # a line on a fine cell edge inside a coarse cell: NIT's own check, before its logs open
+        _run(_deck(d, solver="nit"), "nit")
+        was = _text(d, "run.mass")
+        p = _deck(d, ["flowlines bad.txt"], solver="nit")
+        with open(os.path.join(d, "bad.txt"), "w") as f:
+            f.write("L 500020 5200240 500020 5200260\n")
+        _stops(lambda: _run(p, "nit", products="nc"), ValueError)
+        assert _text(d, "run.mass") == was
     _in_dir(go)
 
 
@@ -367,7 +375,9 @@ def test_boann_deck_edges_the_solvers_without_restart_files_say_so():
             assert [m for m in said if "writes no restart file" in m], (s, said)
             assert not os.path.exists(os.path.join(d, "results", "run.restart.npz"))
             _stops(lambda: _run(p, s, restart_from="x.npz"), cli.CliError, "--restart")
-            _stops(lambda: _run(_deck(d, ["restartfile x.npz"], solver=s), s), EngineError,
+            p = _deck(d, ["restartfile x.npz"], solver=s)
+            _stops(lambda: _run(p, s), cli.CliError, "restartfile works with")
+            _stops(lambda: cli.solver_module(s).run_par(p, backend="cpu", log=None), EngineError,
                    "restart file")
             _st, js = _run(_deck(d, ["restartint 0"], solver=s), s)
             assert not js["warnings"], (s, js["warnings"])
@@ -375,4 +385,60 @@ def test_boann_deck_edges_the_solvers_without_restart_files_say_so():
             _st, js = _run(_deck(d, ["restartint 200"], solver=s), s)
             assert not [w for w in js["warnings"] if "restart" in w], (s, js["warnings"])
         assert outputs.ACTIVE is None
+    _in_dir(go)
+
+
+def test_boann_deck_edges_a_members_own_file_comes_before_the_cases():
+    """The same file name beside the case and in the members' folders: each member reads its own.
+    A TOML case's folder counts, not that of the deck made from it."""
+    def go(d):
+        case = _deck(os.path.join(d, "c"))
+        out = os.path.join(d, "e")
+        for m in ("a", "b"):
+            os.makedirs(os.path.join(out, m))
+        shutil.copy(os.path.join(d, "c", "run.bdy"), os.path.join(out, "b", "run.bdy"))
+        for m, want in (("a", os.path.join(d, "c")), ("b", os.path.join(out, "b"))):
+            p = ensemble.write_member(case, {"name": m, "bdyfile": "run.bdy"}, os.path.join(out, m))
+            assert read_par(p)["bdyfile"] == os.path.join(want, "run.bdy"), (m, read_par(p))
+        # a grid only the member has, with nscale
+        n = os.path.join(out, "b", "own.asc")
+        shutil.copy(os.path.join(d, "c", "run.dem.asc"), n)
+        p = ensemble.write_member(case, {"name": "b", "manningfile": "own.asc", "nscale": "2"},
+                                  os.path.join(out, "b"))
+        assert os.path.isfile(read_par(p)["manningfile"])
+        far = os.path.join(d, "far")
+        os.makedirs(far)
+        shutil.copy(case, os.path.join(far, "case.par"))
+        p = ensemble.write_member(os.path.join(far, "case.par"), {"name": "a", "bdyfile": "run.bdy"},
+                                  os.path.join(out, "a"), base=os.path.join(d, "c"))
+        assert read_par(p)["bdyfile"] == os.path.join(d, "c", "run.bdy")
+    _in_dir(go)
+
+
+def test_boann_deck_edges_an_input_in_the_results_folder_is_no_leftover():
+    need_cpu_build()
+
+    def go(d):
+        _run(_deck(d, ["saveint 100"], sim_s=300.0))
+        for way in ("results/run-0002.wd", "./results/run-0002.wd", "results/../results/run-0002.wd"):
+            _st, js = _run(_deck(d, ["saveint 0", "startfile " + way], sim_s=300.0))
+            left = _left(js)
+            assert len(left) == 1 and "run-0000.wd" in left[0], (way, left)
+            assert "run-0002.wd" not in left[0], (way, left)
+    _in_dir(go)
+
+
+def test_boann_deck_edges_time_passed_over_is_said():
+    """The FV kernels leave up to 2 ms before an event unrun: with events that close on a fine grid
+    a share of the run's time, and of its inflow."""
+    w = outputs.manifest_warnings({"skipped_s": 0.05, "sim_time_s": 10.0}, 0.0, outputs.Crs(epsg=26914))
+    assert [x for x in w if "passed over" in x], w
+    w = outputs.manifest_warnings({"skipped_s": 0.005, "sim_time_s": 10.0}, 0.0, outputs.Crs(epsg=26914))
+    assert not [x for x in w if "passed over" in x], w
+    need_cpu_build()
+
+    def go(d):
+        for s in ("fv", "fvq", "subfv"):
+            st, _js = _run(_deck(d, ["massint 60"], solver=s, sim_s=300.0), s)
+            assert 0.0 <= st["skipped_s"] <= 0.012, (s, st["skipped_s"])
     _in_dir(go)

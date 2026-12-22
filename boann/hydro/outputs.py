@@ -62,8 +62,12 @@ DEFAULT_PRODUCTS = ("tif", "csv", "geojson")
 DEFAULT_EXTENT_DEPTHS = (0.001, 0.3, 0.6, 1.0, 2.0, 3.0)                     # m
 DEFAULT_ARRIVAL_BANDS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0, 48.0)     # h
 
-# the input-file keys of a case whose files are hashed into run.json
+# the input-file keys of a case whose files are hashed into run.json and compared by a resume
+# (restart.py)
 INPUT_KEYS = deckwords.FILES
+# the files an input file names in turn: its key, then the names in it (relative to its folder)
+INNER_FILES = {"breachfile": ("pool_mask",),
+               "reservoirfile": ("storage", "area", "inflow", "spillway", "tailwater")}
 
 # the engine result grids and logs an external solver is checked against (cli.run)
 EXTERNAL_RESULT_EXTS = (".max", ".mass", ".maxVc", ".maxDV", ".inittm", ".maxtm", ".mxe", ".bed")
@@ -240,13 +244,19 @@ def case_crs(par, par_dir):
     """The case's Crs: its crs key, else a .prj beside the DEM, else an empty Crs."""
     if par.get("crs") not in (None, True, ""):
         return parse_crs(par.get("crs"), par_dir)
+    prj = _dem_prj(par, par_dir)
+    return parse_crs(prj, par_dir) if prj else Crs()
+
+
+def _dem_prj(par, par_dir):
+    """The .prj beside the case's DEM, or None."""
     dem = par.get("demfile")
     if dem:
         dem = dem if os.path.isabs(dem) else os.path.join(par_dir, dem)
         for prj in (os.path.splitext(dem)[0] + ".prj", dem + ".prj"):
             if os.path.isfile(prj):
-                return parse_crs(prj, par_dir)
-    return Crs()
+                return prj
+    return None
 
 
 # -- GeoTIFF ---------------------------------------------------------------------------------
@@ -451,16 +461,18 @@ class NetcdfFrames(object):
     writes the fixed grids (peak depth and the like) and the frame count.
 
     frame_vars / fixed_vars: [(name, units, long_name, standard_name or None)]. resume: the
-    frames of an earlier session the file at path must hold; 0 starts a new file, made at the first
-    frame, so a run that stops before it leaves the file of an earlier run."""
+    frames of an earlier session the file at path must hold, and sums their checksums (the earlier
+    session's `sums`); 0 starts a new file, made at the first frame, so a run that stops before it
+    leaves the file of an earlier run."""
 
     def __init__(self, path, nx, ny, xll, yll, dx, crs=None, frame_vars=(), fixed_vars=(),
-                 title="Boann results", history=None, resume=False):
+                 title="Boann results", history=None, resume=False, sums=None):
         self.path = path
         self.nx, self.ny = int(nx), int(ny)
         self.frame_vars = [v[0] for v in frame_vars]
         self.fixed_vars = [v[0] for v in fixed_vars]
         self.nrec = 0
+        self.sums = []             # each frame's CRC-32: whose frames a resume finds
         self._new = None           # the header and variables of a file still to be made
         self.resumed = False       # True once this file carries frames from an earlier session
         crs = crs or Crs()
@@ -543,10 +555,9 @@ class NetcdfFrames(object):
         self.rec_start = rec_start
         self.rec_vars = [v[0] for v in rec]
         if resume:
-            # a run resumed from a restart file that counts this many frames: keep them (the
-            # restart sets nrec back to that count; later frames are overwritten)
-            self._head = header(begins)
-            self._must_hold(int(resume))
+            # a run resumed from a restart file that counts these frames: keep them (unfinish
+            # goes on after them; later frames are overwritten)
+            self.sums = self._must_hold(header(begins), int(resume), sums)
             self.f = open(path, "r+b")
             self.f.seek(rec_start)
             self.resumed = True
@@ -568,36 +579,38 @@ class NetcdfFrames(object):
                 self.f.write(np.full(self.ny * self.nx, NODATA, ">f4").tobytes())
         self.f.truncate(self.rec_start)
 
-    def unfinish(self, nrec):
-        """Go on after nrec frames, the file reading as unfinished again until close()."""
-        self.nrec = nrec
+    def unfinish(self):
+        """Go on after the resumed frames, the file reading as unfinished again until close()."""
         if not self.resumed:
             return                      # a new file: the restart file counts no frames
-        self.f.flush()
-        self._must_hold(nrec)
+        self.nrec = len(self.sums)
         self.f.seek(4)
         self.f.write(struct.pack(">i", 0))
         for name in self.fixed_vars:
             self.f.seek(self.begins[name])
             self.f.write(np.full(self.ny * self.nx, NODATA, ">f4").tobytes())
 
-    def _must_hold(self, n):
-        """Stop, the file untouched, unless it holds n whole frames laid out as this run's."""
+    def _must_hold(self, head, n, sums):
+        """The checksums of the file's first n frames. Stops, the file untouched, unless it holds n
+        whole frames laid out as this run's (head), and, given sums, the very frames of those."""
         from .restart import RestartError
-        head = self._head
         if not os.path.isfile(self.path):
             why = "is not there"
         else:
             held = max(0, os.path.getsize(self.path) - self.rec_start) // self.recsize
             with open(self.path, "rb") as f:
                 was = f.read(len(head))
+                f.seek(self.rec_start)
+                has = [self._read_sum(f) for _ in range(n)] if held >= n else []
             plain = [re.sub(rb"[-0-9T:]{19}Z created", b"", b[8:]) for b in (was, head)]
             if len(was) == len(head) and plain[0] != plain[1]:
                 why = "is not laid out as this run's (another grid, coordinate system or version)"
             elif held < n:
                 why = "holds {}".format(held)
+            elif sums is not None and has != list(sums):
+                why = "holds the frames of another run"
             else:
-                return
+                return has
         raise RestartError(
             "the restart file counts {} NetCDF frames but {} {}: put the run's file back there, "
             "resume without the NetCDF product (--outputs), or run the case from the start"
@@ -607,12 +620,26 @@ class NetcdfFrames(object):
         """Append one time frame; `grids` maps each frame variable to an (ny, nx) grid."""
         self._create()
         self.f.seek(self.rec_start + self.nrec * self.recsize)
-        self.f.write(np.asarray([t], ">f8").tobytes())
+        b = np.asarray([t], ">f8").tobytes()
+        self.f.write(b)
+        crc = zlib.crc32(b)
         for name in self.frame_vars:
             a = np.asarray(grids[name], np.float64)
-            a = np.where(np.isfinite(a), a, NODATA).astype(">f4")
-            self.f.write(a.tobytes())
+            b = np.where(np.isfinite(a), a, NODATA).astype(">f4").tobytes()
+            self.f.write(b)
+            crc = zlib.crc32(b, crc)
         self.nrec += 1
+        self.sums.append(crc)
+
+    def _read_sum(self, f):
+        """The checksum of the frame f stands at."""
+        crc, left = 0, self.recsize
+        while left:
+            b = f.read(min(left, 1 << 20))
+            if not b:
+                break
+            crc, left = zlib.crc32(b, crc), left - len(b)
+        return crc
 
     def close(self, fixed=None):
         self._create()                  # a run without a frame still gets its file
@@ -968,17 +995,40 @@ def _file_entry(path, key=None):
     return e
 
 
-def input_files(par_path, par):
-    """[{key, path, bytes, sha256}] of the case file and every input file it names."""
+def input_files(par_path, par, done=()):
+    """[{key, path, bytes, sha256}] of the case file, every input file it names, the files those
+    name (key "reservoirfile inflow") and, without a crs key, the .prj beside the DEM. Files
+    in done, such a list, are left out."""
     base = os.path.dirname(os.path.abspath(par_path))
-    out = [_file_entry(os.path.abspath(par_path), "case")]
+    out = []
+    done = {e["path"] for e in done}
+
+    def add(path, key):
+        if path not in done:
+            out.append(_file_entry(path, key))
+    add(os.path.abspath(par_path), "case")
     for k in INPUT_KEYS:
         v = par.get(k)
         if not v or v is True:
             continue
         p = v if os.path.isabs(v) else os.path.join(base, v)
-        if os.path.isfile(p):
-            out.append(_file_entry(p, k))
+        if not os.path.isfile(p):
+            continue
+        add(p, k)
+        if k in INNER_FILES:
+            try:
+                with open(p, encoding="utf-8") as f:
+                    spec = json.load(f)
+            except ValueError:
+                spec = None             # its reader stops the run
+            for name in INNER_FILES[k] if isinstance(spec, dict) else ():
+                q = spec.get(name)
+                q = os.path.join(os.path.dirname(p), q) if isinstance(q, str) and q else ""
+                if os.path.isfile(q):
+                    add(q, k + " " + name)
+    prj = None if par.get("crs") not in (None, True, "") else _dem_prj(par, base)
+    if prj:
+        add(prj, "prj")
     return out
 
 
@@ -999,6 +1049,12 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     elif held > 0 and clip > 0.001 * held:
         w.append("{:.3g} m3 of negative depth was clipped ({:.2f}% of the water)".format(
             clip, 100.0 * clip / held))
+    w.extend(stats.get("resume_warnings") or ())     # tracker.py: products that miss the first run
+    skipped, sim = stats.get("skipped_s") or 0.0, stats.get("sim_time_s") or 0.0
+    if skipped > 0.001 * sim > 0:
+        w.append("{:.3g} s of the simulated time ({:.1f}%) was passed over, with its inflow and "
+                 "rain: up to 2 ms before each saveint, massint or lossint event. Use longer "
+                 "intervals".format(skipped, 100.0 * skipped / sim))
     if not crs:
         w.append("no coordinate system: set crs in the case (e.g. crs EPSG:26914) or put a .prj "
                  "beside the DEM; outputs carry map coordinates only")
@@ -1231,6 +1287,9 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
             written.append(extra)
     now = datetime.datetime.utcnow().replace(microsecond=0)
     held = water_budget_m3(stats)
+    inputs = stats.get("inputs_sha256") or input_files(par_path, par)
+    if stats.get("case_deck"):
+        inputs = inputs + input_files(stats["case_deck"], read_par(stats["case_deck"]), inputs)
     run = {
         "boann_version": stats.get("boann_version"),
         "solver": solver or stats.get("solver"),
@@ -1244,7 +1303,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         "units": {"z": stats.get("z_units"), "xy": stats.get("xy_units")},
         "case": os.path.abspath(par_path),
         "settings": {k: (v if v is not True else True) for k, v in sorted(par.items())},
-        "inputs": input_files(par_path, par),
+        "inputs": inputs,
         "mass_balance": {
             "initial_volume_m3": stats.get("initial_volume_m3"),
             "final_volume_m3": stats.get("final_volume_m3"),
@@ -1270,7 +1329,8 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
     left = left_over(root, earlier)                 # again: the products are written now
     # an input kept there (a startfile snapshot) is no surprise
     left -= {os.path.basename(e["path"]) for e in run["inputs"]
-             if os.path.dirname(e["path"]) == os.path.dirname(root)}
+             if os.path.realpath(os.path.dirname(e["path"])) ==
+             os.path.realpath(os.path.dirname(os.path.abspath(root)))}
     if solver == "external":                        # cli.run has named the engine files
         left -= {os.path.basename(root) + ext for ext in EXTERNAL_RESULT_EXTS}
     if left:

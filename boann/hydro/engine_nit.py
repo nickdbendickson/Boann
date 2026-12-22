@@ -804,7 +804,7 @@ def _run(d, bk, progress, cancel, say):
             resumed = ck.load() if ck is not None else None
             trk = tracker.for_run(d.boann_par_path, d.nyf, d.nxf, xll, yll, dxf,
                                   m.dem[:d.nyf, :d.nxf], d.valid, sim, saveint,
-                                  restart.frames_counted(resumed[4]) if resumed else 0)
+                                  restart.frame_sums(resumed[4]) if resumed else ())
         if trk is not None:
             try:                                # may stop on a flow line: before the logs open
                 trk.set_face_grid(nyc, nxc, dxc)
@@ -888,7 +888,8 @@ def _run(d, bk, progress, cancel, say):
             trk.sample(tt, m.fine_depth(m.eta()), upf(uc), upf(vc), faces=(qx, qy))
 
         if trk is not None:
-            track(0.0)
+            if not resumed:
+                track(0.0)
         snap_k = 0
         next_snap = 0.0 if 0.0 < saveint <= sim else None
         next_mass = massint
@@ -915,8 +916,10 @@ def _run(d, bk, progress, cancel, say):
                 dis_f.seek(0)
                 dis_f.truncate()
                 dis_f.write(logs.get("discharge", ""))
-            if trk is not None and tstate:
-                trk.restore(tstate)
+            culvert_rows[:] = rs["culvert_rows"]
+            struct_rows[:] = rs["struct_rows"]
+            if trk is not None and not trk.restore(tstate, t):
+                track(t)
             say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
 
         def checkpoint(tt):
@@ -927,6 +930,7 @@ def _run(d, bk, progress, cancel, say):
                 logs["discharge"] = open(root + ".discharge", encoding="utf-8").read()
             ck.save(tt, a, {"snap_k": snap_k, "next_snap": next_snap, "next_mass": next_mass,
                             "mean_dt": mean_dt, "vol0": vol0, "tot": tot, "st": st, "last": last,
+                            "culvert_rows": culvert_rows, "struct_rows": struct_rows,
                             "losses": {"state": lo.state(), "t_next": loss_plan["t_next"]}
                             if lo is not None else None},
                     logs=logs, tracker=trk)
@@ -1127,6 +1131,8 @@ def _run(d, bk, progress, cancel, say):
                  for k in range(len(m.structures.rows))]
         stats["structures"] = stc.summary(m.structures, peaks, say)
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
+    if ck is not None:
+        stats["inputs_sha256"] = ck.inputs
     if trk is not None:
         stats.update(trk.finish(root))
     say("Boann NIT ({}, {}): r = {}, {} coarse cells ({}x fewer), {} steps, {:.2f} h in {:.1f} min; "

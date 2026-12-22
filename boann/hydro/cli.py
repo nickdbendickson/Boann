@@ -340,8 +340,10 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     # checks run in the engine, after the derived deck is written beside the deck, so the routed
     # table goes into the results folder only once the run has finished (Boann 14.1.0): a case
     # they stop leaves an earlier run's table as it was
-    from . import reservoir
+    from . import reservoir, restart
     resumed = restart_from or deckio_par(par_path).get("restartfile") not in (None, True, "")
+    if resumed and key in deckwords.NO_RESTART:
+        raise CliError("restartfile works with acc, fv, fv2, dg2 and nit, not {}".format(key))
     try:
         if resumed and reservoir.passes(par_path) > 1:
             raise CliError("a run whose reservoir has tailwater \"grid\" cannot go on from a "
@@ -395,10 +397,10 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     if profile:
         os.environ[backends.PROFILE_ENV] = "1"
     outputs.ACTIVE = outputs.products_wanted(deckio_par(par_path), products)
-    from . import restart
     outputs.EARLIER = earlier
     if restart_from:
         restart.RESUME = os.path.abspath(restart_from)
+    restart.CASE = par_in if res_summary else None
     try:
         stats = mod.run_par(par_path, **kw)
     except restart.RestartError as e:
@@ -406,7 +408,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     finally:
         outputs.ACTIVE = None
         outputs.EARLIER = {}
-        restart.RESUME = None
+        restart.RESUME = restart.CASE = None
         if profile:
             if was is None:
                 os.environ.pop(backends.PROFILE_ENV, None)
@@ -419,6 +421,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     if res_summary:
         reservoir.write_table(res_summary["reservoir_csv"], res_table)
         stats.update(res_summary)
+        stats["case_deck"] = par_in         # names the reservoir's files; the derived deck does not
         stats["outputs_written"] = list(stats.get("outputs_written") or ()) + \
             [res_summary["reservoir_csv"]]
     stats["boann_version"] = BOANN_VERSION

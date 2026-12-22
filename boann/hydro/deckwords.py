@@ -266,11 +266,11 @@ def refusal(par):
 
 
 def _seconds(par, w):
-    """The number a deck gives for w; None without one (its reader stops on a word that is none)."""
+    """The number a deck gives for w, NaN for a word that is none; None without a value."""
     try:
         return None if par.get(w) in (None, True) else float(par[w])
     except ValueError:
-        return None
+        return math.nan
 
 
 def wants(par, w):
