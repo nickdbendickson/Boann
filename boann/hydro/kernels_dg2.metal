@@ -164,9 +164,12 @@ struct Params {
 // Buffer layout for the DG2 scheme (its own order, 0..29; Params at 30). The three conserved
 // variables and their previous-step copy are stored packed (three modal coefficients per cell):
 // Uh/Uhu/Uhv and Uh0/Uhu0/Uhv0 each hold 3*cells floats. The bed z is one float per cell (piecewise
-// constant). The interface fluxes fxh..fyhv are as in the FV kernels. fs holds the surface
-// reconstruction's bed terms per face (Boann 12, see mf_fs). tseed and ton are the dry-tile skip
-// (one uint per tile). 30 buffers plus Params fill Metal's 31-slot cap.
+// constant). The interface fluxes fxh..fyhv are as in the FV kernels, except the normal-momentum
+// flux (fxhu on x faces, fyhv on y) is folded into fs rather than stored raw in the main step (see
+// k_faces_dg2 / k_cont_dg2); those buffers stay allocated and are reused by the viscosity kernels.
+// fs holds the surface reconstruction's bed terms per face (Boann 12, see mf_fs), now with the
+// normal-momentum flux folded in. tseed and ton are the dry-tile skip (one uint per tile). 30
+// buffers plus Params fill Metal's 31-slot cap.
 inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
 
 #define MF_ARGS_DG2 \
@@ -1511,8 +1514,9 @@ inline F3 mf_dg2_free_edge(device float* fs, uint base, uint n, uint f, bool has
 
 // every face of the window: HLLC flux of the DG2 modal edge states at the surface reconstruction's
 // face depths. Same face ownership and domain-edge ghosting as kernels_fv2.metal; each side's edge
-// value is w0 +/- sqrt(3) w1 (the modal value at the shared edge). The bed terms are added in
-// k_cont_dg2 (per cell, from the same reconstruction).
+// value is w0 +/- sqrt(3) w1 (the modal value at the shared edge). The mass and tangential-momentum
+// fluxes are stored raw (fxh/fxhv, fyh/fyhu); the normal-momentum flux is folded into the four fs
+// bed-term runs of its face so k_cont_dg2 reads bed + flux from fs directly (see fs layout above).
 kernel void k_faces_dg2(MF_ARGS_DG2) {
     device float* sf = (device float*)st;
     float dt = sf[S_DT];
@@ -1639,7 +1643,14 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
             }
         }
         fxh[f] = fl.h;
-        fxhu[f] = fl.mn;
+        // Fold the x normal-momentum flux (was fxhu[f]) into the face's four bed-term runs, so
+        // k_cont_dg2 reads bed+flux straight from fs and fxhu no longer round-trips through memory.
+        // IEEE add is commutative, so `bed + fl.mn` here equals k_cont's old `fl.mn + bed` bit for
+        // bit. fxhu stays allocated and is still written fresh by the viscosity kernels when they run.
+        fs[f]            += fl.mn;
+        fs[xfn + f]      += fl.mn;
+        fs[2u * xfn + f] += fl.mn;
+        fs[3u * xfn + f] += fl.mn;
         fxhv[f] = fl.mt;
     }
 
@@ -1748,7 +1759,12 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
         }
         fyh[f] = fl.h;
         fyhu[f] = fl.mt;
-        fyhv[f] = fl.mn;
+        // Fold the y normal-momentum flux (was fyhv[f]) into the face's four bed-term runs (base yb),
+        // as on the x faces; fyhv no longer round-trips and stays written fresh by the viscosity kernels.
+        fs[yb + f]            += fl.mn;
+        fs[yb + yfn + f]      += fl.mn;
+        fs[yb + 2u * yfn + f] += fl.mn;
+        fs[yb + 3u * yfn + f] += fl.mn;
     }
 
     float tot = simd_sum(outflow);
@@ -1804,22 +1820,18 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
     float ux = p1 ? mf_sx(Uhu, i, h0) : 0.0f, uy = p1 ? mf_sy(Uhu, i, h0) : 0.0f;
     float vx = p1 ? mf_sx(Uhv, i, h0) : 0.0f, vy = p1 ? mf_sy(Uhv, i, h0) : 0.0f;
 
-    // -- bed terms per face (surface reconstruction, Boann 12), as k_faces_dg2 stored them in fs:
-    // bA the reconstruction's bed term for the element average (rule a), bS the Audusse form
-    // 1/2 g (h_edge^2 - s^2) for the slope equation (rule b); this cell is the east face's L side,
-    // the west face's R side, the south face's L (north) side and the north face's R (south) side.
-    // 0 on a domain-edge or NoData face (its flux is a ghost or a wall).
+    // -- normal-momentum face terms (bed + flux), as k_faces_dg2 stored them in fs (Boann 12):
+    // each run is the surface reconstruction's bed term (rule a the element average, rule b the
+    // Audusse form 1/2 g (h_edge^2 - s^2)) with the HLLC normal-momentum flux folded in, so the
+    // combined term is read straight from fs and fxhu / fyhv never round-trip through global memory.
+    // This cell is the east face's L side, the west face's R side, the south face's L (north) side
+    // and the north face's R (south) side. 0 on a domain-edge or NoData face (ghost or wall). The
+    // tangential fxhv / fyhu and the mass fxh / fyh are still read raw below.
     uint xfn = mf_fs_x(p), yb = 4u * xfn, yfn = mf_fs_y(p);
-    float bAxR = fs[fx + 1u],                bAxL = fs[xfn + fx];
-    float bSxR = fs[2u * xfn + fx + 1u],     bSxL = fs[3u * xfn + fx];
-    float bAyD = fs[yb + i + nx],            bAyU = fs[yb + yfn + i];
-    float bSyD = fs[yb + 2u * yfn + i + nx], bSyU = fs[yb + 3u * yfn + i];
-
-    // face momentum fluxes plus bed terms: average (A, rule a) and slope (S, rule b)
-    float ChuE = fxhu[fx + 1u] + bAxR, ChuW = fxhu[fx] + bAxL;     // x normal momentum
-    float ChvS = fyhv[i + nx] + bAyD, ChvN = fyhv[i] + bAyU;       // y normal momentum
-    float ShuE = fxhu[fx + 1u] + bSxR, ShuW = fxhu[fx] + bSxL;
-    float ShvS = fyhv[i + nx] + bSyD, ShvN = fyhv[i] + bSyU;
+    float ChuE = fs[fx + 1u],                ChuW = fs[xfn + fx];           // x normal momentum
+    float ShuE = fs[2u * xfn + fx + 1u],     ShuW = fs[3u * xfn + fx];
+    float ChvS = fs[yb + i + nx],            ChvN = fs[yb + yfn + i];       // y normal momentum
+    float ShvS = fs[yb + 2u * yfn + i + nx], ShvN = fs[yb + 3u * yfn + i];
 
     float invdx = dt / dx;
     float s3 = MF_SQ3 * invdx;

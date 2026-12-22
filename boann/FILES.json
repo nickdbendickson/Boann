@@ -71,7 +71,7 @@
   "hydro/ice.py": "e3a0ea4ec68f7d839f5c658178efce3e6042793f60f04f23b78a689ae6a36875",
   "hydro/kernels_acc9.metal": "99307620291bce468c710fa9d32737229cd54aaf7d8691c26075f0dd2574a86e",
   "hydro/kernels_accq.metal": "417d88f63758e53c5abab8738c1040eccfd0d15277cf7549accbbbed4d3433d0",
-  "hydro/kernels_dg2.metal": "22d4850c75bb1ea67c07c86678a036d85354ae75f5830b4d65a93f3ea5fd2e85",
+  "hydro/kernels_dg2.metal": "29b926349ddd4b4520721210eb5f3f29ee93c300f4cf2002ce48e6de81ef9a72",
   "hydro/kernels_fv.metal": "e723983d18dfa13bc2e79456beec86cdcc3fd628793f47a8c32edc32cce7aa50",
   "hydro/kernels_fv2.metal": "152c0907654b21e0c341c5fda942b68beceac7ee06c8e90eaffd5703c3b9f19a",
   "hydro/kernels_fvq.metal": "99bd25b5ede88fead0ec8452620bb607efe271f76e22696aba4de9f1e33cfe25",
