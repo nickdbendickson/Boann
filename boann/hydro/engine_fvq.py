@@ -49,7 +49,6 @@ import time
 import numpy as np
 
 from . import deckio as bl
-from . import deckwords
 from . import roughness as rough
 from . import backends as be
 from . import breakline as brk
@@ -499,7 +498,6 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
 
     deck = Deck(par_path)
     deck.boann_par_path = os.path.abspath(par_path)
-    deckwords.check(deck.par)   # a misspelt deck word stops (14.16.0)
     bl.enforce_si(deck.par, os.path.dirname(deck.boann_par_path))   # SI gate: not CLI-only (L1)
     rough.refuse(deck, "Boann quadtree FV1 (fvq)")
     rough.refuse_visc(deck.par, "Boann quadtree FV1 (fvq)")

@@ -22,7 +22,6 @@ import time
 import numpy as np
 
 from . import deckio as bl
-from . import deckwords
 from . import backends as be
 from . import bc9
 from . import breakline as brk
@@ -318,7 +317,6 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
             log(msg)
 
     deck = Deck(par_path)
-    deckwords.check(deck.par)   # a misspelt deck word stops (14.16.0)
     bl.enforce_si(deck.par, os.path.dirname(os.path.abspath(par_path)))   # SI gate: not CLI-only (L1)
     mfe.refuse_rain(deck, "sub-grid FV")
     mfe.refuse_breach(deck, "sub-grid FV")

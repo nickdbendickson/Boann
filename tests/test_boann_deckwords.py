@@ -83,7 +83,15 @@ def test_boann_deckwords_every_engine_refuses_a_slip_without_the_command_line():
                              engine_fvq, engine_nit, engine_subfv)
 
     def go(d):
+        # a bare file word, before the engine looks for a file called True
+        p = _deck(d, ["rainfall", "gaugefile"])
+        for eng in (engine_acc9, engine_accq, engine_fv, engine_fv2, engine_dg2, engine_fvq,
+                    engine_nit, engine_subfv):
+            _stops(lambda: eng.run_par(p, backend="cpu"), EngineError, "no value for 'rainfall'")
+        from boann.hydro import qtbuild
+        _stops(lambda: qtbuild.mesh_command(p), EngineError, "no value for 'rainfall'")
         p = _deck(d, ["breachfle b.json"])
+        _stops(lambda: qtbuild.mesh_command(p), EngineError, "did you mean 'breachfile'")
         for eng in (engine_acc9, engine_accq, engine_fv, engine_fv2, engine_dg2, engine_fvq,
                     engine_nit, engine_subfv):
             _stops(lambda: eng.run_par(p, backend="cpu"), EngineError, "breachfle",
@@ -109,7 +117,7 @@ def test_boann_deckwords_slips_are_named_and_other_programs_words_are_not():
               "run_no", "start_time", "sim_title", "depth", "//rainfall", "%fpfric", "!startfile",
               ";cfl", "--cfl", "mnnigfle", "physicalinflow", "maskfile", "massfile",
               "tidefile", "infile", "outfile", "min_depth", "breach_time", "rainfall_mm",
-              "storm_id", "restart_no", "saveint_s",
+              "storm_id", "depth_ft", "restart_no", "saveint_s",
               "note", "title", "scenario", "crs", "cn", "swe", "epsg", "//"):
         assert deckwords.meant(w) is None, (w, deckwords.meant(w))
     for w in deckwords.KNOWN:
@@ -232,7 +240,15 @@ def test_boann_deckwords_the_ensemble_refuses_a_key_that_varies_nothing():
         shutil.rmtree(out)
         _stops(lambda: ens(**members("name,rainfall\na,{}/r.rain\nb,\n".format(d))),
                ensemble.EnsembleError, "member b gives no value for rainfall")
+        for col in ("fpfric", "nscale", "qscale", "res_width"):
+            _stops(lambda: ens(**members("name,{}\na,2\nb,\n".format(col))),
+                   ensemble.EnsembleError, "member b gives no value for " + col)
+        _stops(lambda: ens(**members("name,fpfric\na,0,02\nb,0,05\n")),
+               ensemble.EnsembleError, "row 1 has more cells than the header")
         assert not os.path.exists(out)
+        # a spreadsheet's trailing rows of commas are no members, and a nameless one gets a name
+        s = ens(**members("name,nscale\na,1\n,2\n,\n , \n"))
+        assert [m["name"] for m in s["members"]] == ["a", "m002"], s["members"]
         # members that differ in arrival time alone do have a spread
         s = ens(vary=["inittm_depth=0.001,0.005"])
         assert s["warnings"] == [], s["warnings"]

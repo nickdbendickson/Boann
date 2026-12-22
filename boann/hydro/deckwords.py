@@ -4,7 +4,7 @@ deckio.read_par keeps every word verbatim, and until 14.16.0 nothing looked at t
 reads: a deck with `rainfal storm.rain` ran to the end with no rain on the grid, no message and a
 clean mass balance. Three things happen now:
 
-* ``check(par)``, called by every engine's run_par, by `boann mesh` and (as ``refusal``) by `boann
+* ``check(par)``, called as every engine and `boann mesh` read their deck, and (as ``refusal``) by `boann
   run` before anything is solved, REFUSES a word that is a slip of one Boann reads (a letter or two
   off, an underscore or `file` more or less, `word=value`) or another name for it, naming the word
   it takes it for, and a word that stands without the value it needs (all but FLAGS and DEFAULTED);
@@ -111,6 +111,9 @@ KNOWN = READ | QUIET | FOREIGN | frozenset(SCHEMES)
 
 
 NEEDS_VALUE = READ - FLAGS - DEFAULTED
+CHOICES = {"losses": "a method: scs, greenampt or none",
+           "frozen": "a class: restricted, limited or unlimited",
+           "visc": "a model: wu [C3D [C2D]], or off"}
 
 
 def _bare(w):
@@ -183,7 +186,7 @@ def meant(word):
     if _other(b) or b in _BARE_DESCRIBES:
         return None
     stem, _sep, last = w.rpartition("_")
-    if last in QUALIFIERS and _bare(stem) in _BARE_KNOWN:
+    if last in QUALIFIERS and _bare(stem) in _BARE_KNOWN | _BARE_DESCRIBES:
         return None
     one = b[:-1] if b.endswith("s") else b      # Manning-file, breach, culverts, rainfallfile
     for form in (b + "file", one, one + "file", b[:-4] if b.endswith("file") else ""):
@@ -230,7 +233,8 @@ def refusal(par):
     if empty:
         return ("the deck gives no value for {}. Boann stops rather than run the case without {}; "
                 "give the value, or put a # before the line to leave it out".format(
-                    " and ".join("'{}'".format(w) for w in empty),
+                    " and ".join("'{}'{}".format(w, " (it needs {})".format(CHOICES[w])
+                                             if w in CHOICES else "") for w in empty),
                     "it" if len(empty) == 1 else "them"))
     return None
 

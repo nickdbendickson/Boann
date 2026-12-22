@@ -107,6 +107,7 @@ class Deck:
         self.par_path = os.path.abspath(par_path)
         wd = os.path.dirname(self.par_path)
         par = self.par = dio.read_par(par_path)
+        deckwords.check(par)                    # a misspelt or valueless word stops first (14.16.0)
         notes = self.notes = []
 
         def path(key):
@@ -760,7 +761,6 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", prec
             log(msg)
     d = Deck(par_path)
     d.boann_par_path = os.path.abspath(par_path)        # for tracker.py's case keys
-    deckwords.check(d.par)   # a misspelt deck word stops (14.16.0)
     dio.enforce_si(d.par, os.path.dirname(d.boann_par_path))   # SI gate: not CLI-only (L1)
     for n_ in d.notes:
         say(n_)

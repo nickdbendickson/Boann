@@ -16,7 +16,6 @@ import time
 import numpy as np
 
 from . import deckio as bl
-from . import deckwords
 from . import backends as be
 from . import breakline as brk
 from . import bridge as brg
@@ -387,7 +386,6 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
 
     deck = Deck(par_path)
     deck.boann_par_path = os.path.abspath(par_path)     # for tracker.py's case keys
-    deckwords.check(deck.par)   # a misspelt deck word stops (14.16.0)
     bl.enforce_si(deck.par, os.path.dirname(deck.boann_par_path))   # SI gate: not CLI-only (L1)
     if int(order) < 3:
         rough.refuse_visc(deck.par, "FV1" if int(order) < 2 else "FV2")

@@ -86,8 +86,14 @@ def members_from(vary, members_csv=None):
     if members_csv:
         with open(members_csv, encoding="utf-8-sig", newline="") as f:
             for i, row in enumerate(csv.DictReader(f)):
+                extra = [v for v in row.pop(None, None) or () if v.strip()]
+                if extra:                       # 0,02 in a comma file is two cells
+                    raise EnsembleError("{}: member row {} has more cells than the header ({}). A "
+                                        "decimal comma?".format(members_csv, i + 1, ", ".join(extra)))
+                if not any((v or "").strip() for v in row.values()):
+                    continue                    # a spreadsheet's trailing row of commas
                 m = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-                m.setdefault("name", "m{:03d}".format(i + 1))
+                m["name"] = m.get("name") or "m{:03d}".format(i + 1)
                 out.append(m)
     if vary:
         keys = [k for k, _v in vary]
@@ -217,7 +223,8 @@ def check_keys(asked, members, say=lambda m: None):
     bad = sorted(k for k in keys if k not in PSEUDO and k not in deckwords.READ
                  and not (k == "name" and k not in asked))
     for m in members:                           # it ran with the line empty: no rain, no inflow
-        blank = sorted(k for k in m if k in deckwords.READ and str(m[k]).strip() == "")
+        blank = sorted(k for k in m if (k in deckwords.READ or k in PSEUDO)
+                       and str(m[k]).strip() == "")
         if blank:
             raise EnsembleError("member {} gives no value for {}: give every member a value".format(
                 m["name"], ", ".join(blank)))

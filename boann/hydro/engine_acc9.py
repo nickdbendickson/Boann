@@ -81,6 +81,7 @@ class Deck:
             par = dio.read_par(self.par_path)
         except OSError as e:
             raise EngineError("cannot read {}: {}".format(par_path, e))
+        deckwords.check(par)                    # a misspelt or valueless word stops first (14.16.0)
         self.par = par
         notes = []
 
@@ -557,7 +558,6 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
         if log:
             log(msg)
     d = Deck(par_path)
-    deckwords.check(d.par)   # a misspelt deck word stops (14.16.0)
     dio.enforce_si(d.par, d.wd)                          # SI gate: not CLI-only (L1)
     fvdeck.refuse_padaptive(d, "ACC")                    # DG2-only; ACC keeps the word verbatim
     for n in d.notes:

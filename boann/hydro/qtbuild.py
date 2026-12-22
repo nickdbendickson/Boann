@@ -351,7 +351,6 @@ def mesh_command(par_path, log=print):
     from .fvdeck import Deck
     from . import deckwords
     d = Deck(par_path)
-    deckwords.check(d.par)                      # a misspelt qt_ word gave the default mesh (14.16.0)
     d.boann_par_path = os.path.abspath(par_path)
     tile, lv, notes = levels_for_deck(d)
     m = qtmesh.Mesh(d.z, d.valid, d.n, d.h0, d.dx, lv, tile, crest=getattr(d, "crest", None))
