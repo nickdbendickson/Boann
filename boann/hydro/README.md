@@ -404,7 +404,9 @@ command buffers, and the wet look reads the window (it is skipped while it would
 mostly dry ground) and `--case compact` (a breach on a closed plain: the window is mostly water)
 are the two ends.
 
-`DAMSAFETY_MF_TG=WxH` sets the Metal threadgroup size of every kernel in place of the default
+`DAMSAFETY_MF_METAL_MEM=private` keeps the grids in the GPU's own memory (`auto`: only on a GPU
+that has its own, such as an Intel Mac's AMD card; default `shared`); no result changes, and
+`tools/mac_gpu_profile.py` times the two. `DAMSAFETY_MF_TG=WxH` sets the Metal threadgroup size of every kernel in place of the default
 (the execution width by up to 8 rows), for A/B speed tests. The kernels use no threadgroup
 memory, so the grids do not change; the outflow and clipped totals are summed per SIMD group
 before rounding, so the `.mass` file's totals can move by a rounding unit.
@@ -1087,6 +1089,7 @@ breaklinefile fills.geojson     # LineString / MultiLineString features, or text
 breaklinedem lidar1m.asc        # optional: where crests come from when the lines carry no z
 breakline_width 6               # m: the transect across the line searched for the top (default 6)
 breakline_heights metres        # optional: keep heights that are metres but read as feet (Units)
+breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (default 1.7046)
 ```
 
 - **Snapping.** The line becomes a staircase of cell edges from corner to corner (the walk the
@@ -1124,6 +1127,16 @@ breakline_heights metres        # optional: keep heights that are metres but rea
   pool within 2.9 cm of the 1 m grid's, arrival 14 % early.
 - **Sub-grid FV (14.11.0)**: the crest raises its coarse face's sub-edge sills (see "Structures,
   culverts, bridges and breaklines on sub-grid FV").
+- **Weir coefficient (14.17.0).** A `weir_c` property on a feature, or `breakline_weir_c` for every
+  line without one, replaces 1.7046 (the 1.705 above) in the cap: metric, 0.5 to 2.3. A rough 6 m
+  levee passes about 1.35 at 0.35 m of head. Set it where the cells are wider than the embankment;
+  on finer cells the terrain already holds part of the bank. A value above 2.3 (US customary road
+  weirs) stops, one above 1.7046 warns. Where two lines share a face the higher crest keeps its own.
+  ACC, FV1, FV2, DG2 and sub-grid FV run it; `boann mesh` and the quadtree engines stop. On the FV
+  family the upstream cell then keeps the full water pressure where the cap binds
+  (`mf_crest_push`), so any value but exactly 1.7046 also moves the pool up about 2 cm (1 m2/s over
+  a 1 m crest, 2 m cells). H is the water level, not the energy level, so a river along a levee does
+  not raise the flow over it as it does over a `weir` in the structurefile.
 - **Other engines.** NIT stops with a message on a breakline deck.
 - **Units** (Boann 14.1.0, the DEM unit contract). The deck's `z_units` / `xy_units` cover the
   breaklines. Crest heights (vertex z, `crest_z`, the `breaklinedem`) are metres on the DEM's
@@ -1230,7 +1243,8 @@ breakline_heights metres        # optional: keep heights that are metres but rea
   1000 m channel on a 10 m grid holds the pool within 5 cm of the 1 m grid (ACC 0-5 cm, flood at
   x = 700 m on time; FV1 3-4 cm, 21 % early, which the cap does not change), where the 10 m grid without the line drains it
   half a metre too low.
-- TOML: `[sources] breaklines` and `breakline_dem`; `breakline_width` goes in `[solver]`.
+- TOML: `[sources] breaklines` and `breakline_dem`; `breakline_width` and `breakline_weir_c`
+  go in `[solver]`.
 
 ## Weirs, roads, gates and pumps (`structurefile`; ACC, NIT and FV1, Boann 14.3.0; DG2, Boann 14.9.0; FV2, Boann 14.10.0)
 

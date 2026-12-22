@@ -34,7 +34,8 @@ from . import fvdeck as mfe
 from . import engine_fv as mff
 
 NAME = "Boann, sub-grid finite volume (coarse HLLC with LiDAR sub-cells, on the GPU via Metal)"
-VERSION = "0.4.1"   # 0.4.1 (Boann 14.14.1): reports initial_volume_m3 (see engine_fv 0.15.1); no computed result moves. 0.4.0 (Boann 14.11.0): weirs / roads / gates / pumps, culverts, bridges and breaklines on the coarse grid (no existing result moves). 0.3.0 (Boann 14.0.0): FREE edge face against a ghost on the falling ground, floor capped by the bed fall (results move at FREE edges)
+VERSION = "0.5.0"    # 0.5.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
+# was: VERSION = "0.4.1"   # 0.4.1 (Boann 14.14.1): reports initial_volume_m3 (see engine_fv 0.15.1); no computed result moves. 0.4.0 (Boann 14.11.0): weirs / roads / gates / pumps, culverts, bridges and breaklines on the coarse grid (no existing result moves). 0.3.0 (Boann 14.0.0): FREE edge face against a ghost on the falling ground, floor capped by the bed fall (results move at FREE edges)
 G = bl.G
 NODATA = bl.NODATA
 DRY_M = bl.DRY_M
@@ -267,7 +268,9 @@ class Engine:
                 if dem not in (None, True):
                     src = brk.FineDEM(os.path.join(wd, str(dem)), bl._read_asc)
                 width = float(par.get("breakline_width", brk.WIDTH_DEFAULT))
-                self.crest = brk.place(brk.read_lines(path("breaklinefile")), cg, zb, src, width)
+                self.crest = brk.place(brk.read_lines(path("breaklinefile")), cg, zb, src, width,
+                                       brk.weir_number(par.get("breakline_weir_c"),
+                                                       "breakline_weir_c"))
         except (cv.CulvertError, stc.StructureError, brg.BridgeError, brk.BreaklineError) as e:
             raise EngineError(str(e))
         except OSError as e:

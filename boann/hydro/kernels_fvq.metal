@@ -301,14 +301,14 @@ inline F3 mf_hllc(float hL, float hnL, float htL, float hR, float hnR, float htR
 
 #define MF_CREST_C 1.7046f
 #define MF_CREST_M 0.67f
-inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc) {
+inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc, float wc) {
     float eu = fmax(etaL, etaR), ed = fmin(etaL, etaR);
     float sg = etaL > etaR ? 1.0f : -1.0f;
     if (!(eu > zc) || fl.h * sg <= 0.0f) {
         return fl;
     }
     float H = eu - zc, Hd = ed - zc;
-    float w = MF_CREST_C * H * sqrt(H);
+    float w = (wc < 0.0f ? -wc : MF_CREST_C) * H * sqrt(H);   // wc < 0: the line's own C is -wc
     if (Hd > MF_CREST_M * H) {
         float s = Hd / H;
         w = w * fmin(1.0f, s * sqrt(1.0f - s) / (MF_CREST_M * sqrt(1.0f - MF_CREST_M)));
@@ -953,7 +953,7 @@ kernel void k_faces_fvq(MF_ARGS_FVQ) {
                                    mf_froude(nL, tL, hl, nR, tR, hr, g), g);
             fl = mf_hllc(s.sL, nL, tL, s.sR, nR, tR, g);
             if (crest) {
-                fl = mf_crest_cap(fl, zl + hl, zr + hr, zc);
+                fl = mf_crest_cap(fl, zl + hl, zr + hr, zc, 0.0f);   // no per-line C on the quadtree
             }
             bL = s.bL;
             bR = s.bR;
