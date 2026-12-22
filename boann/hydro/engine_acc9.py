@@ -28,6 +28,7 @@ import numpy as np
 from . import acc9_backend as ab
 from . import bc9
 from . import bridge as br
+from . import breach_trigger
 from . import breakline as bl
 from . import culvert as cv
 from . import structure as stc
@@ -167,9 +168,10 @@ class Deck:
             self.rain = bc9.read_rain(path("rainfall")) if path("rainfall") else None
             self.gauges = bc9.load_gauges(path("gaugefile"), self.grid) if path("gaugefile") \
                 else []
-            wets = (self.rain is not None and np.max(self.rain.v) > 0) or \
-                getattr(self.losses, "melt", None) is not None
-            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", wets) \
+            wets = [breach_trigger.falls_from(s) for s in (
+                None if self.rain is None else (self.rain.t, self.rain.v),
+                getattr(self.losses, "melt", None))]
+            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", min(wets)) \
                 if path("breachfile") else None
         except bc9.DeckError as e:
             raise EngineError(str(e))

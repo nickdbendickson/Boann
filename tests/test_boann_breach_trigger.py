@@ -184,26 +184,30 @@ def test_breach_trigger_first_met_at_sim_time_is_recorded_by_every_solver():
             raise AssertionError((kind, tr))
 
 
-def _rain_deck(folder, case, mm_h, dx=10.0):
+def _rain_deck(folder, case, rain, melt=None, dx=10.0):
     """The breach deck without its pool file (the FV family refuses one with rain), rain on."""
     z, h, cells, pool, spec, sim = case
     par = _deck(folder, z, h, cells, pool, spec, sim, dx)
     p = os.path.join(folder, "run.breach.json")
     with open(os.path.join(folder, "run.rain"), "w", encoding="utf-8") as f:
-        f.write("c\n2 hours\n{0} 0\n{0} 1\n".format(mm_h))
+        f.write("c\n2 hours\n{} 0\n{} 1\n".format(*np.broadcast_to(rain, 2)))
     with open(par, "a", encoding="utf-8") as f:
         f.write("rainfall run.rain\n")
+        if melt is not None:
+            f.write("snowmelt run.melt\n")
+    with open(os.path.join(folder, "run.melt"), "w", encoding="utf-8") as f:
+        f.write("c\n2 hours\n{0} 0\n{0} 1\n".format(melt or 0.0))
     return par, p
 
 
-def _rain_run(kind, case, mm_h=5.0):
+def _rain_run(kind, case, rain=5.0, melt=None):
     from boann.hydro import engine_accq as eaq
     from boann.hydro import engine_dg2 as dg2
     from boann.hydro import engine_fv2 as fv2
     from boann.hydro import engine_fvq as efq
     d = tempfile.mkdtemp(prefix="btr_rain_")
     try:
-        par, spec = _rain_deck(d, case, mm_h)
+        par, spec = _rain_deck(d, case, rain, melt)
         if kind not in ("acc", "accq"):
             with open(spec, encoding="utf-8") as f:
                 s = json.load(f)
@@ -246,7 +250,7 @@ def test_breach_trigger_is_met_by_overtopping_with_rain_on():
         assert tr["triggered_at_s"] == 0.0, (kind, tr)
 
 
-def _level(z, h, cells, rain=True, dx=1.0):
+def _level(z, h, cells, rain=0.0, dx=1.0):
     z, h = np.asarray(z, float), np.asarray(h, float)
     r, c = zip(*cells)
     w = btr.Watch(r, c, np.isfinite(z), dx, rain)
@@ -261,38 +265,108 @@ def test_breach_trigger_with_rain_reads_water_joined_to_standing_water():
     pool = np.full(z.shape, 0.02)
     pool[0, :2] = 3.5, 0.5
     assert _level(z, pool, crest) == none                         # pool at 11.5, rain on the crest
-    assert abs(_level(z, pool, crest, rain=False) - 12.02) < 1e-9       # no rain: every wet cell
+    assert abs(_level(z, pool, crest, rain=float("inf")) - 12.02) < 1e-9       # no rain: every wet cell
     over = pool.copy()
     over[0, :5] = 4.2, 1.2, 0.18, 0.14, 0.1                       # overtopping: read on the crest
     assert abs(_level(z, over, crest) - 12.18) < 1e-9
-    # a crest that rises by less than the film from cell to cell is no ladder for the pool
+    # a crest that rises by less than the film from cell to cell is no ladder for the pool: its
+    # head comes no higher than its own surface
     up = np.array([[8.0, 11.49, 11.505, 11.52, 11.535, 11.55, 11.565]])
     wet = np.full(up.shape, 0.02)
-    wet[0, 0], wet[0, 1] = 3.45, 0.01                             # pool at 11.45
+    wet[0, 0] = 3.5
     assert _level(up, wet, [(0, 5)]) == none
     # a stream above the crest on the abutment, two cells off, is not the pool
     side = np.array([[9.0, 9.0, 9.0], [11.0, 12.0, 11.0], [13.0, 13.0, 13.0], [13.5, 13.5, 13.5]])
     hs = np.full(side.shape, 0.01)
     hs[0], hs[3] = 1.0, 0.6
     assert _level(side, hs, [(1, 1)]) == 10.0
-    # the foreshore is shallow and the land side low: read once the river is 0.3 m deep on it
-    shore = np.array([[11.0, 11.0, 11.0, 12.0, 12.0, 12.0, 10.0, 9.0, 9.0]])
-    river = np.array([[1.2, 1.2, 1.2, 0.18, 0.14, 0.1, 0.05, 0.05, 0.05]])
-    assert abs(_level(shore, river, [(0, 4)]) - 12.18) < 1e-9
-    # a bank 0.2 m high all round, over which 0.02 m flows
-    low = np.array([[10.0, 10.0, 10.2, 10.0]])
-    assert abs(_level(low, [[0.22, 0.22, 0.02, 0.01]], [(0, 2)]) - 10.22) < 1e-9
-    # a rut 0.12 m deep along a wide crest fills with rain: no pool
-    rut = np.array([[9.0] + [12.0] * 5 + [11.88] + [12.0] * 5 + [9.0]])
-    hr = np.full(rut.shape, 0.005)
-    hr[0, 0], hr[0, 6] = 1.5, 0.125
-    assert _level(rut, hr, [(0, 6)]) == none
-    # deep water on the breach cells themselves counts wherever its bed is
+    hs[2] = 0.02                            # nor is a film on the higher neighbour
+    assert _level(side, hs, [(1, 1)]) == 10.0
+    hs[2] = 0.4                             # but 0.3 m on a neighbour counts at any height
+    assert abs(_level(side, hs, [(1, 1)]) - 13.4) < 1e-9
+    side[2], hs[2] = 14.0, 0.02             # a stream the higher neighbour is not above, either
+    assert _level(side, hs, [(1, 1)]) == 10.0
+    # deep water on the breach cells themselves
     assert abs(_level(z, [[3.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0]], crest) - 12.5) < 1e-9
     # NoData beside the pool, breach cells to the grid's edge, dry ground
     edge = np.array([[np.nan, 8.0, 12.0]])
     assert _level(edge, [[0.0, 2.0, 0.01]], [(0, 2)]) == 10.0
     assert _level(z, np.zeros(z.shape), crest) == none
+
+
+def test_breach_trigger_with_rain_reads_shallow_water_beside_a_low_bank():
+    none = -float("inf")
+
+    def bank(river, crest, land, depth, over=0.01, film=0.01, dx=10.0, shore=8, ny=5):
+        """River side `shore` cells wide, a crest cell, the land side."""
+        z = np.tile(np.r_[np.full(shore, river), crest, np.full(6, land)], (ny, 1))
+        h = np.full(z.shape, film)
+        h[:, :shore], h[:, shore] = depth, over
+        return _level(z, h, [(r, shore) for r in range(ny)], dx=dx)
+    # the ground beside the bank is 0.15 m below the crest and the land side 4 m: overtopping counts
+    assert abs(bank(11.85, 12.0, 8.0, 0.20, 0.05) - 12.05) < 1e-9
+    assert abs(bank(11.85, 12.0, 8.0, 0.14) - 11.99) < 1e-9       # below the crest: its own level
+    assert bank(11.85, 12.0, 8.0, 0.07) == none                   # under half the bank: a film
+    assert abs(bank(11.6, 12.0, 11.6, 0.25) - 11.85) < 1e-9       # half of 0.4 m is enough
+    assert bank(11.6, 12.0, 11.6, 0.15) == none
+    assert bank(9.0, 12.0, 9.0, 0.25) == none                     # 0.3 m, not half of 3 m
+    assert abs(bank(9.0, 12.0, 9.0, 0.35) - 9.35) < 1e-9
+    assert bank(11.88, 12.0, 8.0, 0.045, film=0.045) == none      # 0.06 m: a film
+    # the same water over 40 m2 is a rut of the crest; joined to 0.3 m of water it is the river
+    assert bank(11.85, 12.0, 8.0, 0.20, 0.05, dx=1.0) == none
+    z = np.array([[11.0] + [11.85] * 4 + [12.0, 8.0]])
+    h = np.array([[1.05] + [0.2] * 4 + [0.05, 0.01]])
+    assert abs(_level(z, h, [(0, 5)]) - 12.05) < 1e-9
+    # a wide crest, listed on its land side: the overtopping sheet carries the pool's level
+    z = np.array([[8.0] * 4 + [12.0] * 12 + [8.0] * 4])
+    h = np.array([[4.1] * 4 + [0.1 - 0.005 * k for k in range(12)] + [0.02] * 4])
+    assert abs(_level(z, h, [(0, 15)], dx=10.0) - 12.05) < 1e-9
+    # patches in a random field are numbered as a flood fill numbers them
+    rng = np.random.default_rng(3)
+    for _ in range(20):
+        z = np.full((14, 17), 11.0)
+        z[7, 8] = 12.0
+        h = np.where(rng.random(z.shape) < 0.55, 0.4 * (rng.random(z.shape) < 0.03) + 0.28, 0.01)
+        z = np.where(z < 12.0, 11.5, z)
+        w = btr.Watch([7], [8], np.ones(z.shape, bool), 9.0, 0.0)      # wide: 13 cells
+        got = w._standing(h.ravel(), z.ravel()).reshape(z.shape)
+        some = (h >= 0.3) | ((h >= 0.25) & (z < 12.0))      # the crest itself needs 0.3 m
+        want, seen = np.zeros(z.shape, bool), np.zeros(z.shape, bool)
+        for r, c in zip(*np.nonzero(some)):
+            if seen[r, c]:
+                continue
+            patch, todo = [], [(r, c)]
+            seen[r, c] = True
+            while todo:
+                a, b = todo.pop()
+                patch.append((a, b))
+                for p in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
+                    if 0 <= p[0] < 14 and 0 <= p[1] < 17 and some[p] and not seen[p]:
+                        seen[p] = True
+                        todo.append(p)
+            if len(patch) >= 13 or max(h[p] for p in patch) >= 0.3:
+                for p in patch:
+                    want[p] = True
+        assert w.wide == 13 and np.array_equal(got, want)
+
+
+def test_breach_trigger_is_read_as_without_rain_until_rain_falls():
+    inf = float("inf")
+    assert btr.falls_from(None) == inf and btr.falls_from(([0, 9], [0, 0])) == inf
+    assert btr.falls_from(([0, 9], [1, 0])) == -inf and btr.falls_from(([0, 5, 9], [0, 0, 1])) == 5
+    w = btr.Watch([0], [1], np.ones((1, 3), bool), 1.0, 100.0)
+    h, z = np.array([0.1, 0.0, 0.0]), np.array([10.0, 11.0, 9.0])
+    assert abs(w.surface(h, z, 100.0) - 10.1) < 1e-9 and w.surface(h, z, 100.1) == -inf
+    # whole runs: a rain or melt word with nothing falling leaves the reading as it was
+    _need_cpu_build()
+    z, h, cells, pool, spec, sim = _case(start_s=0.0, trigger_level_m=10.03)
+    h = np.where(h > 0, 0.04, h)                    # a pool too shallow to count once it rains
+    case = (z, h, cells, pool, spec, sim)
+    for kind in ("acc", "accq", "fv", "fvq"):
+        for rain, melt, met in ((0.0, None, True), (0.0, 0.0, True), (5.0, None, False),
+                                (0.0, 5.0, False)):
+            tr, _o = _rain_run(kind, case, rain, melt)
+            assert (tr["triggered_at_s"] is not None) == met, (kind, rain, melt, tr)
 
 
 def test_breach_trigger_below_the_riverside_ground_fires():

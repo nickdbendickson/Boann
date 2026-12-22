@@ -10,6 +10,8 @@
 import filecmp
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -180,22 +182,27 @@ def test_boann_restart_after_a_cancel_keeps_the_netcdf_frames():
             assert (fixed == outputs.NODATA).all(), "{}: unfinished peaks".format(solver)
             frames = os.path.join(tmp, solver, "part.nc")
             shutil.copy(nc, frames)
-            for damage in ("gone", "short"):
-                if damage == "gone":
-                    os.remove(nc)
-                else:
-                    shutil.copy(frames, nc)
-                    with open(nc, "r+b") as f:
-                        f.truncate(os.path.getsize(frames) // 2)
+            whole = open(frames, "rb").read()
+            for damage, blob, said in (
+                    ("gone", None, "is not there"), ("cut", whole[:-1], "holds"),
+                    ("cut in its header", whole[:99], "holds 0"),
+                    ("another grid's", whole.replace(b"GeoTransform", b"GeoTransfarm"),
+                     "is not laid out")):
+                os.remove(nc)
+                if blob is not None:
+                    with open(nc, "wb") as f:
+                        f.write(blob)
                 try:
                     cli.run(b, solver=solver, backend="cpu", quiet=True, products="all",
                             restart_from=keep)
                 except cli.CliError as e:
-                    said = "is not there" if damage == "gone" else "holds"
                     assert "run_results.nc " + said in str(e), (solver, damage, e)
                 else:
                     raise AssertionError("{}: resumed with its frames {}".format(solver, damage))
-                assert os.path.isfile(nc) == (damage == "short"), (solver, damage)
+                if blob is None:
+                    assert not os.path.isfile(nc), solver
+                    shutil.copy(frames, nc)
+                assert open(nc, "rb").read() == (blob or whole), (solver, damage, "was touched")
             shutil.copy(frames, nc)
             cli.run(b, solver=solver, backend="cpu", quiet=True, products="all", restart_from=keep)
             ncell = outputs.read_grid(os.path.join(ra, "run.max"))[0].size
@@ -204,5 +211,87 @@ def test_boann_restart_after_a_cancel_keeps_the_netcdf_frames():
             assert ta[0] == 0.0 and np.all(np.diff(ta) > 0) and da.max() > 0, (solver, ta)
             assert np.array_equal(ta, tb) and np.array_equal(da, db), (solver, ta, tb)
             assert not _compare(ra, rb), (solver, _compare(ra, rb))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_restart_frames_outlive_a_kill_and_a_cancel_at_the_rename():
+    """The frames are on disk when the restart file that counts them is (the process is killed
+    right after it is written), and a cancel right after the rename keeps them. A finished file
+    reopened by a resume that is cancelled reads as unfinished again."""
+    _need_cpu_build()
+    from boann.hydro import outputs, restart
+    tmp = tempfile.mkdtemp(prefix="boann_restart_kill_")
+    try:
+        a, b = _pair(tmp, "acc")
+        cli.run(a, solver="acc", backend="cpu", quiet=True, products="all")
+        ra, rb = (os.path.join(tmp, "acc", k, "results") for k in "AB")
+        ck, nc = os.path.join(rb, "run.restart.npz"), os.path.join(rb, "run_results.nc")
+        ncell = outputs.read_grid(os.path.join(ra, "run.max"))[0].size
+        want = _frames(os.path.join(ra, "run_results.nc"), ncell)
+        code = ("import os, shutil, sys\nfrom boann.hydro import cli, outputs, restart\n"
+                "save = restart.Checkpoints.save\n"
+                # a buffer that holds every frame, so what is on disk was flushed
+                "outputs.open = lambda *a, **k: open(*a, buffering=1 << 26, **k)\n"
+                "def kill(self, *a, **k):\n    save(self, *a, **k)\n"
+                "    if self.written == 2:\n        os._exit(9)\n"
+                "    shutil.copy(self.path, sys.argv[2])\n"
+                "restart.Checkpoints.save = kill\n"
+                "cli.run(sys.argv[1], solver='acc', backend='cpu', quiet=True, products='all')\n")
+        top = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+        env = dict(os.environ, PYTHONPATH=os.path.dirname(top))
+        first = os.path.join(tmp, "first.npz")
+        r = subprocess.run([sys.executable, "-c", code, b, first], env=env, stdout=subprocess.DEVNULL)
+        assert r.returncode == 9, r.returncode
+        cli.run(b, solver="acc", backend="cpu", quiet=True, products="all", restart_from=ck)
+        got = _frames(nc, ncell)
+        assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+
+        # a wrong restart file (none there, another case's, another solver's) touches no result
+        with open(nc, "rb") as f:
+            whole = f.read()
+        with open(b, "a") as f:
+            f.write("# another case\n")
+        for solver, path in (("acc", first + "x"), ("acc", first), ("fv", first)):
+            if solver == "fv":
+                with open(b) as f:
+                    text = f.read()
+                with open(b, "w") as f:
+                    f.write(text.replace("# another case\n", ""))
+            try:
+                cli.run(b, solver=solver, backend="cpu", quiet=True, products="all",
+                        restart_from=path)
+            except cli.CliError:
+                pass
+            else:
+                raise AssertionError("resumed from " + path)
+            with open(nc, "rb") as f:
+                assert f.read() == whole, (solver, path)
+
+        replace = os.replace
+
+        def cancel(src, dst):
+            replace(src, dst)
+            if dst.endswith(".restart.npz"):
+                raise KeyboardInterrupt
+        for restart_from in (first, None):         # over the finished file, then a fresh run
+            if restart_from is None:
+                os.remove(nc)
+            restart.os.replace = cancel
+            try:
+                cli.run(b, solver="acc", backend="cpu", quiet=True, products="all",
+                        restart_from=restart_from)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("the run was not cancelled")
+            finally:
+                restart.os.replace = replace
+            with open(nc, "rb") as f:
+                assert f.read(8)[4:] == b"\0\0\0\0", "a cancelled file reads as finished"
+            assert (_peak_grids(nc) == outputs.NODATA).all()
+        cli.run(b, solver="acc", backend="cpu", quiet=True, products="all", restart_from=ck)
+        got = _frames(nc, ncell)
+        assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

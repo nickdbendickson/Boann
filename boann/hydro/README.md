@@ -232,6 +232,10 @@ file). `boann run CASE --restart results/run.restart.npz` (or `restartfile` in t
 run up there: the result files, the logs and the time-sampled products are byte for byte those of
 an uninterrupted run. The file records Boann's version, the solver, the grid and the SHA-256 of
 the case file, and is refused for anything else. Runs with a breach file do not write one.
+A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
+folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
+missing, short or laid out differently (Boann 14.16.1). Until a run finishes it, the file reads as
+zero time steps with peak grids of no data.
 
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
@@ -899,14 +903,20 @@ Without `trigger_level_m` nothing changes. With it, `start_s` becomes the earlie
 breach may start, and the level is checked at `start_s`, `start_s + update_s`, ... (the bed-update
 times the run already lands on). The level read is the highest water surface at the breach cells
 and their four neighbours, so it sees the pool against the embankment before it overtops; a level
-at the crest means "fail once overtopped". With
-rain or snowmelt on the grid only water joined to standing water counts (Boann 14.16.1), as every
-cell is wet then and the film on a dry crest or abutment used to start the breach. Standing water is
-0.3 m deep, or half as deep as the bank is high (0.05 m at least) where that is less, on ground no
-higher than the breach cells and within 50 m of them (5 cells if that is more). A cell counts when
-it is standing water, or when standing water stands above its bed and wet cells join the two. So
-with rain on, a trigger below the crest waits until the river stands that deep beside the bank, and
-rain ponded that deep in a hollow of the crest is still taken for the pool. The breach starts at the
+at the crest means "fail once overtopped". Once
+rain or snowmelt falls, only water joined to standing water counts (Boann 14.16.1): every cell is
+wet then, and the film on a dry crest or abutment used to start the breach. Standing water lies
+within 200 m of the breach cells (5 cells if that is more) on ground no higher than they are. It is
+0.3 m deep; on ground 0.1 m or more lower than the breach cells, half as deep as that ground is low
+will do where the water covers 1000 m2 and 5 cells or joins water 0.3 m deep.
+Water 0.3 m deep on a cell beside the breach cells counts at any height. A cell counts when it is
+standing water, or when standing water stands above its bed and wet cells join the two. What that
+costs, with rain or melt only: a trigger below the crest waits until the river stands that deep
+beside the bank; a trigger at the crest can come late where the ground beside the bank is less than
+0.1 m below it, or is a strip under 1000 m2; and rain ponded 0.3 m deep in a hollow of the crest, or
+of an abutment the breach cells climb, is still taken for the pool. List the crest cells in the breach
+file: a river whose bed is higher than every breach cell (only the land-side toe listed) is not seen
+until it is 0.3 m deep beside them. The breach starts at the
 first check where the level has stood at or above `trigger_level_m` for `trigger_duration_s`
 (resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start
 breach from that time. A check that falls on `sim_time` counts in every solver (the FV family

@@ -435,7 +435,8 @@ class NetcdfFrames(object):
     goes: ``add(t, {name: grid})`` appends a time frame of every frame variable, ``close(fixed)``
     writes the fixed grids (peak depth and the like) and the frame count.
 
-    frame_vars / fixed_vars: [(name, units, long_name, standard_name or None)]."""
+    frame_vars / fixed_vars: [(name, units, long_name, standard_name or None)]. resume: the
+    frames of an earlier session the file at path must hold; 0 starts a new file."""
 
     def __init__(self, path, nx, ny, xll, yll, dx, crs=None, frame_vars=(), fixed_vars=(),
                  title="Boann results", history=None, resume=False):
@@ -524,9 +525,10 @@ class NetcdfFrames(object):
         self.begins = begins
         self.rec_start = rec_start
         self.rec_vars = [v[0] for v in rec]
-        if resume and os.path.isfile(path) and os.path.getsize(path) >= rec_start:
-            # a run resumed from a restart file: keep the frames written so far (the restart
-            # sets nrec back to the checkpoint's count; later frames are overwritten)
+        if resume:
+            # a run resumed from a restart file that counts this many frames: keep them (the
+            # restart sets nrec back to that count; later frames are overwritten)
+            self._must_hold(int(resume), header(begins))
             self.f = open(path, "r+b")
             self.f.seek(rec_start)
             self.resumed = True
@@ -541,10 +543,35 @@ class NetcdfFrames(object):
         self.f.truncate(rec_start)
         self.f.seek(rec_start)
 
-    def frames_held(self):
-        """Whole frames in the file, of an earlier session's when it was reopened."""
-        self.f.flush()
-        return max(0, os.path.getsize(self.path) - self.rec_start) // self.recsize
+    def unfinish(self, nrec):
+        """Go on after nrec frames, the file reading as unfinished again until close()."""
+        self.nrec = nrec
+        self.f.seek(4)
+        self.f.write(struct.pack(">i", 0))
+        for name in self.fixed_vars:
+            self.f.seek(self.begins[name])
+            self.f.write(np.full(self.ny * self.nx, NODATA, ">f4").tobytes())
+
+    def _must_hold(self, n, head):
+        """Stop, the file untouched, unless it holds n whole frames laid out as this run's."""
+        from .restart import RestartError
+        if not os.path.isfile(self.path):
+            why = "is not there"
+        else:
+            held = max(0, os.path.getsize(self.path) - self.rec_start) // self.recsize
+            with open(self.path, "rb") as f:
+                was = f.read(len(head))
+            plain = [re.sub(rb"[-0-9T:]{19}Z created", b"", b[8:]) for b in (was, head)]
+            if len(was) == len(head) and plain[0] != plain[1]:
+                why = "is not laid out as this run's (another grid, coordinate system or version)"
+            elif held < n:
+                why = "holds {}".format(held)
+            else:
+                return
+        raise RestartError(
+            "the restart file counts {} NetCDF frames but {} {}: put the run's file back there, "
+            "resume without the NetCDF product (--outputs), or run the case from the start"
+            .format(n, self.path, why))
 
     def add(self, t, grids):
         """Append one time frame; `grids` maps each frame variable to an (ny, nx) grid."""
