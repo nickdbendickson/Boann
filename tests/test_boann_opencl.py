@@ -7,7 +7,7 @@ files, translated to OpenCL C, on a GPU that is not Apple's (Intel Arc, AMD, NVI
   held to (test_metalflood.metalflood_gpu_matches_cpu_build and the FV2 / DG2 twins), two OpenCL
   runs bit for bit, and the dry-tile skip on == off bit for bit on OpenCL.
 
-OpenCL is never picked by 'auto'; nothing here changes a run that does not ask for it."""
+'auto' picks OpenCL only for an Intel Arc on Windows (test_boann_auto_backend.py)."""
 import os
 import shutil
 import tempfile

@@ -19,8 +19,11 @@ It reads a `.par` deck (`.par`, `.dem.asc`, `.bci`, `.bdy`, optional `.n.asc`, `
 `.inittm`, `.maxtm`, `.mxe`, `-NNNN.wd`) plus `.mass`, `.discharge` and, only when a breach file is
 set, `.bed` and `.pool`.
 
-On a Mac with a Metal GPU it runs there; elsewhere on OpenCL or the CPU build of the same kernels
-(a C++ compiler, or a prebuilt library). `DAMSAFETY_MF_BACKEND=metal|opencl|cpu` forces one.
+On a Mac with a Metal GPU it runs there. On Windows with an Intel Arc, ACC, FV1, FV2, DG2 and
+sub-grid FV run on the Arc through OpenCL (Boann 14.19.0). Everything else runs on the CPU build of
+the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU runs when asked for.
+`--backend` or `DAMSAFETY_MF_BACKEND=metal|opencl|cpu` forces one: `cpu` brings back the
+float64 ACC, which can differ by more than round-off where ACC rings at a wet-dry front (theta 1).
 
 ## Files
 

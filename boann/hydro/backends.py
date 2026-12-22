@@ -86,6 +86,11 @@ class BackendError(RuntimeError):
     pass
 
 
+class AutoGPUError(BackendError):
+    """The Intel Arc that 'auto' picked cannot hold this run's grids. Raised before a run writes
+    anything; the engines answer it by starting again on the CPU build."""
+
+
 class Params(ctypes.Structure):
     """struct Params of the FV-family kernels, field for field."""
     _fields_ = [(n, ctypes.c_uint32) for n in (
@@ -1489,10 +1494,33 @@ class MetalBackend:
             setattr(self, obj, None)
 
 
+# the solvers 'auto' runs on an Intel Arc: the ones timed on it (the quadtree solvers, NIT and the
+# grid tools stay on the CPU build)
+AUTO_ARC = frozenset(("fv", "fv2", "dg2", "subfv", "acc9g"))
+
+
+def auto_arc(spec, log=None):
+    """The OpenCL backend when 'auto' should use it here: Windows, a solver in AUTO_ARC, and an
+    Intel Arc as the device OpenCL would use. Else None, and the CPU build runs."""
+    if sys.platform != "win32" or spec.name not in AUTO_ARC:
+        return None
+    from . import opencl_backend as ob
+    if not ob.arc_available()[0]:
+        return None
+    try:
+        bk = ob.OpenCLBackend(spec, log)
+    except (BackendError, OSError) as e:
+        if log:
+            log("Intel Arc not used ({}); the CPU build runs instead.".format(e))
+        return None
+    bk.auto = True
+    return bk
+
+
 def make_backend(which="auto", log=None, spec=FV_SPEC):
-    """'metal', 'cpu', 'opencl' or 'auto' (Metal when this Mac has it, else the CPU build; auto
-    never picks OpenCL, which is asked for by name). The DAMSAFETY_MF_BACKEND environment
-    variable overrides 'auto'."""
+    """'metal', 'cpu', 'opencl' or 'auto': Metal when this Mac has it, an Intel Arc on Windows
+    (auto_arc), else the CPU build. Any other OpenCL device is asked for by name. The
+    DAMSAFETY_MF_BACKEND environment variable overrides 'auto'."""
     which = (which or "auto").lower()
     if which == "auto":
         which = os.environ.get("DAMSAFETY_MF_BACKEND", "auto").lower()
@@ -1509,4 +1537,4 @@ def make_backend(which="auto", log=None, spec=FV_SPEC):
         except BackendError as e:
             if log:
                 log("Metal not used ({}); the CPU build runs instead.".format(e))
-    return CpuBackend(spec, log)
+    return auto_arc(spec, log) or CpuBackend(spec, log)
