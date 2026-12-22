@@ -113,7 +113,7 @@ def test_boann_opencl_solvers_match_cpu_build():
 
 def test_boann_opencl_window_follows_a_narrow_flood():
     """A flood 5 cells wide between high banks, FV1, FV2 and DG2: the water reaches the far end of
-    the channel, no water is lost, and the peak depths match the CPU build. Before Boann 14.16.2 a
+    the channel, no water is lost, and the peak depths match the CPU build. Before Boann 14.16.3 a
     SIMD group whose first cell was dry did not report its wet cells, the run window stopped
     growing at row 71, and the water past it was lost."""
     _need_opencl()

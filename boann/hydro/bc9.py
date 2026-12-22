@@ -591,7 +591,7 @@ class Breach:
     rows, cols, offset: the listed cells and their signed distance along the crest from the notch
     centre (m). pool_mask: bool (ny, nx), True inside the reservoir."""
 
-    def __init__(self, spec, grid, rows, cols, offset, pool_mask, path, rain=False):
+    def __init__(self, spec, grid, rows, cols, offset, pool_mask, path, rain=math.inf):
         self.path = path
         self.grid = grid
         self.start_s = float(spec["start_s"])
@@ -623,7 +623,7 @@ class Breach:
         fires the breach starts at t and forms as a fixed start_s breach from there."""
         if not self.waiting():
             return
-        if self.trigger.observe(t, self.watch.surface(h, z)):
+        if self.trigger.observe(t, self.watch.surface(h, z, t)):
             self.start_s = float(t)
 
     def stats(self):
@@ -682,9 +682,10 @@ def refuse_breach(solver):
                         "the start (use acc, fv1, fv2 or dg2)".format(solver))
 
 
-def load_breach(path, grid, solver=None, rain=False):
+def load_breach(path, grid, solver=None, rain=math.inf):
     """Breach from a <name>.breach.json; the pool_mask ASC is read from the JSON's folder.
-    rain: rain or snowmelt falls on the grid (what a level trigger then reads: breach_trigger.py)."""
+    rain: when rain or snowmelt starts to fall (s; what a level trigger then reads:
+    breach_trigger.falls_from)."""
     if solver is not None:
         refuse_breach(solver)
     try:

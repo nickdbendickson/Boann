@@ -28,6 +28,7 @@ import numpy as np
 from . import acc9_backend as ab
 from . import bc9
 from . import bridge as br
+from . import breach_trigger
 from . import breakline as bl
 from . import culvert as cv
 from . import structure as stc
@@ -167,10 +168,6 @@ class Deck:
             self.rain = bc9.read_rain(path("rainfall")) if path("rainfall") else None
             self.gauges = bc9.load_gauges(path("gaugefile"), self.grid) if path("gaugefile") \
                 else []
-            wets = (self.rain is not None and np.max(self.rain.v) > 0) or \
-                getattr(self.losses, "melt", None) is not None
-            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", wets) \
-                if path("breachfile") else None
         except bc9.DeckError as e:
             raise EngineError(str(e))
         except OSError as e:
@@ -193,6 +190,15 @@ class Deck:
                 raise EngineError("return flow (return_frac) needs a rainfall file or snowmelt: "
                                   "the grid then runs every cell, so the water that comes back "
                                   "moves on")
+        try:                # after the losses: self.rain is now what the kernels add, melt included
+            wet = breach_trigger.falls_from(None if self.rain is None else
+                                            (self.rain.t, self.rain.v))
+            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", wet) \
+                if path("breachfile") else None
+        except bc9.DeckError as e:
+            raise EngineError(str(e))
+        except OSError as e:
+            raise EngineError("cannot read a deck file: {}".format(e))
         # culverts (culvert.py): links between an inlet and an outlet patch of cells
         self.culverts = []
         self.culvert_settings = None
@@ -625,8 +631,12 @@ def _run(d, bk, progress, cancel, say):
     if d.breach is not None and 0.0 in bed_times:
         apply_bed(0.0)
     eng.observe0()
+    # the restart file is read, or refused, before a result is opened
+    ck = restart.for_run(d.par_path, root, "acc9", (d.ny, d.nx), eng.real,
+                         breach=d.breach is not None)
+    resumed = ck.load() if ck is not None else None
     trk = tracker.for_run(d.par_path, d.ny, d.nx, d.xll, d.yll, d.dx, d.z, d.valid, d.sim_time,
-                          d.saveint)
+                          d.saveint, restart.frames_counted(resumed[4]) if resumed else 0)
 
     def track(t):
         h = h_now()
@@ -680,10 +690,8 @@ def _run(d, bk, progress, cancel, say):
     next_mass = d.massint if d.massint > 0 else math.inf
     ei = 0
     qin = qout = lastdt = 0.0
-    ck = restart.for_run(d.par_path, root, "acc9", (d.ny, d.nx), eng.real,
-                         breach=d.breach is not None)
-    if ck is not None and ck.resume_path:
-        t, saved, rs, _logs, tstate = ck.load()
+    if resumed:
+        t, saved, rs, _logs, tstate = resumed
         restart.restore_arrays(bk.arrays, saved)
         eng.win = tuple(rs["win"]) if rs["win"] is not None else None
         next_mass, qin, qout, lastdt = rs["next_mass"], rs["qin"], rs["qout"], rs["lastdt"]

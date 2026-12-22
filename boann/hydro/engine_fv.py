@@ -28,7 +28,7 @@ from . import fvdeck as mfe
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing (HLLC finite volume, on the GPU via Metal)"
-VERSION = "0.15.2"    # 0.15.2 (Boann 14.16.2): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
+VERSION = "0.15.2"    # 0.15.2 (Boann 14.16.3): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
 # was: VERSION = "0.15.1"    # 0.15.1 (Boann 14.14.1): reports initial_volume_m3, so post_run never has to infer the starting volume from the first .mass row (an inference with no run-on term, which read a run-on run's soaked water as a negative starting volume and reported a -100% cumulative error); no computed result moves. 0.15.0 (Boann 14.7.0): the FV1 culverts run as two kernels, k_culv_rate (one thread per culvert, parallel) and k_culv_apply (one thread, deck order), instead of one serial loop inside k_begin_fv; bit for bit the old loop (CPU float64 / float32, every result grid byte-identical; Metal / OpenCL by the kit), no result moves. 0.14.0 (Boann 14.6.0): FV1 / DG2 ice cover and depth-varying n (k_ndep_fv / k_ndep_dg2), off by default. 0.13.0 (Boann 14.3.0): FV1 face structures (weirs, roads, gates; pumps; structure.py). 0.12.0 (Boann 14.0.0): the FREE edge holds a river at normal depth (ghost one cell out on the falling ground, floor capped by the bed fall; results move at FREE edges). 0.11.0 (Boann 13.3.0): FV1 run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default). 0.10.0 (Boann 11.2.0): FV1 rainfall losses (losses scs / greenampt; off by default, no result moves). 0.9.0 (Boann 11.1.0): FV1 breaklines (breaklinefile; new input, no existing result moves). 0.8.0 (Boann 11.0.0): FV1 bridge cap on the upstream energy level (bridge results move). 0.7.0 (Boann 10.11.0): FV1 bridges (bridgefile; new input, no existing result moves). 0.6.0 (Boann 10.7.0): FV1 culverts (culvertfile; new input, no existing result moves). 0.5.0 (Boann 8.5.0): edge ghost cells restated from the Boann 9 spec; only water-level edges move. 0.4.0 (Boann 6.8.0): water-level (HFIX / HVAR) edge faces (new input, no existing
                       # result moves). 0.3.1: FV1's GPU dry-tile skip (no result moves). 0.3.0 (Runner 3.98.0): FV1 adds
                       # rain on the grid (new input; FV2/DG2 refuse it still). 0.2.0 (Runner 3.93.0):
@@ -459,6 +459,14 @@ def _run(d, bk, progress, cancel, say, limiter=False):
 
     mass_f = dis_f = br = trk = None     # cleanup paths below must never see an unbound name
     try:
+        # the restart file and the NetCDF it counts are read, or refused, before a log is emptied
+        ck = resumed = None
+        if getattr(d, "boann_par_path", None):
+            ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
+                                 breach=getattr(d, "breach", None) is not None)
+            resumed = ck.load() if ck is not None else None
+            trk = tracker.for_run(d.boann_par_path, ny, nx, xll, yll, dx, d.z, d.valid, sim, saveint,
+                                  restart.frames_counted(resumed[4]) if resumed else 0)
         mass_f = open(root + ".mass", "w")
         mass_f.write("Time         Tstep      MinTstep   NumTsteps    Area         Vol         "
                      "Qin         Hds        Qout          Qerror         Verror       "
@@ -512,9 +520,6 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         br = getattr(d, "breach", None)
         if br is not None:
             br.open_pool(root, eng)
-        trk = None
-        if getattr(d, "boann_par_path", None):
-            trk = tracker.for_run(d.boann_par_path, ny, nx, xll, yll, dx, d.z, d.valid, sim, saveint)
 
         def track(tt):
             h = h_out()
@@ -562,12 +567,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 dis_f.flush()
         write_mass.last_err = 0.0
         write_mass.last_t = 0.0
-        ck = None
-        if getattr(d, "boann_par_path", None):
-            ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
-                                 breach=br is not None)
-        if ck is not None and ck.resume_path:
-            t, saved, rs, logs, tstate = ck.load()
+        if resumed:
+            t, saved, rs, logs, tstate = resumed
             restart.restore_arrays(a, saved)
             eng.win = tuple(rs["win"])
             (steps, min_dt, last_dt, mean_dt, next_mass, snap_k, next_snap, vol0, vin, vout, clip,

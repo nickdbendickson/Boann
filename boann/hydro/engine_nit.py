@@ -797,6 +797,14 @@ def _run(d, bk, progress, cancel, say):
 
     mass_f = dis_f = trk = None     # cleanup paths below must never see an unbound name
     try:
+        # the restart file and the NetCDF it counts are read, or refused, before a log is emptied
+        ck = resumed = None
+        if getattr(d, "boann_par_path", None):
+            ck = restart.for_run(d.boann_par_path, root, "nit", (nyc, nxc), m.real)
+            resumed = ck.load() if ck is not None else None
+            trk = tracker.for_run(d.boann_par_path, d.nyf, d.nxf, xll, yll, dxf,
+                                  m.dem[:d.nyf, :d.nxf], d.valid, sim, saveint,
+                                  restart.frames_counted(resumed[4]) if resumed else 0)
         mass_f = open(root + ".mass", "w")
         mass_f.write("Time         Tstep      MinTstep   NumTsteps    Area         Vol         "
                      "Qin         Hds        Qout          Qerror         Verror       "
@@ -863,11 +871,6 @@ def _run(d, bk, progress, cancel, say):
             mass_f.flush()
             last.update(t=tt, vin=tot["vin"], vout=tot["vout"], vrain=tot["vrain"], err=err)
 
-        trk = None
-        if getattr(d, "boann_par_path", None):
-            trk = tracker.for_run(d.boann_par_path, d.nyf, d.nxf, xll, yll, dxf,
-                                  m.dem[:d.nyf, :d.nxf], d.valid, sim, saveint)
-
         def track(tt):
             # depth on the fine grid; velocity = the coarse cell's face discharges over its mean
             # depth (volume / cell area), spread over its fine cells
@@ -887,10 +890,8 @@ def _run(d, bk, progress, cancel, say):
         t = 0.0
         mean_dt = d.dt_max
         last_prog = time.time()
-        ck = restart.for_run(d.boann_par_path, root, "nit", (nyc, nxc), m.real) \
-            if getattr(d, "boann_par_path", None) else None
-        if ck is not None and ck.resume_path:
-            t, saved, rs, logs, tstate = ck.load()
+        if resumed:
+            t, saved, rs, logs, tstate = resumed
             restart.restore_arrays(a, saved)
             snap_k, next_snap, next_mass, mean_dt, vol0 = (rs[k] for k in (
                 "snap_k", "next_snap", "next_mass", "mean_dt", "vol0"))
