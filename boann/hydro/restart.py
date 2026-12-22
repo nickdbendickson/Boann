@@ -34,6 +34,11 @@ def _sha(path):
     return h.hexdigest()
 
 
+def frames_counted(trk):
+    """The NetCDF frames a restart file's tracker state counts; 0 without any."""
+    return int(trk["scalars"][5]) if trk else 0
+
+
 class Checkpoints(object):
     """One run's restart files. engine: the solver's name; shape: its grid."""
 
@@ -88,21 +93,30 @@ class Checkpoints(object):
             self.next_t += self.interval
 
     def load(self):
-        """(t, arrays, state, logs, tracker state) of the restart file to resume from."""
+        """(t, arrays, state, logs, tracker state) of the restart file to resume from; None for a
+        run that starts afresh. An engine calls it before it opens a result file, so a restart
+        file that is refused touches none."""
         p = self.resume_path
+        if p is None:
+            return None
         if not os.path.isfile(p):
             raise RestartError("no restart file {}".format(p))
-        with np.load(p, allow_pickle=False) as z:
-            meta = json.loads(bytes(z["meta"]).decode())
-            for k in ("engine", "case_sha256", "shape", "precision", "boann_version"):
-                if meta.get(k) != self.meta[k]:
-                    raise RestartError("restart file {} is for a different {} ({} here, {} in "
-                                       "the file)".format(p, k.replace("_", " "), self.meta[k],
-                                                          meta.get(k)))
-            state = json.loads(bytes(z["state"]).decode())
-            arrays = {k[3:]: z[k].copy() for k in z.files if k.startswith("a__")}
-            logs = {k[5:]: bytes(z[k]).decode("utf-8") for k in z.files if k.startswith("log__")}
-            trk = {k[5:]: z[k].copy() for k in z.files if k.startswith("trk__")}
+        try:
+            with np.load(p, allow_pickle=False) as z:
+                meta = json.loads(bytes(z["meta"]).decode())
+                state = json.loads(bytes(z["state"]).decode())
+                arrays = {k[3:]: z[k].copy() for k in z.files if k.startswith("a__")}
+                logs = {k[5:]: bytes(z[k]).decode("utf-8") for k in z.files
+                        if k.startswith("log__")}
+                trk = {k[5:]: z[k].copy() for k in z.files if k.startswith("trk__")}
+        except Exception as e:                  # cut short, damaged or no restart file at all
+            raise RestartError("{} cannot be read as a restart file ({}: {})".format(
+                p, type(e).__name__, e))
+        for k in ("engine", "case_sha256", "shape", "precision", "boann_version"):
+            if meta.get(k) != self.meta[k]:
+                raise RestartError("restart file {} is for a different {} ({} here, {} in the "
+                                   "file)".format(p, k.replace("_", " "), self.meta[k],
+                                                  meta.get(k)))
         t = float(state["t"])
         if self.interval > 0:
             self.next_t = self.interval

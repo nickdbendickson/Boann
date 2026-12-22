@@ -18,14 +18,19 @@ that is trigger_duration_s or more earlier; it then forms exactly as a fixed sta
 would from that time. A breach whose level never gets there is never cut, and the run record
 says so (triggered_at_s null).
 
-With rain (or snowmelt) on the grid, only water joined to standing water counts (Boann 14.16.1,
-Watch): every cell is wet then, and until 14.16.1 the film on a dry crest, or on a higher abutment
-beside it, met the trigger with the pool well below. Standing water is DEEP_M deep, or half as deep
-as the bank is high where that is less, on ground no higher than the breach cells. A cell counts
-when it is standing water or when standing water near it stands above its bed and wet cells join
-the two, and its level is then no higher than that water's. So a trigger set below the crest waits
-until the river stands that deep beside the bank, and rain ponded that deep in a hollow of the
-crest is still taken for the pool. Without rain every wet cell at the breach counts, as before.
+Once rain or snowmelt falls on the grid every cell is wet, and until 14.16.1 the film on a dry
+crest, or on a higher abutment beside it, met the trigger with the pool well below. From then on
+only standing water counts (Watch): neighbouring cells with FILM_M or more of water, the surface of
+each above the bed of the other, make a body of water, and a body is standing water where it is
+DEEP_M deep or covers WIDE_M2. Its level is read where it reaches the breach cells or their
+neighbours, whatever their bed. A sheet of SHEET_M or more counts too when it joins a body that
+covers WIDE_M2 or is POOL_M deep, at a level no higher than that water's, so shallow overtopping of
+a wide crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the
+breach, a pond that wide or POOL_M deep near it that drains onto it, and rain ponded on its land
+side (for a trigger below the crest). Seen late or never: a sheet under SHEET_M, a shallow pool
+under WIDE_M2 (or WIDE_CELLS), and a flood under DEEP_M (POOL_M where no breach cell touches it)
+that runs down steps higher than it is deep. Before rain or melt falls every wet cell at the
+breach counts, as without it.
 
 After Shustikova (2020, PhD thesis, University of Bologna, ch. 4): a levee breach triggered by
 a threshold level held for a set duration. Unlike there, the notch still grows over
@@ -57,21 +62,35 @@ def watch_cells(rows, cols, valid):
     return flat // nx, flat % nx
 
 
-DEEP_M = 0.3            # m, standing water rather than a film or a trickle
-SHALLOW_M = 0.05        # m, and at a low bank never less than this
-NEAR_M, NEAR_CELLS = 50.0, 5    # how far from the breach cells it is looked for (the larger)
+FILM_M = 0.05           # m, a rain film or trickle is thinner
+DEEP_M = 0.3            # m, a body of water this deep is no puddle, however small
+WIDE_M2, WIDE_CELLS = 1000.0, 5     # nor is one that covers this (the larger)
+POOL_M = 1.0            # m, one this deep, or that wide, is followed over the sheet it runs onto
+SHEET_M = 0.01          # m, rain alone runs thinner than this over a crest
+NEAR_M, NEAR_CELLS = 200.0, 5   # how far from the breach cells a body is followed (the larger)
+
+
+def falls_from(series):
+    """The time (s) rain or melt starts to fall: (t, rate) knots, linear between; inf for never."""
+    if series is None:
+        return math.inf
+    t, v = (np.asarray(a, np.float64) for a in series)
+    k = np.nonzero(v > 0)[0]
+    return math.inf if not k.size else -math.inf if k[0] == 0 else float(t[k[0] - 1])
 
 
 class Watch:
     """The water level at the breach. rows, cols: the valid cells whose depth and bed surface()
-    wants: the breach cells and their neighbours and, with rain, the ground near them."""
+    wants: the breach cells and their neighbours and, with rain or melt (falling from time rain
+    on, falls_from), the ground near them."""
 
-    def __init__(self, rows, cols, valid, dx, rain):
+    def __init__(self, rows, cols, valid, dx, rain=math.inf):
         valid = np.asarray(valid, bool)
         ny, nx = valid.shape
         self.rows, self.cols = watch_cells(rows, cols, valid)
-        self.rain = bool(rain)
-        if not self.rain:
+        self.at = slice(None)                   # the cells whose level is read
+        self.rain = float(rain)
+        if self.rain == math.inf:
             return
         n = max(NEAR_CELLS, int(math.ceil(NEAR_M / float(dx))))
         near = np.zeros((ny, nx), bool)
@@ -82,37 +101,63 @@ class Watch:
         num[r + 1, c + 1] = np.arange(r.size)
         self.next_to = np.stack([num[r, c + 1], num[r + 2, c + 1],
                                  num[r + 1, c], num[r + 1, c + 2]])
-        self.at = num[self.rows + 1, self.cols + 1]             # the cells whose level is read
-        own = num[np.asarray(rows, np.int64) + 1, np.asarray(cols, np.int64) + 1]
-        self.own = own[own < r.size]                            # the breach cells
+        self.at = num[self.rows + 1, self.cols + 1]
+        self.wide = max(WIDE_CELLS, int(math.ceil(WIDE_M2 / float(dx) ** 2)))
         self.rows, self.cols = r, c
 
-    def surface(self, h, z):
-        """Highest water surface at the breach, with rain only of water joined to standing water;
-        -inf for none."""
+    def _bodies(self, h, z):
+        """(standing, large): True on the cells of standing water, and of the bodies of it that
+        cover WIDE_M2 or are POOL_M deep."""
+        n = h.size
+        cell = np.nonzero(h >= FILM_M)[0]
+        tag = np.full(n + 1, n, np.int64)
+        tag[cell] = cell
+        near = self.next_to[:, cell]
+        hh, zz = np.append(h, 0.0), np.append(z, np.inf)
+        eta = hh + zz
+        joined = (hh[near] >= FILM_M) & (eta[near] > zz[cell]) & (eta[cell] > zz[near])
+        near = np.where(joined, near, cell)
+        while cell.size:                        # number the bodies by their lowest cell
+            least = np.minimum(tag[near].min(axis=0), tag[cell])
+            new = tag.copy()
+            np.minimum.at(new, tag[cell], least)
+            while True:
+                hop = new[new]
+                if np.array_equal(hop, new):
+                    break
+                new = hop
+            if np.array_equal(new, tag):
+                break
+            tag = new
+        deepest = np.zeros(n + 1)
+        np.maximum.at(deepest, tag, hh)
+        large = (np.bincount(tag, minlength=n + 1) >= self.wide) | (deepest >= POOL_M)
+        standing = large | (deepest >= DEEP_M)
+        large[n] = standing[n] = False          # the cells of no body
+        return standing[tag[:-1]], large[tag[:-1]]
+
+    def surface(self, h, z, t=math.inf):
+        """Highest water surface at the breach at time t, once rain or melt falls only of standing
+        water and what runs from it; -inf for none."""
         h, z = np.asarray(h, np.float64), np.asarray(z, np.float64)
-        if not self.rain:
-            return surface(h, z)
-        top = float(z[self.own].max()) if self.own.size else float(z[self.at].max())
-        deep = min(max(0.5 * (top - float(z.min())), SHALLOW_M), DEEP_M)
-        wet = h > 0
-        eta = np.where(wet, z + h, -np.inf)
-        body = h >= deep
-        body[z > top] = False
-        body[self.at] |= h[self.at] >= DEEP_M
-        # spread its head over the wet cells it stands above, never rising on the way
-        head = np.append(np.where(body, eta, -np.inf), -np.inf)
-        took = np.nonzero(body)[0]
+        if t <= self.rain:
+            return surface(h[self.at], z[self.at])
+        eta = np.where(h > 0, z + h, -np.inf)
+        standing, large = self._bodies(h, z)
+        head = np.append(np.where(standing, eta, -np.inf), -np.inf)
+        # the large bodies' water over the sheet it stands above, its head never rising
+        took = np.nonzero(large)[0]
+        run = np.append(np.where(large, eta, -np.inf), -np.inf)
         while took.size:
             cell = np.unique(self.next_to[:, took])
             cell = cell[cell < h.size]
-            cell = cell[wet[cell]]
-            up = head[self.next_to[:, cell]].max(axis=0)
+            cell = cell[h[cell] >= SHEET_M]
+            up = run[self.next_to[:, cell]].max(axis=0)
             new = np.where(up > z[cell], np.minimum(up, eta[cell]), -np.inf)
-            more = new > head[cell]
+            more = new > run[cell]
             took = cell[more]
-            head[took] = new[more]
-        return float(head[self.at].max()) if self.at.size else -math.inf
+            run[took] = new[more]
+        return float(np.maximum(head, run)[self.at].max()) if self.at.size else -math.inf
 
 
 def surface(h, z):

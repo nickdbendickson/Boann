@@ -24,7 +24,7 @@ import re
 
 import numpy as np
 
-from . import outputs, restart
+from . import outputs
 
 DEFAULT_THRESHOLDS = (0.001, 0.3, 0.6)          # m
 DEFAULT_SAMPLEINT = 60.0                        # s
@@ -102,7 +102,7 @@ class Tracker(object):
     (for the water surface); valid: cells in the domain."""
 
     def __init__(self, par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, products,
-                 resume=False):
+                 resume=0):
         self.root = root
         self.ny, self.nx, self.xll, self.yll, self.dx = ny, nx, xll, yll, dx
         self.ytop = yll + ny * dx
@@ -310,16 +310,8 @@ class Tracker(object):
         self.point_rows = [list(r) for r in st["point_rows"]] if "point_rows" in st else []
         self.line_rows = [list(r) for r in st["line_rows"]] if "line_rows" in st else []
         if self.nc is not None:
-            n, held = int(sc[5]), self.nc.frames_held()
-            if held < n:                        # it left them as zeros until 14.16.1
-                was = "holds {}".format(held) if self.nc.resumed else "is not there"
-                self.abort()                    # drops the file when this run made it, only then
-                raise restart.RestartError(
-                    "the restart file counts {} NetCDF frames but {} {}: put the run's file back "
-                    "there, resume without the NetCDF product (--outputs), or run the case from "
-                    "the start".format(n, self.nc.path, was))
             self.next_frame = float(sc[4])
-            self.nc.nrec = n
+            self.nc.unfinish(int(sc[5]))
 
     # -- results -----------------------------------------------------------------------------
     def finish(self, root=None):
@@ -381,9 +373,10 @@ class Tracker(object):
         nc = getattr(self, "nc", None)
         if nc is None:
             return
+        nc._new = None                  # a file not made yet is never made
         f = getattr(nc, "f", None)
         if f is None:
-            return                      # already closed by finish(): the file is a real product
+            return                      # not made, or closed by finish(): a real product
         try:
             f.close()
         except OSError:
@@ -408,8 +401,9 @@ def _write_csv(path, cols, rows):
                              for k, v in enumerate(r)) + "\n")
 
 
-def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint):
-    """A Tracker when `boann run` asked for products (outputs.ACTIVE), else None."""
+def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint, frames=0):
+    """A Tracker when `boann run` asked for products (outputs.ACTIVE), else None. frames: the NetCDF
+    frames the restart file it resumes from counts (restart.frames_counted)."""
     if outputs.ACTIVE is None:
         return None
     from .deckio import read_par
@@ -420,9 +414,7 @@ def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint):
     needs = want & {"tif", "nc"} or par.get("pointfile") or par.get("flowlines")
     if not needs:
         return None
-    from . import restart
-    resume = bool(restart.RESUME or par.get("restartfile") not in (None, True, ""))
-    return Tracker(par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, want, resume)
+    return Tracker(par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, want, frames)
 
 
 def cell_velocity(qx, qy, h, depth=VEL_DEPTH):
