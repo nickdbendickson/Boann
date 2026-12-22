@@ -147,9 +147,29 @@ def write_asc(path, data, grid, fmt="%.3f", nodata=-9999.0):
 # ---------------------------------------------------------------------------------------------
 # time series
 
+def side_values(t, ts, vs, right, tol=0.0):
+    """The series (times ts, values vs) at time(s) t: np.interp, but where two or more knots lie
+    within tol of t (a sudden step) the value after the step (right) or before it. np.interp
+    itself gives the value after, so a line drawn to a step's time would ramp into the step."""
+    t = np.asarray(t, np.float64)
+    lo = np.searchsorted(ts, t - tol, "left")
+    hi = np.searchsorted(ts, t + tol, "right")
+    out = np.interp(t, ts, vs)
+    step = hi - lo > 1
+    if np.any(step):
+        k = np.where(step, hi - 1 if right else lo, 0)
+        out = np.where(step, np.asarray(vs, np.float64)[k], out)
+    return out
+
+
+def side_tol(t):
+    """How far a run may be from a knot and still count as on it (s), as the engines' event loops."""
+    return 1e-9 * max(1.0, abs(t))
+
+
 class Series:
     """A piecewise-linear time series, held at its end values outside its knots (spec, "Time
-    series, sources and step order")."""
+    series, sources and step order"). Two knots at one time are a sudden step there."""
 
     def __init__(self, name, t, v):
         self.name = name
@@ -164,6 +184,12 @@ class Series:
 
     def sample(self, t):
         return float(np.interp(float(t), self.t, self.v))
+
+    def ends(self, t0, t1):
+        """The values at the ends of [t0, t1] as seen from inside it: after a sudden step (two
+        knots at one time) at t0, before one at t1."""
+        return (float(side_values(t0, self.t, self.v, True, side_tol(t0))),
+                float(side_values(t1, self.t, self.v, False, side_tol(t1))))
 
     def sample_mid(self, t, dt):
         """The value at the step midpoint t + dt/2. With every step ending on a knot, this times

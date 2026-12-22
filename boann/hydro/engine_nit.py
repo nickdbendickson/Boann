@@ -804,7 +804,13 @@ def _run(d, bk, progress, cancel, say):
             resumed = ck.load() if ck is not None else None
             trk = tracker.for_run(d.boann_par_path, d.nyf, d.nxf, xll, yll, dxf,
                                   m.dem[:d.nyf, :d.nxf], d.valid, sim, saveint,
-                                  restart.frames_counted(resumed[4]) if resumed else 0)
+                                  restart.frame_sums(resumed[4]) if resumed else ())
+        if trk is not None:
+            try:                                # may stop on a flow line: before the logs open
+                trk.set_face_grid(nyc, nxc, dxc)
+            except BaseException:
+                trk.abort()
+                raise
         mass_f = open(root + ".mass", "w")
         mass_f.write("Time         Tstep      MinTstep   NumTsteps    Area         Vol         "
                      "Qin         Hds        Qout          Qerror         Verror       "
@@ -882,8 +888,8 @@ def _run(d, bk, progress, cancel, say):
             trk.sample(tt, m.fine_depth(m.eta()), upf(uc), upf(vc), faces=(qx, qy))
 
         if trk is not None:
-            trk.set_face_grid(nyc, nxc, dxc)
-            track(0.0)
+            if not resumed:
+                track(0.0)
         snap_k = 0
         next_snap = 0.0 if 0.0 < saveint <= sim else None
         next_mass = massint
@@ -910,8 +916,10 @@ def _run(d, bk, progress, cancel, say):
                 dis_f.seek(0)
                 dis_f.truncate()
                 dis_f.write(logs.get("discharge", ""))
-            if trk is not None and tstate:
-                trk.restore(tstate)
+            culvert_rows[:] = rs["culvert_rows"]
+            struct_rows[:] = rs["struct_rows"]
+            if trk is not None and not trk.restore(tstate, t):
+                track(t)
             say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
 
         def checkpoint(tt):
@@ -922,10 +930,12 @@ def _run(d, bk, progress, cancel, say):
                 logs["discharge"] = open(root + ".discharge", encoding="utf-8").read()
             ck.save(tt, a, {"snap_k": snap_k, "next_snap": next_snap, "next_mass": next_mass,
                             "mean_dt": mean_dt, "vol0": vol0, "tot": tot, "st": st, "last": last,
+                            "culvert_rows": culvert_rows, "struct_rows": struct_rows,
                             "losses": {"state": lo.state(), "t_next": loss_plan["t_next"]}
                             if lo is not None else None},
                     logs=logs, tracker=trk)
 
+        knots = np.concatenate([np.zeros(0)] + [np.asarray(ts, float) for ts, _v in d.series])
         while t < sim - 1e-9:
             if cancel and cancel():
                 raise Cancelled("cancelled")
@@ -969,12 +979,16 @@ def _run(d, bk, progress, cancel, say):
                     tot["loss"] += gross - out["vrain"]
                     tot["melt"] += mel * dxf * dxf
                 st["steps"] += out["steps"]
+                # a step cut to land on a knot or an event says nothing of the next one: keep the
+                # estimate, or the next batch runs past the rows due after it
+                mean_dt = max((out["t"] - t) / out["steps"],
+                              max(mean_dt, st["last_dt"]) if out["t"] >= t_event - 1e-9 or
+                              np.any(np.abs(knots - out["t"]) <= 1e-6) else 0.0)
                 st["min_dt"] = out["min_dt"] if st["min_dt"] is None else min(st["min_dt"],
                                                                               out["min_dt"])
                 st["last_dt"] = out["last_dt"]
                 st["hmax"] = max(st["hmax"], out["hmax"])
                 st["vmax"] = max(st["vmax"], out["vmax"])
-                mean_dt = (out["t"] - t) / out["steps"]
             elif out["t"] < t_event - 1e-6:
                 raise EngineError("Boann NIT made no progress at t = {:.1f} s".format(t))
             if not np.isfinite(out["t"]):
@@ -1117,6 +1131,8 @@ def _run(d, bk, progress, cancel, say):
                  for k in range(len(m.structures.rows))]
         stats["structures"] = stc.summary(m.structures, peaks, say)
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
+    if ck is not None:
+        stats["inputs_sha256"] = ck.inputs
     if trk is not None:
         stats.update(trk.finish(root))
     say("Boann NIT ({}, {}): r = {}, {} coarse cells ({}x fewer), {} steps, {:.2f} h in {:.1f} min; "

@@ -79,6 +79,7 @@ class Engine:
                               else ([0.0], [float(op)]))
                     gate_series[id(op)] = len(self.series)
                     self.series.append(("gate " + s.name, ts, vs))
+        self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0)
         n_values = sum(len(s[1]) for s in self.series)
         spec = getattr(backend, "spec", None)
         # each 2nd-order scheme needs its own layout: FV2 adds the previous-step state; DG2 stores
@@ -462,10 +463,12 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         ck = resumed = None
         if getattr(d, "boann_par_path", None):
             ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
-                                 breach=getattr(d, "breach", None) is not None)
+                                 breach=getattr(d, "breach", None) is not None,
+                                 options={"slope limiter": "on" if limiter else
+                                          "off (--no-limiter)"} if eng.is_dg2 else None)
             resumed = ck.load() if ck is not None else None
             trk = tracker.for_run(d.boann_par_path, ny, nx, xll, yll, dx, d.z, d.valid, sim, saveint,
-                                  restart.frames_counted(resumed[4]) if resumed else 0)
+                                  restart.frame_sums(resumed[4]) if resumed else ())
         mass_f = open(root + ".mass", "w")
         mass_f.write("Time         Tstep      MinTstep   NumTsteps    Area         Vol         "
                      "Qin         Hds        Qout          Qerror         Verror       "
@@ -480,7 +483,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         mean_dt = d.dt0
         next_mass = massint
         snap_k = 0
-        next_snap = 0.0 if saveint <= sim else None
+        skipped = 0.0
+        next_snap = 0.0 if 0.0 < saveint <= sim else None
         vol0 = volume()
         vin = vout = clip = vrain = 0.0
         qin = qout = 0.0
@@ -535,7 +539,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                        faces=(np.asarray(a["fxh"], np.float64).reshape(ny, nx + 1),
                               np.asarray(a["fyh"], np.float64).reshape(ny + 1, nx)))
 
-        if trk is not None:
+        if trk is not None and not resumed:
             track(0.0)
 
         culvert_rows = []
@@ -587,8 +591,11 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 dis_f.seek(0)
                 dis_f.truncate()
                 dis_f.write(logs.get("discharge", ""))
-            if trk is not None and tstate:
-                trk.restore(tstate)
+            culvert_rows[:] = rs["culvert_rows"]
+            skipped = rs["skipped"]
+            struct_rows[:] = rs["struct_rows"]
+            if trk is not None and not trk.restore(tstate, t):
+                track(t)
             say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
 
         def checkpoint(tt):
@@ -602,7 +609,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                             "next_snap": next_snap, "vol0": vol0, "vin": vin, "vout": vout,
                             "clip": clip, "vrain": vrain, "qin": qin, "qout": qout,
                             "batches": batches, "last_err": write_mass.last_err,
-                            "last_t": write_mass.last_t,
+                            "last_t": write_mass.last_t, "culvert_rows": culvert_rows,
+                            "struct_rows": struct_rows, "skipped": skipped,
                             "losses": {"state": lo.state(), "tot": loss_tot} if lo is not None
                             else None}, logs=logs, tracker=trk)
 
@@ -628,7 +636,12 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                         eng.set_rain_factor(f)
                     loss_tot["t_next"] = t_next
                 t_event = min(t_event, loss_tot["t_next"])
-            cut = False      # the clip_end flag; NOT the clipped-volume total `clip`
+            t_step = mfe.next_step(eng.steps, t)
+            t_event = min(t_event, t_step)
+            # the clip_end flag (NOT the clipped-volume total `clip`): a solver step ends on every
+            # sudden step of a series, so no solver step reads one side's value past it; and on an
+            # event so close before it that the solver step past the event could cross it
+            cut = t_step - t_event <= d.dt0
             if lo is not None and eng.is_dg2 and t_event == loss_tot["t_next"]:
                 # DG2 losses: the interval's last step ends on its end time, so run-on and return
                 # flow get the time they were planned for. FV1 keeps the first step past it (its
@@ -657,7 +670,10 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 mean_dt = out["t_local"] / out["steps"]
                 if br is not None:
                     br.note_in(out["vin"])
-            if cut and (t_event - t) - out["t_local"] <= 2e-3:
+            rest = (t_event - t) - out["t_local"]
+            if 0.0 < rest <= 2e-3:              # left unrun by the kernels
+                skipped += rest
+            if cut and rest <= 2e-3:
                 t = t_event
             else:
                 if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
@@ -725,7 +741,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
              "scheme": getattr(getattr(bk, "spec", None), "name", "fv"),
-             "steps": steps, "batches": batches, "sim_time_s": t,
+             "steps": steps, "batches": batches, "sim_time_s": t, "skipped_s": skipped,
              "wall_s": round(wall, 2), "cells": nx * ny, "injected_m3": vin, "outflow_m3": vout,
              # Boann 14.14.1: report the starting volume, so post_run never has to infer it from
              # the first .mass row -- an equation with no run-on term, which read a run-on run's
@@ -746,6 +762,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         stats["p1_tiles"] = int(np.count_nonzero(ton & 2))
     # where the time went (backends.Profile); timing only, no result depends on it
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
+    if ck is not None:
+        stats["inputs_sha256"] = ck.inputs
     if br is not None:
         stats["breach"] = br.stats()
     if lo is not None:

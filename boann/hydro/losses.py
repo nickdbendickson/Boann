@@ -95,6 +95,7 @@ import os
 
 import numpy as np
 
+from .bc9 import side_values
 from .deckio import EngineError, _load, _read_asc, _time_scale
 
 METHODS = ("scs", "greenampt", "none")
@@ -196,14 +197,17 @@ def degree_day_melt(ts, temp, ddf, tbase):
 
 def add_series(a, b):
     """The sum of two series (t, rate), each linear between its knots and held past its ends, on
-    the union of their knots (exact: the sum of two such series is linear between those knots).
-    Either may be None."""
+    the union of their knots (exact: the sum of two such series is linear between those knots). A
+    sudden step in either (two or more knots at one time) is one in the sum. Either may be None."""
     if a is None:
         return b
     if b is None:
         return a
     t = np.union1d(np.asarray(a[0], np.float64), np.asarray(b[0], np.float64))
-    return t, np.interp(t, a[0], a[1]) + np.interp(t, b[0], b[1])
+    left, right = (side_values(t, a[0], a[1], r) + side_values(t, b[0], b[1], r)
+                   for r in (False, True))
+    keep = np.stack([np.ones(t.size, bool), left != right], axis=1)
+    return np.repeat(t, 2)[keep.ravel()], np.stack([left, right], axis=1)[keep]
 
 
 def from_par(par, wd, shape, valid, has_rain=True):
@@ -328,15 +332,16 @@ def from_par(par, wd, shape, valid, has_rain=True):
 
 def rain_depth(ts, rate, t0, t1):
     """Depth (m) of a rain series (times s, rate m/s, linear between the times, held past the
-    ends) over [t0, t1]: the trapezoid sum over the knots inside."""
+    ends) over [t0, t1]: the trapezoid sum over the knots inside, each piece between its own
+    end values where the series steps."""
     if t1 <= t0:
         return 0.0
     ts = np.asarray(ts, np.float64)
     rate = np.asarray(rate, np.float64)
     inner = ts[(ts > t0) & (ts < t1)]
     tt = np.concatenate([[t0], inner, [t1]])
-    rr = np.maximum(np.interp(tt, ts, rate), 0.0)
-    return float(np.sum(0.5 * (rr[1:] + rr[:-1]) * np.diff(tt)))
+    before, after = (np.maximum(side_values(tt, ts, rate, r), 0.0) for r in (False, True))
+    return float(np.sum(0.5 * (before[1:] + after[:-1]) * np.diff(tt)))
 
 
 def scs_q(P, Ia, S):
