@@ -234,7 +234,7 @@ an uninterrupted run. The file records Boann's version, the solver, the grid and
 the case file, and is refused for anything else. Runs with a breach file do not write one.
 A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
 folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
-missing, short or laid out differently (Boann 14.16.1). Until a run finishes it, the file reads as
+missing, short or laid out differently (Boann 14.16.2). Until a run finishes it, the file reads as
 zero time steps with peak grids of no data.
 
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
@@ -904,7 +904,7 @@ breach may start, and the level is checked at `start_s`, `start_s + update_s`, .
 times the run already lands on). The level read is the highest water surface at the breach cells
 and their four neighbours, so it sees the pool against the embankment before it overtops; a level
 at the crest means "fail once overtopped". Once
-rain or snowmelt falls, only water joined to standing water counts (Boann 14.16.1): every cell is
+rain or snowmelt falls, only water joined to standing water counts (Boann 14.16.1, 14.16.2): every cell is
 wet then, and the film on a dry crest or abutment used to start the breach. Standing water lies
 within 200 m of the breach cells (5 cells if that is more) on ground no higher than they are. It is
 0.3 m deep; on ground 0.1 m or more lower than the breach cells, half as deep as that ground is low
