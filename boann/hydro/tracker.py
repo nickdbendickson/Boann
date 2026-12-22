@@ -39,6 +39,17 @@ def _num(par, key, default):
     return float(v)
 
 
+def _past(nxt, step, t):
+    """The first of nxt, nxt + step, ... past t. Added up one by one (the sample times rest on that
+    sum's rounding) but for a step so short that t is over ten thousand of them away."""
+    lim = t + 1e-9 * max(1.0, t)
+    if lim - nxt > 1e4 * step:
+        nxt += step * (math.floor((lim - nxt) / step) - 1.0)
+    while nxt <= lim:
+        nxt += step
+    return nxt
+
+
 def _path(base, v):
     return v if os.path.isabs(v) else os.path.join(base, v)
 
@@ -73,16 +84,19 @@ def read_lines(path):
         gj = json.loads(text)
         feats = gj.get("features", [gj]) if gj.get("type") == "FeatureCollection" else [gj]
         for i, ft in enumerate(feats):
-            g = ft.get("geometry", ft)
-            name = str((ft.get("properties") or {}).get("name") or "line{}".format(i + 1))
-            parts = [g["coordinates"]] if g["type"] == "LineString" else (
-                g["coordinates"] if g["type"] == "MultiLineString" else None)
-            if parts is None:
-                raise ValueError("{}: feature {} is a {}, not a line".format(path, i + 1,
-                                                                             g["type"]))
-            for j, part in enumerate(parts):
-                out.append((name if len(parts) == 1 else "{}_{}".format(name, j + 1),
-                            [(float(c[0]), float(c[1])) for c in part]))
+            try:
+                g = ft.get("geometry", ft)
+                name = str((ft.get("properties") or {}).get("name") or "line{}".format(i + 1))
+                parts = [g["coordinates"]] if g["type"] == "LineString" else (
+                    g["coordinates"] if g["type"] == "MultiLineString" else None)
+                if parts is None:
+                    raise ValueError("{}: feature {} is a {}, not a line".format(path, i + 1,
+                                                                                 g["type"]))
+                for j, part in enumerate(parts):
+                    out.append((name if len(parts) == 1 else "{}_{}".format(name, j + 1),
+                                [(float(c[0]), float(c[1])) for c in part]))
+            except (AttributeError, IndexError, KeyError, TypeError):
+                raise ValueError("{}: feature {} has no line geometry".format(path, i + 1))
         return out
     for k, line in enumerate(text.splitlines()):
         line = line.split("#", 1)[0].strip()
@@ -111,7 +125,8 @@ class Tracker(object):
         self.sim = float(sim)
         self.crs = outputs.case_crs(par, base)
         self.products = set(products)
-        self.dt = max(_num(par, "sampleint", DEFAULT_SAMPLEINT), 1e-6)
+        # 0 is no interval: the default (deckwords.unread says so in run.json)
+        self.dt = max(_num(par, "sampleint", 0.0) or DEFAULT_SAMPLEINT, 1e-6)
         self.thresholds = outputs.parse_list(par.get("arrival_depths"), DEFAULT_THRESHOLDS)
         self.next_t = 0.0
         self.t_prev = None
@@ -124,14 +139,27 @@ class Tracker(object):
         self.samples = 0
         self.gap_max = 0.0
         self.written = []
+        # point gauges and flow lines, read before the NetCDF: a bad file stops the run here, with
+        # no file open
+        self.points = []
+        if par.get("pointfile") not in (None, True, ""):
+            for name, x, y in read_points(_path(base, par["pointfile"])):
+                r, c = self._cell(x, y, "point " + name)
+                self.points.append((name, r, c))
+        self.point_rows = []
+        self.line_xy = []
+        if par.get("flowlines") not in (None, True, ""):
+            self.line_xy = read_lines(_path(base, par["flowlines"]))
+        self.set_face_grid(ny, nx, dx)
+        self.line_rows = []
         # NetCDF frames
         self.checkpointed = False       # True once a restart file of this run counts its frames
         self.nc = None
         if "nc" in self.products:
             si = float(saveint) if saveint and 0.0 < float(saveint) <= self.sim else None
-            # clamp to > 0 as sampleint is (self.dt): a deck ncint <= 0 would spin the frame loop
-            # (while t >= next_frame: next_frame += ncint) forever (Boann audit L7)
-            self.ncint = max(_num(par, "ncint", si or max(self.dt, self.sim / FRAME_TARGET)), 1e-6)
+            # over 0, as self.dt is, or the next frame would never come (Boann audit L7)
+            self.ncint = max(_num(par, "ncint", 0.0) or si or max(self.dt, self.sim / FRAME_TARGET),
+                             1e-6)
             self.next_frame = 0.0
             self.nc_path = root + "_results.nc"
             fixed = [(name, units, desc, None) for ext, name, units, desc in outputs.GRIDS
@@ -144,19 +172,6 @@ class Tracker(object):
                             ("v", "m/s", "velocity, north component", None)],
                 fixed_vars=fixed, resume=resume)
             self.nc_fixed = fixed
-        # point gauges
-        self.points = []
-        if par.get("pointfile") not in (None, True, ""):
-            for name, x, y in read_points(_path(base, par["pointfile"])):
-                r, c = self._cell(x, y, "point " + name)
-                self.points.append((name, r, c))
-        self.point_rows = []
-        # flow lines
-        self.line_xy = []
-        if par.get("flowlines") not in (None, True, ""):
-            self.line_xy = read_lines(_path(base, par["flowlines"]))
-        self.set_face_grid(ny, nx, dx)
-        self.line_rows = []
 
     # -- geometry ----------------------------------------------------------------------------
     def _cell(self, x, y, what):
@@ -258,8 +273,7 @@ class Tracker(object):
                             "wse": np.where(self.valid & (h > outputs.DRY), self.z + h, np.nan),
                             "u": np.where(self.valid, u, np.nan),
                             "v": np.where(self.valid, v, np.nan)})
-            while self.next_frame <= t + 1e-9 * max(1.0, t):
-                self.next_frame += self.ncint
+            self.next_frame = _past(self.next_frame, self.ncint, t)
         if self.points:
             row = [t]
             for _name, r, c in self.points:
@@ -277,8 +291,7 @@ class Tracker(object):
                 row.append((float(np.sum(xs * qx[xr, xc])) + float(np.sum(ys * qy[yr, yc])))
                            * self.fdx)
             self.line_rows.append(row)
-        while self.next_t <= t + 1e-9 * max(1.0, t):
-            self.next_t += self.dt
+        self.next_t = _past(self.next_t, self.dt, t)
 
     # -- restart files -----------------------------------------------------------------------
     def flush(self):
@@ -350,8 +363,10 @@ class Tracker(object):
             self.written.append(p)
         if self.nc is not None:
             fixed = {}
+            old = outputs.left_over(root, outputs.EARLIER)
             for ext, name, _u, _d in outputs.GRIDS:
-                if any(f[0] == name for f in self.nc_fixed) and os.path.isfile(root + ext):
+                if any(f[0] == name for f in self.nc_fixed) and os.path.isfile(root + ext) and \
+                        os.path.basename(root) + ext not in old:
                     g = outputs.read_grid(root + ext)[0]
                     if g.shape == (self.ny, self.nx):
                         fixed[name] = g

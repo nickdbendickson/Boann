@@ -327,6 +327,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     mfe.refuse_breach(deck, "sub-grid FV")
     mfe.refuse_levels(deck, "sub-grid FV")
     mfe.refuse_padaptive(deck, "sub-grid FV")
+    mfe.refuse_restart(deck, "sub-grid FV", "subfv", say)
     mfe.rough.refuse(deck, "Boann sub-grid FV")
     mfe.rough.refuse_visc(deck.par, "Boann sub-grid FV")
     try:
@@ -364,7 +365,7 @@ def _run(d, bk, progress, cancel, say):
     mean_dt = d.dt0
     next_mass = massint
     snap_k = 0
-    next_snap = 0.0 if saveint <= sim else None
+    next_snap = 0.0 if 0.0 < saveint <= sim else None
     vol0 = eng.volume()
     vin = vout = clip = 0.0
     qin = qout = 0.0

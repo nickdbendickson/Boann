@@ -57,9 +57,7 @@ PLAIN = ("breach", "bridge", "culvert", "dem", "friction", "gauge", "ice", "mann
          "rain", "reservoir", "roughness", "start", "structure", "units")
 PSEUDO = ("nscale", "qscale") + tuple(RES_KEYS)
 RES_PATH_KEYS = ("storage", "area", "inflow", "spillway", "tailwater")
-FILE_KEYS = ("demfile", "startfile", "manningfile", "bcifile", "bdyfile", "gaugefile",
-             "rainfall", "breachfile", "pointfile", "flowlines", "crs", "restartfile",
-             "reservoirfile", "culvertfile", "bridgefile", "breaklinefile", "breaklinedem")
+FILE_KEYS = deckwords.FILES
 
 
 class EnsembleError(RuntimeError):
@@ -251,6 +249,16 @@ def write_member(case, member, folder, leave=()):
     over = {k: v for k, v in member.items()
             if k != "name" and k not in PSEUDO and k not in leave}
     lines, seen = [], set()
+
+    def found(k, v):
+        """An input's path made absolute; a crs that is a code or WKT text stays as it is."""
+        if k not in FILE_KEYS or v in (None, True, "") or k == "crs" and (
+                outputs.is_crs_code(v) or not os.path.isfile(_abs(base, v))):
+            return v
+        p = _abs(base, v)
+        # a member's own value may also be given from its folder
+        return v if k in over and not os.path.exists(p) and \
+            os.path.exists(_abs(folder, v)) else p
     with open(case, encoding="utf-8-sig") as f:
         for line in f:
             body = line.split("#", 1)[0].strip()
@@ -264,12 +272,11 @@ def write_member(case, member, folder, leave=()):
             if k in over:
                 v = over[k]
                 seen.add(k)
-            elif k in FILE_KEYS and v and not (k == "crs" and outputs.is_crs_code(v)):
-                v = _abs(base, v)
-            lines.append([p[0], v])
+            lines.append([p[0], found(k, v)])
     for k, v in over.items():
         if k not in seen:
-            lines.append([k, v])
+            lines.append([k, found(k, v)])
+    now = {k.lower(): v for k, v in lines}      # the member's own files, not the case's
     ns = float(member.get("nscale", 1) or 1)
     qs = float(member.get("qscale", 1) or 1)
     if ns != 1.0:
@@ -281,20 +288,20 @@ def write_member(case, member, folder, leave=()):
                 out = os.path.join(folder, "member.n.asc")
                 _write_asc(out, np.where(g == nd, nd, g * ns), xll, yll, dx, fmt="%.6f")
                 ln[1] = out
-        if "fpfric" not in par and "manningfile" not in par:
+        if "fpfric" not in now and "manningfile" not in now:
             lines.append(["fpfric", repr(0.05 * ns)])
     if qs != 1.0:
-        bci = par.get("bcifile")
-        bdy = par.get("bdyfile")
+        bci = now.get("bcifile")
+        bdy = now.get("bdyfile")
         if not bci or not bdy:
             raise EnsembleError("qscale needs a bcifile with QVAR points and a bdyfile")
         qvar = set()
-        with open(_abs(base, bci), encoding="utf-8") as f:
+        with open(_abs(folder, bci), encoding="utf-8") as f:
             for line in f:
                 p = line.split()
                 if len(p) >= 5 and p[0].upper() == "P" and p[3].upper() == "QVAR":
                     qvar.add(p[4])
-        series = read_bdy(_abs(base, bdy))
+        series = read_bdy(_abs(folder, bdy))
         out = os.path.join(folder, "member.bdy")
         with open(out, "w", encoding="utf-8") as f:
             f.write("ensemble member {}\n".format(member["name"]))
@@ -308,15 +315,16 @@ def write_member(case, member, folder, leave=()):
                 ln[1] = out
     res = {k: v for k, v in member.items() if k in RES_KEYS}
     if res:
-        rf = par.get("reservoirfile")
+        rf = now.get("reservoirfile")
         if not rf:
             raise EnsembleError("{} need a case with a reservoirfile".format(", ".join(sorted(res))))
-        rf = _abs(base, rf)
+        rf = _abs(folder, rf)
         with open(rf, encoding="utf-8") as f:
             spec = json.load(f)
         rbase = os.path.dirname(rf)
         for k in RES_PATH_KEYS:                     # CSV paths stay right from the new folder
-            if isinstance(spec.get(k), str):
+            if isinstance(spec.get(k), str) and not (
+                    k == "tailwater" and spec[k].strip().lower() == "grid"):
                 spec[k] = _abs(rbase, spec[k])
         for k, v in res.items():
             table, key = RES_KEYS[k]

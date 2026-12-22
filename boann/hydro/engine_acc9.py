@@ -121,6 +121,8 @@ class Deck:
             raise EngineError("sim_time must be positive")
         self.dt_max = num("initial_tstep", 10.0)
         self.massint = num("massint", 300.0)
+        if not 0.0 < self.massint < math.inf:
+            self.massint = self.sim_time                        # 0: one row, at the end
         self.saveint = num("saveint", self.sim_time + 10.0)
         cfl = num("cfl", CFL_DEFAULT)
         self.alpha = min(cfl, CFL_MAX)

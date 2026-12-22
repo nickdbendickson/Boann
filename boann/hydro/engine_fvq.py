@@ -506,6 +506,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
         deck.qt_levels_path = os.path.join(os.path.dirname(os.path.abspath(par_path)),
                                            str(deck.par["qt_levels"]))
     refuse(deck)
+    mfe.refuse_restart(deck, "quadtree FV1", "fvq", say)
     try:
         bk = be.make_backend(backend, spec=be.FVQ_SPEC, log=say)
     except be.BackendError as e:
@@ -549,7 +550,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     mean_dt = d.dt0
     next_mass = massint
     snap_k = 0
-    next_snap = 0.0 if saveint <= sim else None
+    next_snap = 0.0 if 0.0 < saveint <= sim else None
     vol0 = eng.volume()
     vin = vout = clip = vrain = 0.0
     qin = qout = 0.0

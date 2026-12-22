@@ -53,7 +53,13 @@ document is the place that does.
   writes the NetCDF needs that file in the results folder, and stops without it. If the run before
   it wrote no NetCDF, the resume starts a new file, without the frames before the restart.
 - Restart: `restartint` / `restartfile` / `boann run --restart`. A resumed run is bit-for-bit the
-  uninterrupted one on the CPU build for the engines that support it.
+  uninterrupted one on the CPU build for the engines that support it (ACC, FV1, FV2, DG2, NIT). The
+  others stop on `restartfile` / `--restart` and warn that `restartint` does nothing; a reservoir
+  run of several passes (tailwater `"grid"`) cannot be resumed.
+- `saveint 0`: no depth snapshots; `massint 0`: one mass row, at the end; `restartint 0`: no restart
+  files; `sampleint 0` / `ncint 0`: the default, with a warning. Negative or not a number stops.
+- A reused results folder: files of the same `resroot` that the run did not write are named in
+  `run.json`'s `warnings` ("did not write") and are left where they are.
 - Products (`outputs` / `--outputs`): GeoTIFF, CSV, GeoJSON, NetCDF frames. Mass balance and
   non-finite volume errors are recorded as warnings in `run.json`.
 

@@ -481,7 +481,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         mean_dt = d.dt0
         next_mass = massint
         snap_k = 0
-        next_snap = 0.0 if saveint <= sim else None
+        next_snap = 0.0 if 0.0 < saveint <= sim else None
         vol0 = volume()
         vin = vout = clip = vrain = 0.0
         qin = qout = 0.0

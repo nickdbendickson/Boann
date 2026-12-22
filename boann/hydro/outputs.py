@@ -24,9 +24,12 @@ import math
 import os
 import re
 import struct
+import time
 import zlib
 
 import numpy as np
+
+from . import deckwords
 
 NODATA = -9999.0
 DRY = 0.001          # m: a cell holds water above this depth
@@ -35,6 +38,9 @@ TILE = 256
 # the products `boann run` asked for, while it runs (None otherwise): the engines' samplers
 # (tracker.py) only run when this is set, so a run from a plugin does no extra work
 ACTIVE = None
+# the result files there before that run (run_files), while it runs: none of them is its own until
+# it is written again (left_over)
+EARLIER = {}
 
 # what each engine result grid becomes: (extension, product name, units, description)
 GRIDS = (
@@ -57,9 +63,18 @@ DEFAULT_EXTENT_DEPTHS = (0.001, 0.3, 0.6, 1.0, 2.0, 3.0)                     # m
 DEFAULT_ARRIVAL_BANDS = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0, 48.0)     # h
 
 # the input-file keys of a case whose files are hashed into run.json
-INPUT_KEYS = ("demfile", "startfile", "manningfile", "bcifile", "bdyfile", "gaugefile",
-              "rainfall", "breachfile", "pointfile", "flowlines", "restartfile", "crs",
-              "reservoirfile")
+INPUT_KEYS = deckwords.FILES
+
+# the engine result grids and logs an external solver is checked against (cli.run)
+EXTERNAL_RESULT_EXTS = (".max", ".mass", ".maxVc", ".maxDV", ".inittm", ".maxtm", ".mxe", ".bed")
+
+# what follows the result name in the files a run writes: an engine's, then the products
+_RUN_FILE = re.compile(
+    r"\.(max|maxVc|maxDV|inittm|maxtm|mxe|mass|discharge|bed|pool|infil|swe|culvert|structure|"
+    r"coarse\.max|coarse\.inittm|ds\.max|ds\.mxe|reservoir\.csv)|-\d{4,}\.wd|"
+    r"_(" + "|".join(g[1] for g in GRIDS) + r"|hazard_arr)\.tif|"
+    r"_(arrival|duration|recession)_[-+.\de]+m\.tif|"
+    r"_results\.nc|_(mass|points|flowlines)\.csv|_(extent|arrival)\.geojson")
 
 
 # -- coordinate system -----------------------------------------------------------------------
@@ -911,6 +926,41 @@ def sha256(path, chunk=1 << 20):
     return h.hexdigest()
 
 
+def run_files(root):
+    """{name: (mtime, size)} of the files a run writes under this result name (another name's, as
+    run_2_results.nc beside run, are not among them), to tell later which a run left as they
+    were. A file whose clock is too coarse to show that (whole seconds, and new) is left out."""
+    folder, name = os.path.split(root)
+    out = {}
+    for n in os.listdir(folder) if os.path.isdir(folder) else ():
+        if n.startswith(name) and _RUN_FILE.fullmatch(n, len(name)):
+            try:
+                s = os.stat(os.path.join(folder, n))
+            except OSError:
+                continue
+            if s.st_mtime_ns % 10 ** 9 or abs(time.time() - s.st_mtime) > 3.0:
+                out[n] = (s.st_mtime_ns, s.st_size)
+    return out
+
+
+def left_over(root, earlier):
+    """The names in `earlier` (run_files before a run) that nothing has written since."""
+    now = run_files(root) if earlier else {}
+    return {n for n, was in (earlier or {}).items() if now.get(n) == was}
+
+
+def left_over_warning(names):
+    """The warning on files of an earlier run (left_over), its depth snapshots as one entry."""
+    wd = sorted(n for n in names if n.endswith(".wd"))
+    said = sorted(n for n in names if not n.endswith(".wd"))
+    if wd:
+        said.append(wd[0] if len(wd) == 1 else "{} to {} ({} snapshots)".format(
+            wd[0], wd[-1], len(wd)))
+    return ("the results folder holds output file(s) this run did not write ({}): they are left "
+            "over from an earlier run and are not this result -- clear the folder before a run, "
+            "or give the run a resroot of its own".format(", ".join(said)))
+
+
 def _file_entry(path, key=None):
     e = {"path": path, "bytes": os.path.getsize(path), "sha256": sha256(path)}
     if key:
@@ -1081,9 +1131,10 @@ def products_wanted(par, override=None):
 
 
 def post_run(par_path, stats, solver=None, products=None, command=None, started=None,
-             log=None):
+             log=None, earlier=None):
     """Write the standalone products of a finished run beside its result grids and return
-    run.json's dict. `products` overrides the case's outputs key."""
+    run.json's dict. `products` overrides the case's outputs key. earlier: run_files from before
+    the run, so that what an earlier run left there is named, not taken for this run's."""
     from .deckio import read_par
     say = log or (lambda m: None)
     par = read_par(par_path)
@@ -1095,9 +1146,13 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
     written = []
     grids = {}
     grid_errors = []
+    old = left_over(root, earlier)
+
+    def made(ext):
+        return os.path.isfile(root + ext) and os.path.basename(root) + ext not in old
     for ext, name, units, desc in GRIDS:
         p = root + ext
-        if os.path.isfile(p):
+        if made(ext):
             try:
                 grids[ext] = read_grid(p)
             except (OSError, ValueError, KeyError) as e:
@@ -1136,7 +1191,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         nc.close({n: grids[e][0] for e, n, _u, _d in fixed})
         written.append(out)
     mass_pct = None
-    if os.path.isfile(root + ".mass"):
+    if made(".mass"):
         v0 = stats.get("initial_volume_m3", stats.get("start_volume_m3"))
         # Boann 14.13.2: evaluate the log's water balance whatever the requested products, so a
         # bad balance is flagged even under --outputs none/asc. It used to be read only while
@@ -1204,10 +1259,22 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
                                       geojson="geojson" in want),
     }
     # Boann 14.16.0: the deck's words this run did not use (deckwords.py)
-    from . import deckwords
     run["warnings"] = list(run["warnings"]) + deckwords.unread(par, solver or stats.get("solver"))
     if grid_errors:
         run["warnings"] = list(run["warnings"]) + grid_errors
+    if stats.get("reservoir_passes_max", 1) > 1 and deckwords.wants(par, "restartint") and \
+            stats.get("reservoir_tailwater") == "grid":
+        run["warnings"] = list(run["warnings"]) + [
+            "the deck's restartint is of no use here: a run whose reservoir has tailwater \"grid\" "
+            "is made in several passes and cannot go on from a restart file"]
+    left = left_over(root, earlier)                 # again: the products are written now
+    # an input kept there (a startfile snapshot) is no surprise
+    left -= {os.path.basename(e["path"]) for e in run["inputs"]
+             if os.path.dirname(e["path"]) == os.path.dirname(root)}
+    if solver == "external":                        # cli.run has named the engine files
+        left -= {os.path.basename(root) + ext for ext in EXTERNAL_RESULT_EXTS}
+    if left:
+        run["warnings"] = list(run["warnings"]) + [left_over_warning(left)]
     if stats.get("losses"):
         run["losses"] = dict(stats["losses"])
         for k in ("rain_gross_m3", "loss_m3", "runon_m3", "melt_m3", "runon_subgrid"):
@@ -1220,7 +1287,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         run["sampling"] = {"sampleint_s": stats.get("sample_interval_s"),
                            "samples": stats.get("samples"),
                            "largest_gap_s": stats.get("sample_gap_max_s")}
-    if os.path.isfile(root + ".mass"):
+    if made(".mass"):
         m = read_mass(root + ".mass")
         if len(m):
             k = int(np.argmin(m[:, 2]))
@@ -1229,7 +1296,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
     engine_files = [root + ext for ext in (".max", ".maxVc", ".maxDV", ".inittm", ".maxtm",
                                            ".mxe", ".mass", ".discharge", ".bed", ".pool",
                                            ".coarse.max", ".coarse.inittm", ".infil", ".swe")
-                    if os.path.isfile(root + ext)]
+                    if made(ext)]
     run["outputs"] = [_file_entry(p) for p in engine_files + written]
     out = root + "_run.json"
     with open(out, "w", encoding="utf-8") as f:

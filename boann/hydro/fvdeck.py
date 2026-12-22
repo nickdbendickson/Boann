@@ -25,6 +25,7 @@ from . import structure as stc
 from . import deckio as bl
 from . import deckwords
 from . import losses
+from . import restart
 from . import roughness as rough
 
 EngineError = bl.EngineError
@@ -32,6 +33,7 @@ Cancelled = bl.Cancelled
 NODATA = bl.NODATA
 # the FV family's Courant number when the deck names none (their kernels cap it lower still)
 CFL_DEFAULT = 0.6
+EVENT_MIN = 0.01           # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
 
@@ -75,7 +77,11 @@ class Deck:
                 raise EngineError("the .par file's '{}' is not a number ({!r})".format(key, v))
         self.sim = num("sim_time", None)
         self.massint = num("massint", 300.0)
-        self.saveint = num("saveint", self.sim + 10.0)
+        self.saveint = num("saveint", self.sim + 10.0)          # 0: no snapshots
+        self._event_interval("massint", self.massint)
+        self._event_interval("saveint", self.saveint)
+        if not 0.0 < self.massint < math.inf:
+            self.massint = self.sim                             # 0: one row, at the end
         self.arr_depth = num("inittm_depth", 0.0)
         self.dt0 = float(par.get("initial_tstep", 10.0))
         n_def = num("fpfric", 0.05)
@@ -138,6 +144,8 @@ class Deck:
                 lo.grid_series(self.rain)
             elif not lo.runon:
                 self.losses = lo = None
+            if lo is not None:
+                self._event_interval("lossint", lo.lossint)
             if lo is not None and lo.runon:
                 lo.set_runon_cells(self.h0)
             if lo is not None and lo.returns and self.rain is None:
@@ -219,6 +227,15 @@ class Deck:
                 raise EngineError(str(e))
             except OSError as e:
                 raise EngineError("cannot read the structure file: {}".format(e))
+
+    @staticmethod
+    def _event_interval(key, v):
+        """Stop on an interval too short to step to: the kernels leave the last millisecond before
+        an event unrun, so with an event every millisecond the time passed and no water moved."""
+        if 0.0 < v < EVENT_MIN:
+            raise EngineError("the .par file's '{}' is {:g} s: the shock-capturing solvers and "
+                              "sub-grid FV stop on each one and need {:g} s or more".format(
+                                  key, v, EVENT_MIN))
 
     def _points(self, b, dx):
         """Point inflows: one series per .bdy name (m3/s per cell = q * dx), in the order the
@@ -353,6 +370,18 @@ def refuse_rain(deck, engine):
     if getattr(deck, "rain", None) is not None:
         raise EngineError("the .par file asks for rainfall ('rainfall'), which Boann's {} engine "
                           "does not add yet; run it with Boann ACC, NIT, FV1, FV2 or DG2".format(engine))
+
+
+def refuse_restart(deck, engine, solver, say):
+    """The quadtree solvers and sub-grid FV have no restart files: stop a run that is to go on from
+    one rather than start it afresh, and say now, not at its end, that restartint does nothing."""
+    if restart.RESUME or deck.par.get("restartfile") not in (None, True, ""):
+        raise EngineError("Boann's {} engine cannot go on from a restart file yet. Remove "
+                          "restartfile to run the case from the start, or use the ACC, FV1, FV2, "
+                          "DG2 or NIT engine.".format(engine))
+    note = deckwords.restart_note(deck.par, solver)
+    if note:
+        say("note: " + note)
 
 
 def refuse_culverts(deck, engine):

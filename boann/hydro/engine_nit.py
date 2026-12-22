@@ -805,6 +805,12 @@ def _run(d, bk, progress, cancel, say):
             trk = tracker.for_run(d.boann_par_path, d.nyf, d.nxf, xll, yll, dxf,
                                   m.dem[:d.nyf, :d.nxf], d.valid, sim, saveint,
                                   restart.frames_counted(resumed[4]) if resumed else 0)
+        if trk is not None:
+            try:                                # may stop on a flow line: before the logs open
+                trk.set_face_grid(nyc, nxc, dxc)
+            except BaseException:
+                trk.abort()
+                raise
         mass_f = open(root + ".mass", "w")
         mass_f.write("Time         Tstep      MinTstep   NumTsteps    Area         Vol         "
                      "Qin         Hds        Qout          Qerror         Verror       "
@@ -882,7 +888,6 @@ def _run(d, bk, progress, cancel, say):
             trk.sample(tt, m.fine_depth(m.eta()), upf(uc), upf(vc), faces=(qx, qy))
 
         if trk is not None:
-            trk.set_face_grid(nyc, nxc, dxc)
             track(0.0)
         snap_k = 0
         next_snap = 0.0 if 0.0 < saveint <= sim else None

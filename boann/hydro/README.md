@@ -108,6 +108,11 @@ separate polygons; every ring is simple) in the case's own coordinates, named in
 member. The NetCDF names its CRS with WKT, built in for WGS 84 / NAD83 geographic and their UTM
 zones, or taken from the `crs` key's WKT or .prj.
 
+A run in a folder that already holds results of the same `resroot` writes over the files it makes
+and leaves the rest (it deletes nothing). The ones it did not write are an earlier run's: `run.json`'s
+`warnings` and the console name them, and none goes into this run's products or its list of outputs.
+A resumed run goes on in its own files and says nothing.
+
 ## Units and the coordinate system (Boann 12.5.0, more .prj texts 13.5.1, the deck's declaration 14.1.0)
 
 Boann computes in SI and reads every number of a case as SI: the DEM's cell size and heights in
@@ -172,6 +177,20 @@ without a quadtree), a word given twice (the last line counts), and a deck run w
 a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, `qscale` or a `res_` key, and `ensemble.json`'s `warnings` name the deck's unused words, the
 members file's other columns, and an ensemble whose members all came out the same.
 
+**0 for an interval.** An interval in the deck is in seconds of simulated time. A negative one, or
+one that is not a number, stops the run; 0 means:
+
+| Word | 0 | Left out |
+|---|---|---|
+| `saveint` | no depth snapshots (`-NNNN.wd`) | no snapshots |
+| `massint` | one row of `<resroot>.mass`, at the end of the run | 300 s |
+| `restartint` | no restart files | no restart files |
+| `sampleint` | the default, with a warning in `run.json` | 60 s |
+| `ncint` | the default, with a warning in `run.json` | `saveint`, else about 96 frames |
+
+FV1, FV2, DG2, `fvq` and `subfv` stop their time step on every `saveint`, `massint` and `lossint`, so
+they need 0.01 s or more there.
+
 **The deck's declaration (Boann 14.1.0, the DEM unit contract).** `z_units` and `xy_units` in the
 `.par` (`[domain] z_units` / `xy_units` in a TOML case) say what the DEM's heights and coordinates
 are in. `metres` runs. A feet unit (`feet`, `ft`, `US survey feet` and the like) stops `boann run`
@@ -235,7 +254,11 @@ every that many simulated seconds (written whole, then renamed, so a crash never
 file). `boann run CASE --restart results/run.restart.npz` (or `restartfile` in the case) picks the
 run up there: the result files, the logs and the time-sampled products are byte for byte those of
 an uninterrupted run. The file records Boann's version, the solver, the grid and the SHA-256 of
-the case file, and is refused for anything else. Runs with a breach file do not write one.
+the case file, and is refused for anything else. Runs with a breach file do not write one. Sub-grid
+FV and the quadtree solvers (`accq`, `fvq`) have no restart files: they stop on `restartfile` or
+`--restart`, and say on the console and in `run.json` that `restartint` does nothing. A reservoir
+case with tailwater `"grid"` is run in several passes, which write over the restart file, so it
+cannot be resumed either (`passes` 1 can).
 A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
 folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
 missing, short or laid out differently (Boann 14.16.2). If the run before it wrote no NetCDF there is
@@ -245,7 +268,8 @@ zero time steps with peak grids of no data.
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
 case file. `nscale` multiplies every Manning n (fpfric and the manningfile grid), `qscale` every
-QVAR inflow series; any other key replaces that case key. Then, with every member weighted the
+QVAR inflow series; any other key replaces that case key. Input files, the case's and a member's own,
+are read from the case's folder. Then, with every member weighted the
 same:
 
 | File | What it holds |
