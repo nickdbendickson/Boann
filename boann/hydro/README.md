@@ -926,8 +926,9 @@ never where the water stays under these depths, in three:
   than the water is deep (0.25 m of water on 20 m cells: slopes over about 1.2 %). Each step then counts
   as a body of its own, however large the flood is.
 
-List every cell the notch has to cut, from the river side of the crest to its land side: only listed
-cells are lowered, and those on the river side meet the pool itself, which avoids most late starts.
+List every cell higher than `invert_final_m` that the notch has to cut: the crest and the slopes on
+both sides of it. Only listed cells are lowered, with no warning for one left out. Those on the river
+side meet the pool itself, which avoids most late starts.
 Look in `run.json`: it warns when a trigger never fired. For the third case use smaller cells, or a breach
 without a trigger that starts at a set time.
 
