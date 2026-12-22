@@ -978,14 +978,14 @@ inline SRM mf_crest(float zL, float hL, float zR, float hR, float zc, float g) {
 // most critical flow over a broad crest; FV1's mf_crest_cap, byte for byte.
 #define MF_CREST_C 1.7046f
 #define MF_CREST_M 0.67f
-inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc) {
+inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc, float wc) {
     float eu = fmax(etaL, etaR), ed = fmin(etaL, etaR);
     float sg = etaL > etaR ? 1.0f : -1.0f;
     if (!(eu > zc) || fl.h * sg <= 0.0f) {
         return fl;
     }
     float H = eu - zc, Hd = ed - zc;
-    float w = MF_CREST_C * H * sqrt(H);
+    float w = (wc < 0.0f ? -wc : MF_CREST_C) * H * sqrt(H);   // wc < 0: the line's own C is -wc
     if (Hd > MF_CREST_M * H) {
         float s = Hd / H;
         w = w * fmin(1.0f, s * sqrt(1.0f - s) / (MF_CREST_M * sqrt(1.0f - MF_CREST_M)));
@@ -998,6 +998,18 @@ inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc) {
         fl.mt *= r;
     }
     return fl;
+}
+
+// the push a capped crest face owes its upstream cell, on a line with its own C only (wc < 0). The
+// cap scales the whole momentum flux, its pressure too, by |q| / |q0|; the stopped part of the
+// water still leans on the crest, so without this the next cell piles up and the pool behind it
+// stands too low (C 1.2 gave the level of 1.43 on 2 m cells). 0 at the default C.
+inline float mf_crest_push(float q0, float q, float etaL, float etaR, float zc, float wc, float g) {
+    if (!(wc < 0.0f) || !(fabs(q0) > fabs(q))) {
+        return 0.0f;
+    }
+    float H = fmax(etaL, etaR) - zc;
+    return (1.0f - fabs(q) / fabs(q0)) * 0.5f * g * H * H;
 }
 
 
@@ -1548,6 +1560,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                 float sel = mf_sx(Uh, l, h0l), ser = mf_sx(Uh, rr, h0r);
                 float zl = z[l], zr = z[rr];
                 // a breakline crest above both beds: a step, not a resolved slope (mf_zfind)
+                float pL = 0.0f, pR = 0.0f;   // an own-C crest's push in the bed terms
                 uint zo = mf_zfind(ser_q, ok[l], f, 0u, p);
                 float zc = zo != 0xFFFFFFFFu ? ser_q[zo + 2u] : MF_NOCREST;
                 bool crest = zc > fmax(zl, zr);
@@ -1580,7 +1593,10 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                     uL = mf_vel(Uhu[3u * l], h0l);  vL = mf_vel(Uhv[3u * l], h0l);
                     uR = mf_vel(Uhu[3u * rr], h0r); vR = mf_vel(Uhv[3u * rr], h0r);
                     fl = mf_hllc(hLs, uL, vL, hRs, uR, vR, g);
-                    fl = mf_crest_cap(fl, zl + h0l, zr + h0r, zc);
+                    float q0 = fl.h;
+                    fl = mf_crest_cap(fl, zl + h0l, zr + h0r, zc, ser_q[zo + 3u]);
+                    float pu = mf_crest_push(q0, fl.h, zl + h0l, zr + h0r, zc, ser_q[zo + 3u], g);
+                    if (fl.h > 0.0f) { sc.bL += pu; pL = pu; } else { sc.bR += pu; pR = pu; }
                     fs[f] = sc.bL;          fs[xfn + f] = sc.bR;
                     fs[2u * xfn + f] = sc.bL; fs[3u * xfn + f] = sc.bR;
                 } else {
@@ -1603,6 +1619,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                         BF bf = mf_bridge_cap(ser_q, bo, zl + h0l, zr + h0r,
                                               crest ? zc : fmax(zl, zr), hLs,
                                               hRs, vL, vR, g, fl, 0.0f, 0.0f, h0l, h0r, uL, uR);
+                        if (bf.h != fl.h) { bf.bL -= pL; bf.bR -= pR; }   // the cap has the push
                         fl.h = bf.h; fl.mn = bf.mn; fl.mt = bf.mt;
                         fs[f] += bf.bL;
                         fs[xfn + f] += bf.bR;
@@ -1668,6 +1685,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                 float h0u = Uh[3u * u], h0d = Uh[3u * d];
                 float seu = mf_sy(Uh, u, h0u), sed = mf_sy(Uh, d, h0d);
                 float zu = z[u], zd = z[d];
+                float pL = 0.0f, pR = 0.0f;   // an own-C crest's push in the bed terms
                 uint zo = mf_zfind(ser_q, ok[u], f, 1u, p);
                 float zc = zo != 0xFFFFFFFFu ? ser_q[zo + 2u] : MF_NOCREST;
                 bool crest = zc > fmax(zu, zd);
@@ -1698,7 +1716,10 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                     nU = mf_vel(Uhv[3u * u], h0u); tU = mf_vel(Uhu[3u * u], h0u);
                     nD = mf_vel(Uhv[3u * d], h0d); tD = mf_vel(Uhu[3u * d], h0d);
                     fl = mf_hllc(hUs, nU, tU, hDs, nD, tD, g);
-                    fl = mf_crest_cap(fl, zu + h0u, zd + h0d, zc);
+                    float q0 = fl.h;
+                    fl = mf_crest_cap(fl, zu + h0u, zd + h0d, zc, ser_q[zo + 3u]);
+                    float pu = mf_crest_push(q0, fl.h, zu + h0u, zd + h0d, zc, ser_q[zo + 3u], g);
+                    if (fl.h > 0.0f) { sc.bL += pu; pL = pu; } else { sc.bR += pu; pR = pu; }
                     fs[yb + f] = sc.bL;          fs[yb + yfn + f] = sc.bR;
                     fs[yb + 2u * yfn + f] = sc.bL; fs[yb + 3u * yfn + f] = sc.bR;
                 } else {
@@ -1718,6 +1739,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                         BF bf = mf_bridge_cap(ser_q, bo, zu + h0u, zd + h0d,
                                               crest ? zc : fmax(zu, zd), hUs,
                                               hDs, tU, tD, g, fl, 0.0f, 0.0f, h0u, h0d, nU, nD);
+                        if (bf.h != fl.h) { bf.bL -= pL; bf.bR -= pR; }   // the cap has the push
                         fl.h = bf.h; fl.mn = bf.mn; fl.mt = bf.mt;
                         fs[yb + f] += bf.bL;
                         fs[yb + yfn + f] += bf.bR;
@@ -2025,7 +2047,7 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
             atomic_fetch_max_explicit((device atomic_uint*)(st + S_WNEXT), as_type<uint>(wm),
                                       memory_order_relaxed);
         }
-        if (wet) {
+        if (rmin != 0xffffffffu) {   // any wet cell in the group, not only this first one
             atomic_fetch_min_explicit((device atomic_uint*)(st + S_RMIN), rmin, memory_order_relaxed);
             atomic_fetch_max_explicit((device atomic_uint*)(st + S_RMAX), rmax, memory_order_relaxed);
             atomic_fetch_min_explicit((device atomic_uint*)(st + S_CMIN), cmin, memory_order_relaxed);

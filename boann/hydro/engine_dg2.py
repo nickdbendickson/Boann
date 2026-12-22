@@ -28,7 +28,9 @@ from .engine_fv import Deck, Engine, EngineError, Cancelled  # noqa: F401
 from .engine_fv import run_par as _run_par_fv
 
 NAME = "Boann, discontinuous Galerkin 2nd order (RKDG2, on the GPU via Metal)"
-VERSION = "0.11.0"    # 0.11.0 (Boann 14.15.0): p-adaptivity (`padaptive`): full DG2 (p1) at wave fronts and active inflows / structures, first order (p0, slopes held at 0) on the calm interior, riding on the dry-tile skip; off by default, no result moves without the word.
+VERSION = "0.12.0"    # 0.12.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
+# was: VERSION = "0.11.1"    # 0.11.1 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
+# was: VERSION = "0.11.0"    # 0.11.0 (Boann 14.15.0): p-adaptivity (`padaptive`): full DG2 (p1) at wave fronts and active inflows / structures, first order (p0, slopes held at 0) on the calm interior, riding on the dry-tile skip; off by default, no result moves without the word.
 # was: VERSION = "0.10.0"    # 0.10.0 (Boann 14.9.0): weirs, roads, gates and pumps (structurefile; FV1's mf_structure / mf_pump byte-for-byte; new input, no existing result moves).
 # was: 0.9.0 (Boann 14.8.0): rainfall (rainfall; into each cell's element average, FV1's rule) and its losses (losses.py); new input, no existing result moves.
 # was: 0.8.0 (Boann 14.6.0): Wu eddy viscosity (visc wu; k_viscn/viscf/visca_dg2), ice cover and depth-varying n, off by default.

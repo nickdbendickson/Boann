@@ -311,7 +311,8 @@ inline uint a9_bface(device const real* ser_ab, uint f, uint axis, constant Para
 // cells, so water crosses the face only above it, with the face's flow depth measured from it. The
 // cells keep their own ground (storage does not change). Block of A9_ZBLK reals per crest face at
 // ser_ab[p.zbase], sorted by key = 2 f + axis stored as hi, lo (base 4096): key hi, key lo, crest,
-// pad. The face's west / north cell carries ok bit A9_OK_CX (x face) or A9_OK_CY (y face).
+// then 0 or, below 0, minus the line's own weir coefficient (breakline.py weir_c; above 0: a
+// structure, see below). The face's west / north cell carries ok bit A9_OK_CX (x face) or A9_OK_CY (y face).
 #define A9_ZBLK 4u
 
 // ser_ab offset of crest face (f, axis)'s entry; A9_NOFACE when it has none
@@ -434,14 +435,14 @@ inline real a9_structure(device const real* ser_ab, uint zo, real qn, real qo, r
 // form). The cap never raises a discharge or turns one round.
 #define A9_CREST_C RL(1.7046)
 #define A9_CREST_M RL(0.67)
-inline real a9_crest_cap(real qn, real etaL, real etaR, real zf) {
+inline real a9_crest_cap(real qn, real etaL, real etaR, real zf, real wc) {
     const real eu = a9_max(etaL, etaR), ed = a9_min(etaL, etaR);
     const real sg = etaL > etaR ? RL(1.0) : RL(-1.0);
     if (!(eu > zf) || qn * sg <= RL(0.0)) {
         return qn;
     }
     const real H = eu - zf, Hd = ed - zf;
-    real w = A9_CREST_C * H * sqrt(H);
+    real w = (wc < RL(0.0) ? -wc : A9_CREST_C) * H * sqrt(H);   // wc < 0: the line's own C is -wc
     if (Hd > A9_CREST_M * H) {
         const real s = Hd / H;
         w = w * a9_min(RL(1.0), s * sqrt(RL(1.0) - s) /
@@ -975,7 +976,8 @@ kernel void k_faces(A9_ARGS) {
                     qn = a9_structure(ser_ab, zo, qn, qx[f], z[L] + h[L], z[R] + h[R], z[L], z[R],
                                       st[S_TMID], p);
                 } else if (zf > a9_max(z[L], z[R])) {
-                    qn = a9_crest_cap(qn, z[L] + h[L], z[R] + h[R], zf);
+                    qn = a9_crest_cap(qn, z[L] + h[L], z[R] + h[R], zf,
+                                      zo != A9_NOFACE ? ser_ab[zo + 3u] : RL(0.0));
                 }
             }
         } else {
@@ -1031,7 +1033,8 @@ kernel void k_faces(A9_ARGS) {
                     qn = a9_structure(ser_ab, zo, qn, qy[f], z[L] + h[L], z[R] + h[R], z[L], z[R],
                                       st[S_TMID], p);
                 } else if (zf > a9_max(z[L], z[R])) {
-                    qn = a9_crest_cap(qn, z[L] + h[L], z[R] + h[R], zf);
+                    qn = a9_crest_cap(qn, z[L] + h[L], z[R] + h[R], zf,
+                                      zo != A9_NOFACE ? ser_ab[zo + 3u] : RL(0.0));
                 }
             }
         } else {
