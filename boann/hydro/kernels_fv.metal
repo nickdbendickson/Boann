@@ -311,7 +311,8 @@ inline SRM mf_srm(float zL, float hL, float zR, float hR, float mL, float mR, fl
 // bed terms 1/2 g (h^2 - h*^2) on each side. A lake below the crest meets a wall (h* = 0); a lake
 // above it stays at rest (equal h* on both sides). The surface reconstruction (mf_srm) is not used
 // on a crest face: a crest is a step, not a resolved slope. Block of MF_ZBLK floats per crest face
-// at ser_q[p.zbase], sorted by key = 2 f + axis (hi, lo, base 4096), then the crest and a pad. The
+// at ser_q[p.zbase], sorted by key = 2 f + axis (hi, lo, base 4096), then the crest and 0
+// (below 0: minus the line's own weir coefficient, mf_crest_cap; above 0: a structure). The
 // face's west / north cell carries ok bit 32 (x face) or 64 (y face).
 #define MF_OK_CX 32u
 #define MF_OK_CY 64u
@@ -410,14 +411,14 @@ inline F3 mf_hllc(float hL, float hnL, float htL, float hR, float hnR, float htR
 // flux, so it stays at rest.
 #define MF_CREST_C 1.7046f
 #define MF_CREST_M 0.67f
-inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc) {
+inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc, float wc) {
     float eu = fmax(etaL, etaR), ed = fmin(etaL, etaR);
     float sg = etaL > etaR ? 1.0f : -1.0f;
     if (!(eu > zc) || fl.h * sg <= 0.0f) {
         return fl;
     }
     float H = eu - zc, Hd = ed - zc;
-    float w = MF_CREST_C * H * sqrt(H);
+    float w = (wc < 0.0f ? -wc : MF_CREST_C) * H * sqrt(H);   // wc < 0: the line's own C is -wc
     if (Hd > MF_CREST_M * H) {
         float s = Hd / H;
         w = w * fmin(1.0f, s * sqrt(1.0f - s) / (MF_CREST_M * sqrt(1.0f - MF_CREST_M)));
@@ -430,6 +431,18 @@ inline F3 mf_crest_cap(F3 fl, float etaL, float etaR, float zc) {
         fl.mt *= r;
     }
     return fl;
+}
+
+// the push a capped crest face owes its upstream cell, on a line with its own C only (wc < 0). The
+// cap scales the whole momentum flux, its pressure too, by |q| / |q0|; the stopped part of the
+// water still leans on the crest, so without this the next cell piles up and the pool behind it
+// stands too low (C 1.2 gave the level of 1.43 on 2 m cells). 0 at the default C.
+inline float mf_crest_push(float q0, float q, float etaL, float etaR, float zc, float wc, float g) {
+    if (!(wc < 0.0f) || !(fabs(q0) > fabs(q))) {
+        return 0.0f;
+    }
+    float H = fmax(etaL, etaR) - zc;
+    return (1.0f - fabs(q) / fabs(q0)) * 0.5f * g * H * H;
 }
 
 
@@ -1287,6 +1300,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                 float vL = mf_vel(hv[l], h[l]);
                 float uR = mf_vel(hu[rr], h[rr]);
                 float vR = mf_vel(hv[rr], h[rr]);
+                float pL = 0.0f, pR = 0.0f;   // an own-C crest's push in the bed terms
                 uint zo = mf_zfind(ser_q, ok[l], f, 0u, p);
                 float zc = zo != 0xFFFFFFFFu ? ser_q[zo + 2u] : MF_NOCREST;
                 bool crest = zc > fmax(zl, zr);
@@ -1309,7 +1323,10 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                                           ser_t, p);
                     fl.h = sf2.h; fl.mn = sf2.mn; fl.mt = sf2.mt; s.bL = sf2.bL; s.bR = sf2.bR;
                 } else if (crest) {
-                    fl = mf_crest_cap(fl, zl + h[l], zr + h[rr], zc);
+                    float q0 = fl.h;
+                    fl = mf_crest_cap(fl, zl + h[l], zr + h[rr], zc, ser_q[zo + 3u]);
+                    float pu = mf_crest_push(q0, fl.h, zl + h[l], zr + h[rr], zc, ser_q[zo + 3u], g);
+                    if (fl.h > 0.0f) { s.bL += pu; pL = pu; } else { s.bR += pu; pR = pu; }
                 }
                 bxL = s.bL;
                 bxR = s.bR;
@@ -1319,6 +1336,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                         BF bf = mf_bridge_cap(ser_q, bo, zl + h[l], zr + h[rr],
                                               crest ? zc : fmax(zl, zr), s.sL,
                                               s.sR, vL, vR, g, fl, bxL, bxR, h[l], h[rr], uL, uR);
+                        if (bf.h != fl.h) { bf.bL -= pL; bf.bR -= pR; }   // the cap has the push
                         fl.h = bf.h; fl.mn = bf.mn; fl.mt = bf.mt; bxL = bf.bL; bxR = bf.bR;
                     }
                 }
@@ -1370,6 +1388,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                 float tU = mf_vel(hu[u], h[u]);
                 float nD = mf_vel(hv[d], h[d]);
                 float tD = mf_vel(hu[d], h[d]);
+                float pL = 0.0f, pR = 0.0f;   // an own-C crest's push in the bed terms
                 uint zo = mf_zfind(ser_q, ok[u], f, 1u, p);
                 float zc = zo != 0xFFFFFFFFu ? ser_q[zo + 2u] : MF_NOCREST;
                 bool crest = zc > fmax(zu, zd);
@@ -1392,7 +1411,10 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                                           ser_t, p);
                     fl.h = sf2.h; fl.mn = sf2.mn; fl.mt = sf2.mt; s.bL = sf2.bL; s.bR = sf2.bR;
                 } else if (crest) {
-                    fl = mf_crest_cap(fl, zu + h[u], zd + h[d], zc);
+                    float q0 = fl.h;
+                    fl = mf_crest_cap(fl, zu + h[u], zd + h[d], zc, ser_q[zo + 3u]);
+                    float pu = mf_crest_push(q0, fl.h, zu + h[u], zd + h[d], zc, ser_q[zo + 3u], g);
+                    if (fl.h > 0.0f) { s.bL += pu; pL = pu; } else { s.bR += pu; pR = pu; }
                 }
                 byU = s.bL;
                 byD = s.bR;
@@ -1402,6 +1424,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                         BF bf = mf_bridge_cap(ser_q, bo, zu + h[u], zd + h[d],
                                               crest ? zc : fmax(zu, zd), s.sL,
                                               s.sR, tU, tD, g, fl, byU, byD, h[u], h[d], nU, nD);
+                        if (bf.h != fl.h) { bf.bL -= pL; bf.bR -= pR; }   // the cap has the push
                         fl.h = bf.h; fl.mn = bf.mn; fl.mt = bf.mt; byU = bf.bL; byD = bf.bR;
                     }
                 }

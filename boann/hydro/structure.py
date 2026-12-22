@@ -341,18 +341,21 @@ def load(path, grid, z, par, wd, fine_grid=None):
 
 def crest_pack(crest, placed, nx, series_index, zshift=0.0):
     """(block, ok_bits): the crest-face block of breakline.kernel_pack with the structure faces
-    in it (word 3 = 1 + the structure's row; 0 for a plain breakline face), then SBLK reals per
-    structure row: kind (1 weir, 2 gate), C, Cc, Cs, n, opening series index (gate), w (the
-    structure's share of each face), pad. series_index(value_or_series) -> the kernel series index of a gate's opening."""
+    in it (word 3 = 1 + the structure's row; for a plain breakline face 0, or minus its own weir
+    coefficient), then SBLK reals per structure row: kind (1 weir, 2 gate), C, Cc, Cs, n, opening
+    series index (gate), w (the structure's share of each face), pad.
+    series_index(value_or_series) -> the kernel series index of a gate's opening."""
     rows = []
     bits = []
+    crest = bl.CrestFaces(crest)
     merged = {k: (v, -1) for k, v in crest.items()}
     if placed is not None:
         for k, v in placed.faces.items():
             merged[k] = v
     for (ax, f), (zc, row) in merged.items():
         hi, lo = divmod(2 * f + ax, int(bl.KEY_BASE))
-        rows.append([hi, lo, (zc - zshift) if zc > NO_SILL else NO_SILL, float(row + 1)])
+        rows.append([hi, lo, (zc - zshift) if zc > NO_SILL else NO_SILL,
+                     float(row + 1) if row >= 0 else crest.word((ax, f))])
         L, _R = bl.face_cells((ax, f), nx)
         bits.append((L, bl.OK_CX if ax == 0 else bl.OK_CY))
     rows.sort(key=lambda r: r[0] * bl.KEY_BASE + r[1])
