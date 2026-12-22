@@ -257,97 +257,110 @@ def _level(z, h, cells, rain=0.0, dx=1.0):
     return w.surface(h[w.rows, w.cols], z[w.rows, w.cols])
 
 
-def test_breach_trigger_with_rain_reads_water_joined_to_standing_water():
-    none = -float("inf")
+NONE = -float("inf")
+
+
+def test_breach_trigger_with_rain_reads_standing_water_at_the_breach():
     # one section across a bank, columns: pool, face, crest (3 cells), face, ground
     z = np.array([[8.0, 11.0, 12.0, 12.0, 12.0, 10.0, 8.0]])
     crest = [(0, 3)]                                     # the middle of a wide crest is listed
     pool = np.full(z.shape, 0.02)
     pool[0, :2] = 3.5, 0.5
-    assert _level(z, pool, crest) == none                         # pool at 11.5, rain on the crest
-    assert abs(_level(z, pool, crest, rain=float("inf")) - 12.02) < 1e-9       # no rain: every wet cell
+    assert _level(z, pool, crest) == NONE                         # pool at 11.5, rain on the crest
+    assert abs(_level(z, pool, crest, rain=float("inf")) - 12.02) < 1e-9    # no rain: any wet cell
+    assert abs(_level(z, pool, [(0, 2)]) - 11.5) < 1e-9           # the pool against the breach cell
     over = pool.copy()
     over[0, :5] = 4.2, 1.2, 0.18, 0.14, 0.1                       # overtopping: read on the crest
     assert abs(_level(z, over, crest) - 12.18) < 1e-9
-    # a crest that rises by less than the film from cell to cell is no ladder for the pool: its
-    # head comes no higher than its own surface
-    up = np.array([[8.0, 11.49, 11.505, 11.52, 11.535, 11.55, 11.565]])
-    wet = np.full(up.shape, 0.02)
-    wet[0, 0] = 3.5
-    assert _level(up, wet, [(0, 5)]) == none
-    # a stream above the crest on the abutment, two cells off, is not the pool
-    side = np.array([[9.0, 9.0, 9.0], [11.0, 12.0, 11.0], [13.0, 13.0, 13.0], [13.5, 13.5, 13.5]])
-    hs = np.full(side.shape, 0.01)
-    hs[0], hs[3] = 1.0, 0.6
-    assert _level(side, hs, [(1, 1)]) == 10.0
-    hs[2] = 0.02                            # nor is a film on the higher neighbour
-    assert _level(side, hs, [(1, 1)]) == 10.0
-    hs[2] = 0.4                             # but 0.3 m on a neighbour counts at any height
-    assert abs(_level(side, hs, [(1, 1)]) - 13.4) < 1e-9
-    side[2], hs[2] = 14.0, 0.02             # a stream the higher neighbour is not above, either
-    assert _level(side, hs, [(1, 1)]) == 10.0
-    # deep water on the breach cells themselves
-    assert abs(_level(z, [[3.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0]], crest) - 12.5) < 1e-9
+    # a small body counts from 0.3 m deep, on the crest or on a higher neighbour, and not below it
+    for bed in (12.0, 13.0):
+        zz = np.where(np.arange(7) == 2, bed, z)
+        for depth, level in ((0.29, NONE), (0.3, bed + 0.3)):
+            h = np.where(np.arange(7) == 2, depth, 0.02) * np.ones(z.shape)
+            assert abs(_level(zz, h, crest) - level) < 1e-9 or _level(zz, h, crest) == level
     # NoData beside the pool, breach cells to the grid's edge, dry ground
     edge = np.array([[np.nan, 8.0, 12.0]])
     assert _level(edge, [[0.0, 2.0, 0.01]], [(0, 2)]) == 10.0
-    assert _level(z, np.zeros(z.shape), crest) == none
+    assert _level(z, np.zeros(z.shape), crest) == NONE
 
 
-def test_breach_trigger_with_rain_reads_shallow_water_beside_a_low_bank():
-    none = -float("inf")
-
-    def bank(river, crest, land, depth, over=0.01, film=0.01, dx=10.0, shore=8, ny=5):
-        """River side `shore` cells wide, a crest cell, the land side."""
+def test_breach_trigger_with_rain_reads_shallow_water_that_is_wide():
+    def bank(river, crest, land, depth, over=0.01, film=0.01, dx=10.0, shore=8, ny=5, ends=0.0):
+        """River side `shore` cells wide, a crest cell (`ends` higher at both ends), land side."""
         z = np.tile(np.r_[np.full(shore, river), crest, np.full(6, land)], (ny, 1))
+        z[[0, -1], shore] += ends
         h = np.full(z.shape, film)
         h[:, :shore], h[:, shore] = depth, over
         return _level(z, h, [(r, shore) for r in range(ny)], dx=dx)
-    # the ground beside the bank is 0.15 m below the crest and the land side 4 m: overtopping counts
-    assert abs(bank(11.85, 12.0, 8.0, 0.20, 0.05) - 12.05) < 1e-9
-    assert abs(bank(11.85, 12.0, 8.0, 0.14) - 11.99) < 1e-9       # below the crest: its own level
-    assert bank(11.85, 12.0, 8.0, 0.07) == none                   # under half the bank: a film
-    assert abs(bank(11.6, 12.0, 11.6, 0.25) - 11.85) < 1e-9       # half of 0.4 m is enough
-    assert bank(11.6, 12.0, 11.6, 0.15) == none
-    assert bank(9.0, 12.0, 9.0, 0.25) == none                     # 0.3 m, not half of 3 m
-    assert abs(bank(9.0, 12.0, 9.0, 0.35) - 9.35) < 1e-9
-    assert bank(11.88, 12.0, 8.0, 0.045, film=0.045) == none      # 0.06 m: a film
-    # the same water over 40 m2 is a rut of the crest; joined to 0.3 m of water it is the river
-    assert bank(11.85, 12.0, 8.0, 0.20, 0.05, dx=1.0) == none
+    for land in (8.0, 11.85):
+        for ends in (0.0, 0.6):                 # neither the land side nor a higher end matters
+            assert abs(bank(11.85, 12.0, land, 0.20, 0.05, ends=ends) - 12.05) < 1e-9 + ends
+            assert abs(bank(11.85, 12.0, land, 0.14, ends=ends) - 11.99) < 1e-9
+    assert abs(bank(9.0, 12.0, 8.0, 0.05) - 9.05) < 1e-9
+    assert bank(9.0, 12.0, 8.0, 0.049) == NONE                    # a film
+    # the same water over 40 m2 is a puddle; joined to 0.3 m of water it is the river
+    assert bank(11.85, 12.0, 8.0, 0.20, 0.02, dx=1.0) == NONE
     z = np.array([[11.0] + [11.85] * 4 + [12.0, 8.0]])
-    h = np.array([[1.05] + [0.2] * 4 + [0.05, 0.01]])
+    h = np.array([[1.05] + [0.2] * 4 + [0.02, 0.01]])
     assert abs(_level(z, h, [(0, 5)]) - 12.05) < 1e-9
-    # a wide crest, listed on its land side: the overtopping sheet carries the pool's level
-    z = np.array([[8.0] * 4 + [12.0] * 12 + [8.0] * 4])
-    h = np.array([[4.1] * 4 + [0.1 - 0.005 * k for k in range(12)] + [0.02] * 4])
-    assert abs(_level(z, h, [(0, 15)], dx=10.0) - 12.05) < 1e-9
-    # patches in a random field are numbered as a flood fill numbers them
+    # five cells at least, however large they are
+    assert bank(11.85, 12.0, 8.0, 0.2, 0.02, dx=30.0, shore=4, ny=1) == NONE
+    assert abs(bank(11.85, 12.0, 8.0, 0.2, 0.02, dx=30.0, shore=5, ny=1) - 12.05) < 1e-9
+
+
+def test_breach_trigger_with_rain_follows_a_wide_body_over_a_thin_sheet():
+    def level(z, h, col):                       # the section over three rows, breach in the middle
+        return _level(np.tile(z, (3, 1)), np.tile(h, (3, 1)), [(1, col)], dx=10.0)
+    # a crest 120 m wide, listed on its land side, a sheet under 0.05 m over it
+    z = np.array([[8.0] * 12 + [12.0] * 12 + [8.0] * 4])
+    sheet = 0.045 - 0.003 * np.arange(12)
+    h = np.r_[np.full(12, 4.05), sheet, np.full(4, 0.01)][None]
+    assert abs(level(z, h, 23) - (12.0 + sheet[10])) < 1e-9
+    h[0, :12] = 3.9                             # the pool under the crest: the sheet is rain
+    assert level(z, h, 23) == NONE
+    # the head never rises: a crest climbing by less than the film a cell is no ladder
+    up = np.r_[np.full(12, 8.0), 11.99 + 0.015 * np.arange(8)][None]
+    h = np.r_[np.full(12, 4.0), np.full(8, 0.02)][None]
+    assert level(up, h, 18) == NONE
+    # so is a small pool from 1 m deep, not a shallower one
+    z = np.array([[11.0, 12.0, 12.0, 12.0, 12.0, 8.0]])
+    for deep, want in ((1.04, 12.02), (0.99, NONE)):
+        h = np.array([[deep, 0.03, 0.02, 0.02, 0.02, 0.01]])
+        got = _level(np.where(z == 11.0, 12.04 - deep, z), h, [(0, 3)])
+        assert got == want or abs(got - want) < 1e-9
+    # a hollow beside the crest, 0.35 m deep and small, drains over it in a film: no pool
+    z = np.array([[8.0] * 12 + [12.0, 12.0, 12.0, 11.85, 12.0]])
+    h = np.r_[np.full(12, 1.0), 0.01, 0.01, 0.02, 0.35, 0.02][None]
+    assert level(z, h, 13) == NONE
+
+
+def test_breach_trigger_numbers_bodies_as_a_flood_fill_does():
     rng = np.random.default_rng(3)
     for _ in range(20):
-        z = np.full((14, 17), 11.0)
-        z[7, 8] = 12.0
-        h = np.where(rng.random(z.shape) < 0.55, 0.4 * (rng.random(z.shape) < 0.03) + 0.28, 0.01)
-        z = np.where(z < 12.0, 11.5, z)
+        z = 11.0 + rng.choice([0.0, 0.1, 0.4], (14, 17), p=[0.6, 0.3, 0.1])
+        h = np.where(rng.random(z.shape) < 0.62, 0.2 * rng.random(z.shape) + 0.05, 0.01)
+        h[rng.random(z.shape) < 0.03] = 0.35
         w = btr.Watch([7], [8], np.ones(z.shape, bool), 9.0, 0.0)      # wide: 13 cells
-        got = w._standing(h.ravel(), z.ravel()).reshape(z.shape)
-        some = (h >= 0.3) | ((h >= 0.25) & (z < 12.0))      # the crest itself needs 0.3 m
-        want, seen = np.zeros(z.shape, bool), np.zeros(z.shape, bool)
+        standing, wide = (a.reshape(z.shape) for a in w._bodies(h.ravel(), z.ravel()))
+        some, eta, seen = h >= 0.05, z + h, np.zeros(z.shape, bool)
         for r, c in zip(*np.nonzero(some)):
             if seen[r, c]:
                 continue
-            patch, todo = [], [(r, c)]
+            body, todo = [], [(r, c)]
             seen[r, c] = True
             while todo:
-                a, b = todo.pop()
-                patch.append((a, b))
-                for p in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
-                    if 0 <= p[0] < 14 and 0 <= p[1] < 17 and some[p] and not seen[p]:
+                q = todo.pop()
+                body.append(q)
+                for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    p = (q[0] + a, q[1] + b)
+                    if (0 <= p[0] < 14 and 0 <= p[1] < 17 and some[p] and not seen[p]
+                            and eta[p] > z[q] and eta[q] > z[p]):
                         seen[p] = True
                         todo.append(p)
-            if len(patch) >= 13 or max(h[p] for p in patch) >= 0.3:
-                for p in patch:
-                    want[p] = True
-        assert w.wide == 13 and np.array_equal(got, want)
+            for p in body:
+                assert wide[p] == (len(body) >= 13)
+                assert standing[p] == (len(body) >= 13 or max(h[q] for q in body) >= 0.3)
+        assert w.wide == 13 and not standing[~some].any()
 
 
 def test_breach_trigger_is_read_as_without_rain_until_rain_falls():
@@ -367,6 +380,22 @@ def test_breach_trigger_is_read_as_without_rain_until_rain_falls():
                                 (0.0, 5.0, False)):
             tr, _o = _rain_run(kind, case, rain, melt)
             assert (tr["triggered_at_s"] is not None) == met, (kind, rain, melt, tr)
+
+
+def test_breach_trigger_with_rain_sees_a_low_bank_overtopped_whatever_the_crest_ends():
+    """Ground 0.2 m under a 12 m crest whose listed ends climb to 12.6 m, the land side 4 m lower:
+    the pool 0.05 m over the crest is met at once with rain on as without it, on every solver
+    (rules that took the bank's height from the ground or crest around it missed this)."""
+    _need_cpu_build()
+    z, h, cells, pool, spec, sim = _case(start_s=0.0, trigger_level_m=12.0)
+    z = z.copy()
+    z[1:-1, 1:8], z[1:-1, 9:-1] = 11.8, 8.0
+    z[[1, 2, 9, 10], 8] = 12.6, 12.2, 12.2, 12.6
+    h = np.where(h > 0, 0.25, h)
+    for kind in RAIN_KINDS:
+        for mm_h in (0.0, 5.0):
+            tr, _o = _rain_run(kind, (z, h, cells, pool, spec, sim), mm_h)
+            assert tr["triggered_at_s"] == 0.0, (kind, mm_h, tr)
 
 
 def test_breach_trigger_below_the_riverside_ground_fires():

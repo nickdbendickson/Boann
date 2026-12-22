@@ -903,22 +903,22 @@ Without `trigger_level_m` nothing changes. With it, `start_s` becomes the earlie
 breach may start, and the level is checked at `start_s`, `start_s + update_s`, ... (the bed-update
 times the run already lands on). The level read is the highest water surface at the breach cells
 and their four neighbours, so it sees the pool against the embankment before it overtops; a level
-at the crest means "fail once overtopped". Once
-rain or snowmelt falls, only water joined to standing water counts (Boann 14.16.1, 14.16.2): every cell is
-wet then, and the film on a dry crest or abutment used to start the breach. Standing water lies
-within 200 m of the breach cells (5 cells if that is more) on ground no higher than they are. It is
-0.3 m deep; on ground 0.1 m or more lower than the breach cells, half as deep as that ground is low
-will do where the water covers 1000 m2 and 5 cells or joins water 0.3 m deep.
-Water 0.3 m deep on a cell beside the breach cells counts at any height. A cell counts when it is
-standing water, or when standing water stands above its bed and wet cells join the two. What that
-costs, with rain or melt only: a trigger below the crest waits until the river stands that deep
-beside the bank; a trigger at the crest can come late where the ground beside the bank is less than
-0.1 m below it, or is a strip under 1000 m2; and rain ponded 0.3 m deep in a hollow of the crest, or
-of an abutment the breach cells climb, is still taken for the pool. List the crest cells in the breach
-file: a river whose bed is higher than every breach cell (only the land-side toe listed) is not seen
-until it is 0.3 m deep beside them. The breach starts at the
-first check where the level has stood at or above `trigger_level_m` for `trigger_duration_s`
-(resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start
+at the crest means "fail once overtopped".
+
+Once rain or snowmelt starts to fall every cell is wet, and the film on a dry crest or abutment used
+to start the breach. From then on only standing water counts (Boann 14.16.2). Neighbouring cells with
+0.05 m of water or more, the surface of each above the bed of the other, make a body of water; it is
+standing water where it is 0.3 m deep or covers 1000 m2 (and 5 cells), counted within 200 m of the
+breach cells (5 cells if that is more). Its level is read where it reaches the breach cells or their
+neighbours, whatever their bed. A body that covers 1000 m2 or is 1 m deep is also followed over the wet
+cells it runs onto, at a level that never rises on the way, so a thin sheet over a wide crest is seen. This errs to
+an early start in three cases: rain ponded 0.3 m deep in a hollow at the breach, a pond of 1000 m2 or
+more, or 1 m deep, within 200 m that drains onto it, and, for a trigger below the crest, rain ponded on the land
+side. It errs to a late one for pools under 1000 m2: until the water is 0.3 m deep somewhere, and,
+if it is under 1 m deep there, until it stands 0.05 m deep at the breach.
+
+The breach starts at the first check where the level has stood at or above `trigger_level_m` for
+`trigger_duration_s` (resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start
 breach from that time. A check that falls on `sim_time` counts in every solver (the FV family
 makes it after its last step). A level never reached leaves the bed alone; the run record's breach entry
 (FV family) or `breach_trigger` (ACC family) gives `triggered_at_s` (null when never met) and the

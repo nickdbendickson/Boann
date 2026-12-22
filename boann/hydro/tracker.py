@@ -400,8 +400,9 @@ def _write_csv(path, cols, rows):
                              for k, v in enumerate(r)) + "\n")
 
 
-def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint):
-    """A Tracker when `boann run` asked for products (outputs.ACTIVE), else None."""
+def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint, frames=0):
+    """A Tracker when `boann run` asked for products (outputs.ACTIVE), else None. frames: the NetCDF
+    frames the restart file it resumes from counts (restart.frames_counted)."""
     if outputs.ACTIVE is None:
         return None
     from .deckio import read_par
@@ -412,9 +413,7 @@ def for_run(par_path, ny, nx, xll, yll, dx, z, valid, sim, saveint):
     needs = want & {"tif", "nc"} or par.get("pointfile") or par.get("flowlines")
     if not needs:
         return None
-    from . import restart
-    resume = restart.frames_counted(par_path, par) if "nc" in want else 0
-    return Tracker(par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, want, resume)
+    return Tracker(par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, want, frames)
 
 
 def cell_velocity(qx, qy, h, depth=VEL_DEPTH):

@@ -627,8 +627,12 @@ def _run(d, bk, progress, cancel, say):
     if d.breach is not None and 0.0 in bed_times:
         apply_bed(0.0)
     eng.observe0()
+    # the restart file is read, or refused, before a result is opened
+    ck = restart.for_run(d.par_path, root, "acc9", (d.ny, d.nx), eng.real,
+                         breach=d.breach is not None)
+    resumed = ck.load() if ck is not None else None
     trk = tracker.for_run(d.par_path, d.ny, d.nx, d.xll, d.yll, d.dx, d.z, d.valid, d.sim_time,
-                          d.saveint)
+                          d.saveint, restart.frames_counted(resumed[4]) if resumed else 0)
 
     def track(t):
         h = h_now()
@@ -682,10 +686,8 @@ def _run(d, bk, progress, cancel, say):
     next_mass = d.massint if d.massint > 0 else math.inf
     ei = 0
     qin = qout = lastdt = 0.0
-    ck = restart.for_run(d.par_path, root, "acc9", (d.ny, d.nx), eng.real,
-                         breach=d.breach is not None)
-    if ck is not None and ck.resume_path:
-        t, saved, rs, _logs, tstate = ck.load()
+    if resumed:
+        t, saved, rs, _logs, tstate = resumed
         restart.restore_arrays(bk.arrays, saved)
         eng.win = tuple(rs["win"]) if rs["win"] is not None else None
         next_mass, qin, qout, lastdt = rs["next_mass"], rs["qin"], rs["qout"], rs["lastdt"]

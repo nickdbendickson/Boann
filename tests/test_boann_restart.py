@@ -295,3 +295,54 @@ def test_boann_restart_frames_outlive_a_kill_and_a_cancel_at_the_rename():
         assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_restart_refused_leaves_every_result_as_it_was():
+    """A resume that is refused (another solver, a damaged file, the NetCDF gone) leaves the
+    finished run's folder byte for byte: its NetCDF, also when the restart file counts none of
+    its frames, and its .mass and .discharge logs."""
+    _need_cpu_build()
+
+    def folder(d):
+        out = {}
+        for name in sorted(os.listdir(d)):
+            with open(os.path.join(d, name), "rb") as f:
+                out[name] = f.read()
+        return out
+    tmp = tempfile.mkdtemp(prefix="boann_restart_refused_")
+    try:
+        for solver, other in (("acc", "fv"), ("fv", "acc"), ("nit", "acc")):
+            _a, b = _pair(tmp, solver)
+            res = os.path.join(tmp, solver, "B", "results")
+            ck = os.path.join(res, "run.restart.npz")
+            files = {}
+            for kind, products in (("counts", "all"), ("none", "csv")):
+                cli.run(b, solver=solver, backend="cpu", quiet=True, products=products)
+                files[kind] = os.path.join(tmp, solver, kind + ".npz")
+                shutil.copy(ck, files[kind])
+            with open(files["none"], "rb") as f:
+                blob = bytearray(f.read())
+            for name, data in (("cut", blob[:len(blob) // 2]), ("text", b"not a restart file")):
+                files[name] = os.path.join(tmp, solver, name + ".npz")
+                with open(files[name], "wb") as f:
+                    f.write(data)
+            nc = os.path.join(res, "run_results.nc")
+            for kind, run_as, said in (("none", other, "different engine"),
+                                       ("cut", solver, "cannot be read"),
+                                       ("text", solver, "cannot be read"),
+                                       ("counts", solver, "is not there")):
+                if kind == "counts":
+                    os.remove(nc)
+                was = folder(res)
+                try:
+                    cli.run(b, solver=run_as, backend="cpu", quiet=True, products="all",
+                            restart_from=files[kind])
+                except cli.CliError as e:
+                    assert said in str(e), (solver, kind, e)
+                else:
+                    raise AssertionError((solver, kind, "was not refused"))
+                now = folder(res)
+                changed = [k for k in set(was) | set(now) if was.get(k) != now.get(k)]
+                assert not changed, (solver, kind, changed)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -458,6 +458,14 @@ def _run(d, bk, progress, cancel, say, limiter=False):
 
     mass_f = dis_f = br = trk = None     # cleanup paths below must never see an unbound name
     try:
+        # the restart file and the NetCDF it counts are read, or refused, before a log is emptied
+        ck = resumed = None
+        if getattr(d, "boann_par_path", None):
+            ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
+                                 breach=getattr(d, "breach", None) is not None)
+            resumed = ck.load() if ck is not None else None
+            trk = tracker.for_run(d.boann_par_path, ny, nx, xll, yll, dx, d.z, d.valid, sim, saveint,
+                                  restart.frames_counted(resumed[4]) if resumed else 0)
         mass_f = open(root + ".mass", "w")
         mass_f.write("Time         Tstep      MinTstep   NumTsteps    Area         Vol         "
                      "Qin         Hds        Qout          Qerror         Verror       "
@@ -511,9 +519,6 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         br = getattr(d, "breach", None)
         if br is not None:
             br.open_pool(root, eng)
-        trk = None
-        if getattr(d, "boann_par_path", None):
-            trk = tracker.for_run(d.boann_par_path, ny, nx, xll, yll, dx, d.z, d.valid, sim, saveint)
 
         def track(tt):
             h = h_out()
@@ -561,12 +566,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 dis_f.flush()
         write_mass.last_err = 0.0
         write_mass.last_t = 0.0
-        ck = None
-        if getattr(d, "boann_par_path", None):
-            ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
-                                 breach=br is not None)
-        if ck is not None and ck.resume_path:
-            t, saved, rs, logs, tstate = ck.load()
+        if resumed:
+            t, saved, rs, logs, tstate = resumed
             restart.restore_arrays(a, saved)
             eng.win = tuple(rs["win"])
             (steps, min_dt, last_dt, mean_dt, next_mass, snap_k, next_snap, vol0, vin, vout, clip,

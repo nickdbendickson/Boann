@@ -528,7 +528,8 @@ class NetcdfFrames(object):
         if resume:
             # a run resumed from a restart file that counts this many frames: keep them (the
             # restart sets nrec back to that count; later frames are overwritten)
-            self._must_hold(int(resume), header(begins))
+            self._head = header(begins)
+            self._must_hold(int(resume))
             self.f = open(path, "r+b")
             self.f.seek(rec_start)
             self.resumed = True
@@ -546,15 +547,20 @@ class NetcdfFrames(object):
     def unfinish(self, nrec):
         """Go on after nrec frames, the file reading as unfinished again until close()."""
         self.nrec = nrec
+        if not self.resumed:
+            return                      # a new file: the restart file counts no frames
+        self.f.flush()
+        self._must_hold(nrec)
         self.f.seek(4)
         self.f.write(struct.pack(">i", 0))
         for name in self.fixed_vars:
             self.f.seek(self.begins[name])
             self.f.write(np.full(self.ny * self.nx, NODATA, ">f4").tobytes())
 
-    def _must_hold(self, n, head):
+    def _must_hold(self, n):
         """Stop, the file untouched, unless it holds n whole frames laid out as this run's."""
         from .restart import RestartError
+        head = self._head
         if not os.path.isfile(self.path):
             why = "is not there"
         else:

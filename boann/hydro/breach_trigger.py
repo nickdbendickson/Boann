@@ -20,15 +20,15 @@ says so (triggered_at_s null).
 
 Once rain or snowmelt falls on the grid every cell is wet, and until 14.16.1 the film on a dry
 crest, or on a higher abutment beside it, met the trigger with the pool well below. From then on
-only water joined to standing water counts (Watch). Standing water, on ground no higher than the
-breach cells, is DEEP_M deep, or on ground LOW_M or more below them half as deep as that ground
-is low where it covers WIDE_M2 or joins water DEEP_M deep; DEEP_M on a cell beside the breach cells
-counts at any height. A cell counts when it is standing water or when standing water near it stands
-above its bed and wet cells join the two, and its level is then no higher than that water's. So a
-trigger set at the crest is met as it is without rain unless the ground beside the bank is within
-LOW_M of it or a strip under WIDE_M2, one set lower waits until the river stands that deep beside the bank, and rain ponded
-DEEP_M deep in a hollow of the crest, or of an abutment the breach cells climb, is still taken
-for the pool. Before rain or melt falls every wet cell at the breach counts, as without it.
+only standing water counts (Watch): neighbouring cells with FILM_M or more of water, the surface of
+each above the bed of the other, make a body of water, and a body is standing water where it is
+DEEP_M deep or covers WIDE_M2. Its level is read where it reaches the breach cells or their
+neighbours, whatever their bed. A film counts too when water runs onto it from a body that covers
+WIDE_M2 or is POOL_M deep, at a level no higher than that water's, so a thin sheet over a wide
+crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the breach,
+a pond that wide or POOL_M deep near it that drains onto it, and rain ponded on its land side (for
+a trigger below the crest). A pool under WIDE_M2 is seen late if it is shallow. Before rain or melt
+falls every wet cell at the breach counts, as without it.
 
 After Shustikova (2020, PhD thesis, University of Bologna, ch. 4): a levee breach triggered by
 a threshold level held for a set duration. Unlike there, the notch still grows over
@@ -60,10 +60,11 @@ def watch_cells(rows, cols, valid):
     return flat // nx, flat % nx
 
 
-DEEP_M = 0.3            # m, standing water rather than a film or a trickle
-LOW_M = 0.1             # m, on ground this far below the breach half as deep as it is low will do
-WIDE_M2, WIDE_CELLS = 1000.0, 5     # when it covers this (the larger): a rut of the crest does not
-NEAR_M, NEAR_CELLS = 200.0, 5   # how far from the breach cells it is looked for (the larger)
+FILM_M = 0.05           # m, a rain film or trickle is thinner
+DEEP_M = 0.3            # m, a body of water this deep is no puddle, however small
+WIDE_M2, WIDE_CELLS = 1000.0, 5     # nor is one that covers this (the larger)
+POOL_M = 1.0            # m, one this deep, or that wide, is followed over the film it runs onto
+NEAR_M, NEAR_CELLS = 200.0, 5   # how far from the breach cells a body is followed (the larger)
 
 
 def falls_from(series):
@@ -98,67 +99,62 @@ class Watch:
         self.next_to = np.stack([num[r, c + 1], num[r + 2, c + 1],
                                  num[r + 1, c], num[r + 1, c + 2]])
         self.at = num[self.rows + 1, self.cols + 1]
-        own = num[np.asarray(rows, np.int64) + 1, np.asarray(cols, np.int64) + 1]
-        self.own = own[own < r.size]                            # the breach cells
         self.wide = max(WIDE_CELLS, int(math.ceil(WIDE_M2 / float(dx) ** 2)))
         self.rows, self.cols = r, c
 
-    def _standing(self, h, z):
-        """True on the cells of standing water."""
-        top = float(z[self.own].max()) if self.own.size else float(z[self.at].max())
-        body = (h >= DEEP_M) & (z <= top)
-        low = z <= top - LOW_M
-        some = body | (low & (h >= np.minimum(0.5 * (top - z), DEEP_M)))
-        cell = np.nonzero(some & ~body)[0]
-        if cell.size:
-            # number the joined patches of it; one with DEEP_M in it or a wide one is standing water
-            n = h.size
-            cell = np.nonzero(some)[0]
-            tag = np.full(n + 1, n, np.int64)
-            tag[cell] = cell
-            near = self.next_to[:, cell]
+    def _bodies(self, h, z):
+        """(standing, large): True on the cells of standing water, and of the bodies of it that
+        cover WIDE_M2 or are POOL_M deep."""
+        n = h.size
+        cell = np.nonzero(h >= FILM_M)[0]
+        tag = np.full(n + 1, n, np.int64)
+        tag[cell] = cell
+        near = self.next_to[:, cell]
+        hh, zz = np.append(h, 0.0), np.append(z, np.inf)
+        eta = hh + zz
+        joined = (hh[near] >= FILM_M) & (eta[near] > zz[cell]) & (eta[cell] > zz[near])
+        near = np.where(joined, near, cell)
+        while cell.size:                        # number the bodies by their lowest cell
+            least = np.minimum(tag[near].min(axis=0), tag[cell])
+            new = tag.copy()
+            np.minimum.at(new, tag[cell], least)
             while True:
-                least = np.minimum(tag[near].min(axis=0), tag[cell])
-                new = tag.copy()
-                np.minimum.at(new, tag[cell], least)
-                new[cell] = np.minimum(new[cell], least)
-                while True:
-                    hop = new[new]
-                    if np.array_equal(hop, new):
-                        break
-                    new = hop
-                if np.array_equal(new, tag):
+                hop = new[new]
+                if np.array_equal(hop, new):
                     break
-                tag = new
-            count = np.bincount(tag[cell], minlength=n + 1)
-            holds = np.bincount(tag[cell], weights=body[cell], minlength=n + 1) > 0
-            keep = holds[tag[cell]] | (count[tag[cell]] >= self.wide)
-            body[cell[keep]] = True
-        body[self.at] |= h[self.at] >= DEEP_M
-        return body
+                new = hop
+            if np.array_equal(new, tag):
+                break
+            tag = new
+        deepest = np.zeros(n + 1)
+        np.maximum.at(deepest, tag, hh)
+        large = (np.bincount(tag, minlength=n + 1) >= self.wide) | (deepest >= POOL_M)
+        standing = large | (deepest >= DEEP_M)
+        large[n] = standing[n] = False          # the cells of no body
+        return standing[tag[:-1]], large[tag[:-1]]
 
     def surface(self, h, z, t=math.inf):
-        """Highest water surface at the breach at time t, once rain or melt falls only of water
-        joined to standing water; -inf for none."""
+        """Highest water surface at the breach at time t, once rain or melt falls only of standing
+        water and what runs from it; -inf for none."""
         h, z = np.asarray(h, np.float64), np.asarray(z, np.float64)
         if t <= self.rain:
             return surface(h[self.at], z[self.at])
-        wet = h > 0
-        eta = np.where(wet, z + h, -np.inf)
-        body = self._standing(h, z)
-        # spread its head over the wet cells it stands above, never rising on the way
-        head = np.append(np.where(body, eta, -np.inf), -np.inf)
-        took = np.nonzero(body)[0]
+        eta = np.where(h > 0, z + h, -np.inf)
+        standing, large = self._bodies(h, z)
+        head = np.append(np.where(standing, eta, -np.inf), -np.inf)
+        # the large bodies' water over the wet cells it stands above, its head never rising
+        took = np.nonzero(large)[0]
+        run = np.append(np.where(large, eta, -np.inf), -np.inf)
         while took.size:
             cell = np.unique(self.next_to[:, took])
             cell = cell[cell < h.size]
-            cell = cell[wet[cell]]
-            up = head[self.next_to[:, cell]].max(axis=0)
+            cell = cell[h[cell] > 0]
+            up = run[self.next_to[:, cell]].max(axis=0)
             new = np.where(up > z[cell], np.minimum(up, eta[cell]), -np.inf)
-            more = new > head[cell]
+            more = new > run[cell]
             took = cell[more]
-            head[took] = new[more]
-        return float(head[self.at].max()) if self.at.size else -math.inf
+            run[took] = new[more]
+        return float(np.maximum(head, run)[self.at].max()) if self.at.size else -math.inf
 
 
 def surface(h, z):
