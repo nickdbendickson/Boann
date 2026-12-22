@@ -339,8 +339,11 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
         raise EngineError(str(e))
     try:
         return _run(deck, bk, progress, cancel, say)
+    except be.AutoGPUError as e:
+        say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
+    return run_par(par_path, progress, cancel, log, "cpu")
 
 
 def _run(d, bk, progress, cancel, say):

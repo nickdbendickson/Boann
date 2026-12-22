@@ -579,8 +579,11 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     bk = ab.make(backend, log=say)
     try:
         return _run(d, bk, progress, cancel, say)
+    except ab.be.AutoGPUError as e:
+        say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
+    return run_par(par_path, progress, cancel, log, "cpu")
 
 
 def _run(d, bk, progress, cancel, say):

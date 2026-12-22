@@ -14,7 +14,9 @@ boann.hydro.engine_fv case.par` gets the same stop.
 ## Solvers and backends
 
 Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
-`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it).
+`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it). `auto` takes a Metal GPU on a
+Mac; on Windows an Intel Arc for `acc`, `fv`, `fv2`, `dg2` and `subfv` (Boann 14.19.0); else the CPU.
+An embedder that needs the float64 ACC on every computer passes `cpu`.
 
 **Optional external solver** (`--solver external` / `plugin` / `optional`): this package does not
 ship third-party binaries. To bind one (including a LISFLOOD / `NDBREACH_LISFLOOD` installation),

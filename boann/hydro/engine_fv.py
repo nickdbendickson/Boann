@@ -379,8 +379,8 @@ class Engine:
 
 def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", order=1,
             limiter=None):
-    """Run a .par file with the shock-capturing scheme. backend: 'auto', 'metal' or 'cpu'.
-    order 1 = first-order HLLC (FV1); order 2 = 2nd-order MUSCL + SSP-RK2 (FV2); order 3 = 2nd-order
+    """Run a .par file with the shock-capturing scheme. backend: 'auto', 'metal', 'opencl' or
+    'cpu'. order 1 = first-order HLLC (FV1); order 2 = 2nd-order MUSCL + SSP-RK2 (FV2); order 3 = 2nd-order
     RKDG2 (discontinuous Galerkin). limiter (DG2 only): the local slope limiter; None reads the deck
     (on unless the .par has 'nolimitslopes'), True/False overrides it."""
     def say(msg):
@@ -402,8 +402,11 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
         raise EngineError(str(e))
     try:
         return _run(deck, bk, progress, cancel, say, limiter=lim)
+    except be.AutoGPUError as e:
+        say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
+    return run_par(par_path, progress, cancel, log, "cpu", order, limiter)
 
 
 def gauge_sections(gauges, ny, nx, dx, xll, yll):
