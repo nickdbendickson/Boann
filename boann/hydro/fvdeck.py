@@ -25,6 +25,7 @@ from . import structure as stc
 from . import deckio as bl
 from . import deckwords
 from . import losses
+from . import restart
 from . import roughness as rough
 
 EngineError = bl.EngineError
@@ -32,6 +33,7 @@ Cancelled = bl.Cancelled
 NODATA = bl.NODATA
 # the FV family's Courant number when the deck names none (their kernels cap it lower still)
 CFL_DEFAULT = 0.6
+EVENT_MIN = 0.003          # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
 
@@ -75,7 +77,11 @@ class Deck:
                 raise EngineError("the .par file's '{}' is not a number ({!r})".format(key, v))
         self.sim = num("sim_time", None)
         self.massint = num("massint", 300.0)
-        self.saveint = num("saveint", self.sim + 10.0)
+        self.saveint = num("saveint", self.sim + 10.0)          # 0: no snapshots
+        self._event_interval("massint", self.massint)
+        self._event_interval("saveint", self.saveint)
+        if not 0.0 < self.massint < math.inf:
+            self.massint = self.sim                             # 0: one row, at the end
         self.arr_depth = num("inittm_depth", 0.0)
         self.dt0 = float(par.get("initial_tstep", 10.0))
         n_def = num("fpfric", 0.05)
@@ -138,6 +144,8 @@ class Deck:
                 lo.grid_series(self.rain)
             elif not lo.runon:
                 self.losses = lo = None
+            if lo is not None:
+                self._event_interval("lossint", lo.lossint)
             if lo is not None and lo.runon:
                 lo.set_runon_cells(self.h0)
             if lo is not None and lo.returns and self.rain is None:
@@ -220,6 +228,16 @@ class Deck:
             except OSError as e:
                 raise EngineError("cannot read the structure file: {}".format(e))
 
+    @staticmethod
+    def _event_interval(key, v):
+        """Stop on an interval too short to step to: the kernels leave the last 2 ms before an event
+        unrun, so with an event every 2 ms the time passed and no water moved. Longer intervals
+        on a fine grid lose a share of the time: skipped_s, which run.json warns of."""
+        if 0.0 < v < EVENT_MIN:
+            raise EngineError("the .par file's '{}' is {:g} s: the shock-capturing solvers and "
+                              "sub-grid FV cannot step to events that close and need {:g} s or more".format(
+                                  key, v, EVENT_MIN))
+
     def _points(self, b, dx):
         """Point inflows: one series per .bdy name (m3/s per cell = q * dx), in the order the
         names first appear, and the cells grouped by name in deck order."""
@@ -239,6 +257,48 @@ class Deck:
             self.series.append((name, np.asarray(ser.t, float), np.asarray(ser.v, float) * dx))
             for r, c, _ in cells:
                 self.src_cells.append((r, c, k))
+
+
+def step_knots(series, late=False, gap=0.0):
+    """(the kernel series [(name, t, v)], the times of their sudden steps). A step in a series is
+    two or more knots at one time (as the kernels hold it, in float32), of which mf_series reads
+    the first at that very time. The engine ends a solver step on each step time; the series'
+    knots there become two, the value before it and the value after, a hair apart in time: the
+    first just earlier, so the solver step that starts there reads the value after. late (sub-grid
+    FV, which reads its inflow at the solver step's end): both just later, so the solver step that
+    ends there still reads the value before. A series with no such step is returned as it is. Two knots less
+    than gap (initial_tstep) apart, a step written over a second, are both step times too: a solver
+    step across them would read one side's value for all of it."""
+    out, times = [], []
+    for name, ts, vs in series:
+        t64, v = np.asarray(ts, np.float64), np.asarray(vs, np.float64)
+        t = t64.astype(np.float32)
+        first = np.flatnonzero(np.concatenate([[True], t[1:] != t[:-1]]))
+        last = np.concatenate([first[1:], [t.size]]) - 1
+        for b, a in zip(last[:-1], first[1:]):
+            if t64[a] - t64[b] < gap and v[a] != v[b]:
+                times += [x for x in (float(t64[b]), float(t64[a])) if x > 0.0]
+        if not any(np.any(v[a:b + 1] != v[a]) for a, b in zip(first, last) if b > a):
+            out.append((name, ts, vs))
+            continue
+        tk, vk = [], []
+        for a, b in zip(first, last):
+            if b > a and t[a] > 0.0:
+                hair = np.spacing(t[a])
+                tk += [t[a] + 2 * hair, t[a] + 3 * hair] if late else [t[a] - hair, t[a]]
+                vk += [v[a], v[b]]
+                times.append(float(t64[a]))
+            else:
+                tk.append(t[a])                   # a step at the start: only the value after
+                vk.append(v[b])
+        out.append((name, np.maximum.accumulate(np.asarray(tk, np.float32)), np.asarray(vk)))
+    return out, np.unique(np.asarray(times, np.float64))
+
+
+def next_step(times, t):
+    """The first sudden step (step_knots) after t, inf for none."""
+    k = int(np.searchsorted(times, t + bc9.side_tol(t), "right"))
+    return float(times[k]) if k < len(times) else math.inf
 
 
 def wl_faces(d):
@@ -316,6 +376,18 @@ def refuse_rain(deck, engine):
     if getattr(deck, "rain", None) is not None:
         raise EngineError("the .par file asks for rainfall ('rainfall'), which Boann's {} engine "
                           "does not add yet; run it with Boann ACC, NIT, FV1, FV2 or DG2".format(engine))
+
+
+def refuse_restart(deck, engine, solver, say):
+    """The quadtree solvers and sub-grid FV have no restart files: stop a run that is to go on from
+    one rather than start it afresh, and say now, not at its end, that restartint does nothing."""
+    if restart.RESUME or deck.par.get("restartfile") not in (None, True, ""):
+        raise EngineError("Boann's {} engine cannot go on from a restart file yet. Remove "
+                          "restartfile to run the case from the start, or use the ACC, FV1, FV2, "
+                          "DG2 or NIT engine.".format(engine))
+    note = deckwords.restart_note(deck.par, solver)
+    if note:
+        say("note: " + note)
 
 
 def refuse_culverts(deck, engine):

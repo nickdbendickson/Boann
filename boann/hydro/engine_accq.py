@@ -548,12 +548,8 @@ class Engine:
 
     def set_series(self, t0, t1):
         ab_ = self.bk.arrays["ser_ab"]
-        span = t1 - t0
         for k, s in enumerate(self.series):
-            a = s.at(t0)
-            b = (s.at(t1) - a) / span if (s.series is not None and span > 0.0) else 0.0
-            ab_[2 * k] = a
-            ab_[2 * k + 1] = b
+            ab_[2 * k], ab_[2 * k + 1] = s.line(t0, t1)
 
     def batch(self, t0, t_end, t_soft, nsteps):
         if not self.chunked:
@@ -575,6 +571,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
     d = e9.Deck(par_path)
     dio.enforce_si(d.par, d.wd)                          # SI gate: not CLI-only (L1)
     refuse(d)
+    fvdeck.refuse_restart(d, "quadtree ACC", "accq", say)
     e9.roughness.refuse(d, "Boann quadtree ACC (accq)")
     for n in d.notes:
         say(n)
