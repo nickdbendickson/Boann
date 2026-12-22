@@ -168,11 +168,6 @@ class Deck:
             self.rain = bc9.read_rain(path("rainfall")) if path("rainfall") else None
             self.gauges = bc9.load_gauges(path("gaugefile"), self.grid) if path("gaugefile") \
                 else []
-            wets = [breach_trigger.falls_from(s) for s in (
-                None if self.rain is None else (self.rain.t, self.rain.v),
-                getattr(self.losses, "melt", None))]
-            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", min(wets)) \
-                if path("breachfile") else None
         except bc9.DeckError as e:
             raise EngineError(str(e))
         except OSError as e:
@@ -195,6 +190,15 @@ class Deck:
                 raise EngineError("return flow (return_frac) needs a rainfall file or snowmelt: "
                                   "the grid then runs every cell, so the water that comes back "
                                   "moves on")
+        try:                # after the losses: self.rain is now what the kernels add, melt included
+            wet = breach_trigger.falls_from(None if self.rain is None else
+                                            (self.rain.t, self.rain.v))
+            self.breach = bc9.load_breach(path("breachfile"), self.grid, "acc", wet) \
+                if path("breachfile") else None
+        except bc9.DeckError as e:
+            raise EngineError(str(e))
+        except OSError as e:
+            raise EngineError("cannot read a deck file: {}".format(e))
         # culverts (culvert.py): links between an inlet and an outlet patch of cells
         self.culverts = []
         self.culvert_settings = None

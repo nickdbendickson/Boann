@@ -436,7 +436,8 @@ class NetcdfFrames(object):
     writes the fixed grids (peak depth and the like) and the frame count.
 
     frame_vars / fixed_vars: [(name, units, long_name, standard_name or None)]. resume: the
-    frames of an earlier session the file at path must hold; 0 starts a new file."""
+    frames of an earlier session the file at path must hold; 0 starts a new file, made at the first
+    frame, so a run that stops before it leaves the file of an earlier run."""
 
     def __init__(self, path, nx, ny, xll, yll, dx, crs=None, frame_vars=(), fixed_vars=(),
                  title="Boann results", history=None, resume=False):
@@ -445,6 +446,7 @@ class NetcdfFrames(object):
         self.frame_vars = [v[0] for v in frame_vars]
         self.fixed_vars = [v[0] for v in fixed_vars]
         self.nrec = 0
+        self._new = None           # the header and variables of a file still to be made
         self.resumed = False       # True once this file carries frames from an earlier session
         crs = crs or Crs()
         x = xll + (np.arange(nx) + 0.5) * dx
@@ -534,15 +536,22 @@ class NetcdfFrames(object):
             self.f.seek(rec_start)
             self.resumed = True
             return
-        self.f = open(path, "wb")
-        self.f.write(header(begins))
+        self.f = None
+        self._new = (header(begins), vars_)
+
+    def _create(self):
+        """Make the new file, unless it is there already."""
+        if self._new is None:
+            return
+        (head, vars_), self._new = self._new, None
+        self.f = open(self.path, "wb")
+        self.f.write(head)
         for v in vars_:
             if v[4] is not None:
                 self.f.write(_pad4(np.asarray(v[4], _NC_NP[v[3]]).tobytes()))
             else:                       # no data until close(), not a dry result
-                self.f.write(np.full(cell, NODATA, ">f4").tobytes())
-        self.f.truncate(rec_start)
-        self.f.seek(rec_start)
+                self.f.write(np.full(self.ny * self.nx, NODATA, ">f4").tobytes())
+        self.f.truncate(self.rec_start)
 
     def unfinish(self, nrec):
         """Go on after nrec frames, the file reading as unfinished again until close()."""
@@ -581,6 +590,7 @@ class NetcdfFrames(object):
 
     def add(self, t, grids):
         """Append one time frame; `grids` maps each frame variable to an (ny, nx) grid."""
+        self._create()
         self.f.seek(self.rec_start + self.nrec * self.recsize)
         self.f.write(np.asarray([t], ">f8").tobytes())
         for name in self.frame_vars:
@@ -590,6 +600,7 @@ class NetcdfFrames(object):
         self.nrec += 1
 
     def close(self, fixed=None):
+        self._create()
         if self.f is None:
             return
         for name in self.fixed_vars:

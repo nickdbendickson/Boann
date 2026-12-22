@@ -137,10 +137,19 @@ def test_boann_tracker_abort_keeps_resumed_file_removes_fresh():
         assert os.path.exists(p), "abort removed a RESUMED frame file; earlier frames were lost"
         assert fr2.f is None, "abort must drop the open handle"
 
-        # abort on a FRESH tracker: the partial file must be removed
-        fr3 = _frames(p, resume=False)      # fresh open (wb) -> resumed False
-        assert fr3.resumed is False
+        # abort on a FRESH tracker before its first frame: the earlier run's file is untouched
+        with open(p, "rb") as f:
+            was = f.read()
         h2 = _Holder()
+        h2.nc = _frames(p, resume=False)
+        Tracker.abort(h2)
+        with open(p, "rb") as f:
+            assert f.read() == was, "a run that wrote no frame changed the earlier file"
+
+        # and after one: the partial file must be removed
+        fr3 = _frames(p, resume=False)      # made at the first frame -> resumed False
+        assert fr3.resumed is False
+        fr3.add(0.0, grids)
         h2.nc = fr3
         Tracker.abort(h2)
         assert not os.path.exists(p), "abort must remove a freshly created partial frame file"

@@ -23,11 +23,11 @@ crest, or on a higher abutment beside it, met the trigger with the pool well bel
 only standing water counts (Watch): neighbouring cells with FILM_M or more of water, the surface of
 each above the bed of the other, make a body of water, and a body is standing water where it is
 DEEP_M deep or covers WIDE_M2. Its level is read where it reaches the breach cells or their
-neighbours, whatever their bed. A film counts too when water runs onto it from a body that covers
-WIDE_M2 or is POOL_M deep, at a level no higher than that water's, so a thin sheet over a wide
-crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the breach,
+neighbours, whatever their bed. A sheet of SHEET_M or more counts too when it joins a body that
+covers WIDE_M2 or is POOL_M deep, at a level no higher than that water's, so shallow overtopping of
+a wide crest is seen. What is not told from the river: rain ponded DEEP_M deep in a hollow at the breach,
 a pond that wide or POOL_M deep near it that drains onto it, and rain ponded on its land side (for
-a trigger below the crest). A pool under WIDE_M2 is seen late if it is shallow. Before rain or melt
+a trigger below the crest). A shallow pool under WIDE_M2 is seen late or never. Before rain or melt
 falls every wet cell at the breach counts, as without it.
 
 After Shustikova (2020, PhD thesis, University of Bologna, ch. 4): a levee breach triggered by
@@ -63,7 +63,8 @@ def watch_cells(rows, cols, valid):
 FILM_M = 0.05           # m, a rain film or trickle is thinner
 DEEP_M = 0.3            # m, a body of water this deep is no puddle, however small
 WIDE_M2, WIDE_CELLS = 1000.0, 5     # nor is one that covers this (the larger)
-POOL_M = 1.0            # m, one this deep, or that wide, is followed over the film it runs onto
+POOL_M = 1.0            # m, one this deep, or that wide, is followed over the sheet it runs onto
+SHEET_M = 0.01          # m, rain alone runs thinner than this over a crest
 NEAR_M, NEAR_CELLS = 200.0, 5   # how far from the breach cells a body is followed (the larger)
 
 
@@ -142,13 +143,13 @@ class Watch:
         eta = np.where(h > 0, z + h, -np.inf)
         standing, large = self._bodies(h, z)
         head = np.append(np.where(standing, eta, -np.inf), -np.inf)
-        # the large bodies' water over the wet cells it stands above, its head never rising
+        # the large bodies' water over the sheet it stands above, its head never rising
         took = np.nonzero(large)[0]
         run = np.append(np.where(large, eta, -np.inf), -np.inf)
         while took.size:
             cell = np.unique(self.next_to[:, took])
             cell = cell[cell < h.size]
-            cell = cell[h[cell] > 0]
+            cell = cell[h[cell] >= SHEET_M]
             up = run[self.next_to[:, cell]].max(axis=0)
             new = np.where(up > z[cell], np.minimum(up, eta[cell]), -np.inf)
             more = new > run[cell]

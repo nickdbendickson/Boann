@@ -910,12 +910,15 @@ to start the breach. From then on only standing water counts (Boann 14.16.2). Ne
 0.05 m of water or more, the surface of each above the bed of the other, make a body of water; it is
 standing water where it is 0.3 m deep or covers 1000 m2 (and 5 cells), counted within 200 m of the
 breach cells (5 cells if that is more). Its level is read where it reaches the breach cells or their
-neighbours, whatever their bed. A body that covers 1000 m2 or is 1 m deep is also followed over the wet
-cells it runs onto, at a level that never rises on the way, so a thin sheet over a wide crest is seen. This errs to
-an early start in three cases: rain ponded 0.3 m deep in a hollow at the breach, a pond of 1000 m2 or
-more, or 1 m deep, within 200 m that drains onto it, and, for a trigger below the crest, rain ponded on the land
-side. It errs to a late one for pools under 1000 m2: until the water is 0.3 m deep somewhere, and,
-if it is under 1 m deep there, until it stands 0.05 m deep at the breach.
+neighbours, whatever their bed. A body that covers 1000 m2 or is 1 m deep is also followed over the
+sheet it runs onto, 0.01 m deep or more, at a level that never rises on the way, so shallow
+overtopping of a wide crest is seen. The breach starts early in three cases: rain ponded 0.3 m deep in
+a hollow at the breach; a pond of 1000 m2 or more, however shallow (0.05 m), or 1 m deep, within 200 m
+and joined to the breach by water 0.01 m deep or more; and, for a trigger below the crest, rain ponded
+on the land side. It starts late, or never where the water stays under these depths, in two: water
+under 0.01 m deep over the crest; and a pool under 1000 m2 that is under 0.3 m deep, or that is under
+1 m deep with less than 0.05 m over the crest. List the breach cells along the crest's river side,
+where they meet the pool itself.
 
 The breach starts at the first check where the level has stood at or above `trigger_level_m` for
 `trigger_duration_s` (resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start

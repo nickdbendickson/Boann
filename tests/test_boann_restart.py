@@ -9,6 +9,7 @@
   solver, and --restart is refused for a solver without restart files."""
 import filecmp
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,15 +45,12 @@ def _pair(tmp, solver):
 
 
 def _same_nc(pa, pb):
-    try:
-        from scipy.io import netcdf_file
-    except Exception:
-        return True
-    with netcdf_file(pa, "r", mmap=False) as x, netcdf_file(pb, "r", mmap=False) as y:
-        for k in x.variables:
-            if not np.array_equal(np.asarray(x.variables[k].data), np.asarray(y.variables[k].data)):
-                return False
-    return True
+    """The same file but for the time it was made."""
+    out = []
+    for p in (pa, pb):
+        with open(p, "rb") as f:
+            out.append(re.sub(rb"[-0-9T:]{19}Z created", b"", f.read()))
+    return out[0] == out[1]
 
 
 def _compare(ra, rb):
@@ -344,5 +342,44 @@ def test_boann_restart_refused_leaves_every_result_as_it_was():
                 now = folder(res)
                 changed = [k for k in set(was) | set(now) if was.get(k) != now.get(k)]
                 assert not changed, (solver, kind, changed)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_run_stopped_before_its_first_frame_leaves_the_last_netcdf():
+    """A run stopped by a bad deck or a .mass file it cannot open leaves the earlier run's NetCDF
+    file as it was."""
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_no_frame_")
+    try:
+        for solver in ("acc", "fv", "nit"):
+            a, _b = _pair(tmp, solver)
+            res = os.path.join(tmp, solver, "A", "results")
+            pts = os.path.join(tmp, solver, "A", "pts.csv")
+            cli.run(a, solver=solver, backend="cpu", quiet=True, products="nc")
+            nc, mass = (os.path.join(res, "run" + e) for e in ("_results.nc", ".mass"))
+            with open(nc, "rb") as f:
+                was = f.read()
+            faults = ["point"] if solver == "acc" else ["point", "mass"]    # ACC logs at the end
+            for fault in faults:
+                if fault == "point":
+                    with open(pts) as f:
+                        keep = f.read()
+                    with open(pts, "a") as f:
+                        f.write("bad 1 1\n")
+                else:
+                    os.remove(mass)
+                    os.mkdir(mass)
+                try:
+                    cli.run(a, solver=solver, backend="cpu", quiet=True, products="nc")
+                except (cli.CliError, ValueError, OSError):
+                    pass
+                else:
+                    raise AssertionError((solver, fault, "ran"))
+                with open(nc, "rb") as f:
+                    assert f.read() == was, (solver, fault)
+                if fault == "point":
+                    with open(pts, "w") as f:
+                        f.write(keep)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

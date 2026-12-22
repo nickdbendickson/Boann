@@ -328,6 +328,12 @@ def test_breach_trigger_with_rain_follows_a_wide_body_over_a_thin_sheet():
         h = np.array([[deep, 0.03, 0.02, 0.02, 0.02, 0.01]])
         got = _level(np.where(z == 11.0, 12.04 - deep, z), h, [(0, 3)])
         assert got == want or abs(got - want) < 1e-9
+    # a field pond 0.06 m deep over 1200 m2 by the crest's end: rain's film on the crest does not
+    # join it to the breach, a sheet of 0.01 m does
+    z = np.array([[12.1] * 4 + [12.0] * 6])
+    for film, want in ((0.001, NONE), (0.009, NONE), (0.01, 12.01)):
+        got = level(z, np.array([[0.06] * 4 + [film] * 6]), 8)
+        assert got == want or abs(got - want) < 1e-9
     # a hollow beside the crest, 0.35 m deep and small, drains over it in a film: no pool
     z = np.array([[8.0] * 12 + [12.0, 12.0, 12.0, 11.85, 12.0]])
     h = np.r_[np.full(12, 1.0), 0.01, 0.01, 0.02, 0.35, 0.02][None]
@@ -370,6 +376,20 @@ def test_breach_trigger_is_read_as_without_rain_until_rain_falls():
     w = btr.Watch([0], [1], np.ones((1, 3), bool), 1.0, 100.0)
     h, z = np.array([0.1, 0.0, 0.0]), np.array([10.0, 11.0, 9.0])
     assert abs(w.surface(h, z, 100.0) - 10.1) < 1e-9 and w.surface(h, z, 100.1) == -inf
+    # ACC reads the start from the series its kernels add, rain and melt together
+    d = tempfile.mkdtemp(prefix="btr_start_")
+    try:
+        par, _s = _rain_deck(d, _case(start_s=0.0, trigger_level_m=10.03), 0.0, 5.0)
+        for rain, melt in (("0 0\n0 600\n5 600\n5 7200", "0 0\n0 7200"),
+                           ("0 0\n0 7200", "0 0\n0 900\n5 900\n5 7200")):
+            for name, rows in (("rain", rain), ("melt", melt)):
+                with open(os.path.join(d, "run." + name), "w", encoding="utf-8") as f:
+                    f.write("c\n{} seconds\n{}\n".format(rows.count("\n") + 1, rows))
+            deck = e9.Deck(par)
+            on = btr.falls_from((deck.rain.t, deck.rain.v))
+            assert deck.breach.watch.rain == on and on <= 900.0
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     # whole runs: a rain or melt word with nothing falling leaves the reading as it was
     _need_cpu_build()
     z, h, cells, pool, spec, sim = _case(start_s=0.0, trigger_level_m=10.03)
