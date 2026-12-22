@@ -587,15 +587,16 @@ inline float mf_pvel(float q0, float h0c, float sq, float sh, float fac) {
 // equations take the bed term in the Audusse form 1/2 g (h_edge^2 - s^2) with the reconstruction's face
 // depth s (project rule b): the reconstruction's own bed term in the slope equation forces a uniform
 // sheet's discharge slope every stage. k_faces_dg2 computes each face's reconstruction once and
-// stores its four bed terms in fs (mf_fs); k_cont_dg2 reads them there and never a neighbour's state,
+// stores its four bed terms in fs (mf_fs), plus the normal-momentum flux; k_cont_dg2 reads them there and never a neighbour's state,
 // which other threads of the same dispatch are overwriting.
 struct DS { SRM s; float hL, hR; };
 
 // fs layout: for the x faces (xf = ny (nx + 1) of them, index r (nx + 1) + c) four runs of xf:
 // [0] bL, [1] bR (the average equation's bed term of the west / east cell, rule a), [2] and [3] the
 // slope equation's Audusse-form term of the west / east cell, rule b; then the same four runs over
-// the y faces (yf = (ny + 1) nx, index r nx + c; north = L, south = R). 0 on a domain-edge or NoData
-// face.
+// the y faces (yf = (ny + 1) nx, index r nx + c; north = L, south = R). The bed part is 0 on a
+// domain-edge or NoData face. k_faces_dg2 then adds the face's normal-momentum flux to all four, so
+// what k_cont_dg2 reads there is the wall's or ghost's flux, not 0.
 inline uint mf_fs_x(constant Params& p) { return p.ny * (p.nx + 1u); }
 inline uint mf_fs_y(constant Params& p) { return (p.ny + 1u) * p.nx; }
 inline void mf_fs(device float* fs, uint base, uint n, uint f, DS q, float g) {
@@ -1484,7 +1485,7 @@ kernel void k_ndep_dg2(MF_ARGS_DG2) {
 // backed up about 5 % over the last cells, and a pool against an edge whose ground falls away
 // stayed put). h0 / he: the edge cell's average and modal edge depth; un, ut its velocity at the
 // edge; etain, zin the inward cell's surface and bed; sgn the outward sign. A face that would draw
-// water in is a wall (fs left 0).
+// water in is a wall (no bed term; the caller still adds the wall's flux to fs).
 inline F3 mf_dg2_free_edge(device float* fs, uint base, uint n, uint f, bool has_in, float etain,
                            float zin, float zi, float h0, float he, float un, float ut, float n2i,
                            float sgn, float dx, float g, thread float* qout) {
@@ -1825,8 +1826,8 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
     // Audusse form 1/2 g (h_edge^2 - s^2)) with the HLLC normal-momentum flux folded in, so the
     // combined term is read straight from fs and fxhu / fyhv never round-trip through global memory.
     // This cell is the east face's L side, the west face's R side, the south face's L (north) side
-    // and the north face's R (south) side. 0 on a domain-edge or NoData face (ghost or wall). The
-    // tangential fxhv / fyhu and the mass fxh / fyh are still read raw below.
+    // and the north face's R (south) side. On a domain-edge or NoData face the run holds the ghost's or wall's
+    // flux: it is not 0 and must not be skipped. The tangential fxhv / fyhu and the mass fxh / fyh are still read raw below.
     uint xfn = mf_fs_x(p), yb = 4u * xfn, yfn = mf_fs_y(p);
     float ChuE = fs[fx + 1u],                ChuW = fs[xfn + fx];           // x normal momentum
     float ShuE = fs[2u * xfn + fx + 1u],     ShuW = fs[3u * xfn + fx];

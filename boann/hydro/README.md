@@ -39,6 +39,7 @@ On a Mac with a Metal GPU it runs there; elsewhere on OpenCL or the CPU build of
 | `hazard.py` | ARR 2019 hazard classes H1-H6 from a run's peak depth, speed and depth x speed (`<resroot>_hazard_arr.tif`, and the ensemble's hazard maps). |
 | `case_template.py` | `boann init`: a commented starting TOML case with the recommended settings (everyday = ACC on 4 m cells, final = FV1 on 4 m cells for a result you sign, screen = ACC on 10 m cells). |
 | `tomldeck.py` | The TOML case file: tables `[domain]`, `[time]`, `[sources]`, `[output]`, `[solver]` (see its docstring), translated to a `.par` deck and run as one. |
+| `deckwords.py` | The words of a `.par` deck: stops on a misspelt one, names the others a run did not use. See the deck words section below. |
 | `bc9.py` | The boundary loader (edges, points, series, gauges, breach notch), written fresh from the Boann 9 spec. |
 | `cases.py` | Synthetic valley decks for the tests and the speed test. |
 | `bench.py` | The speed test (GPU, CPU build, and another program with `--ref-exe`), with `--profile`. |
@@ -147,6 +148,24 @@ and the system is assigned to them before use (`gdal_edit.py -a_srs ESRI:102003 
 The GeoJSON files name it (`urn:ogc:def:crs:ESRI::102003`). A case with no `crs` and no `.prj` cannot be judged and runs with the "no
 coordinate system" warning; a height in feet under a `.prj` that says nothing of heights is not
 detected either, so check the DEM's vertical unit yourself.
+
+**The deck's words (Boann 14.16.0, `deckwords.py`).** A `.par` word that is a slip of one Boann
+reads stops the run, in every engine, in `boann mesh` and in `boann run` before anything is solved,
+and the stop names the word it takes it for: `rainfal` or `rain_fall` for `rainfall`, `breach` for
+`breachfile`, `cfl=0.5` for `cfl 0.5`, the short names some programs take (`bci`, `bdy`, `nfile`,
+`nfp`, `simtime`, `start`) and TOML names such as `rain` and `roughness`. So does a word that asks
+for nothing without a value (`rainfall`, `bcifile`, `sim_time`, `fpfric` and the other input files)
+standing alone. Before 14.16.0 such a line was left out in silence. Any other word that no Boann
+solver reads is named in `run.json`'s `warnings` and on the console, and the run goes on: words of
+other programs that can change the water (sub-grid channels, weirs, infiltration), words Boann does
+not know, a line commented out with a mark other than `#`, and `fv1`, `fv2` or `dg2` in a deck run
+with another solver (the solver comes from `--solver` or the TOML case, never from the deck). Other
+programs' output, logging and GPU switches pass in silence. To keep a line the check stops on, put a
+`#` before it. Not covered: a word Boann reads that the chosen solver has no use for (`qt_tol`
+without a quadtree), a word given twice (the last line counts), and a deck run with
+`--solver external`. `boann ensemble` stops on a `--vary` or `--dist` key Boann does not read and on
+a misspelt `--members` column, and `ensemble.json`'s `warnings` name the deck's unused words, the
+members file's other columns, and an ensemble whose members all came out the same.
 
 **The deck's declaration (Boann 14.1.0, the DEM unit contract).** `z_units` and `xy_units` in the
 `.par` (`[domain] z_units` / `xy_units` in a TOML case) say what the DEM's heights and coordinates
@@ -1445,7 +1464,7 @@ forward Euler in time:
   depths go to HLLC; its bed terms enter only the element-average momentum equation; the slope
   (first-moment) equations take the Audusse form `½ g (h_edge² − s²)` with the reconstructed face
   depth `s`, so the reconstruction never forces a uniform sheet's discharge slope. `k_faces_dg2`
-  stores each face's four bed terms in the face buffer `fs` (the last free Metal slot), so
+  stores each face's four bed terms, with its normal-momentum flux added, in the face buffer `fs` (the last free Metal slot), so
   `k_cont_dg2` never reads a neighbour's state while the neighbours are being updated. Manning
   friction acts inside each SSP-RK2 stage, piecewise planar (as FV2). An inflow-fed sheet on 2 %
   and 30 % planes sits within 0.45 % of normal depth with the default limiter (was −45 % to

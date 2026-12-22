@@ -51,6 +51,7 @@ from . import breakline as bl
 from . import bridge as br
 from . import culvert as cv
 from . import deckio as dio
+from . import deckwords
 from . import engine_acc9 as e9
 from . import fvdeck
 from . import qtbuild
@@ -573,6 +574,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
         if log:
             log(msg)
     d = e9.Deck(par_path)
+    deckwords.check(d.par)   # a misspelt deck word stops (14.16.0)
     dio.enforce_si(d.par, d.wd)                          # SI gate: not CLI-only (L1)
     refuse(d)
     e9.roughness.refuse(d, "Boann quadtree ACC (accq)")

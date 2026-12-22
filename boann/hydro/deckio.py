@@ -278,9 +278,13 @@ def enforce_si(par, par_dir):
 
 
 def read_par(path):
-    """{keyword: value or True} from a .par deck file."""
+    """{keyword: value or True} from a .par deck file. Every word is kept as written; deckwords.py
+    says what becomes of one Boann does not read. A byte-order mark (as Notepad writes) is dropped:
+    it used to hide the deck's first word."""
     par = {}
-    with open(path) as f:
+    with open(path, "rb") as f:
+        marked = f.read(3) == b"\xef\xbb\xbf"
+    with open(path, encoding="utf-8-sig" if marked else None) as f:
         for line in f:
             line = line.split("#", 1)[0].strip()
             if not line:

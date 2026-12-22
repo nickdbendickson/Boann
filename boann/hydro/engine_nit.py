@@ -52,6 +52,7 @@ import time
 import numpy as np
 
 from . import deckio as dio
+from . import deckwords
 from . import nit_tables as ntab
 from . import nit_ref as nref
 from . import nit_terrain as nterr
@@ -759,6 +760,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", prec
             log(msg)
     d = Deck(par_path)
     d.boann_par_path = os.path.abspath(par_path)        # for tracker.py's case keys
+    deckwords.check(d.par)   # a misspelt deck word stops (14.16.0)
     dio.enforce_si(d.par, os.path.dirname(d.boann_par_path))   # SI gate: not CLI-only (L1)
     for n_ in d.notes:
         say(n_)

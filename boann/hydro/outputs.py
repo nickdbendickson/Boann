@@ -1153,6 +1153,9 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         "warnings": manifest_warnings(stats, mass_pct, crs, tif="tif" in want,
                                       geojson="geojson" in want),
     }
+    # Boann 14.16.0: the deck's words this run did not use (deckwords.py)
+    from . import deckwords
+    run["warnings"] = list(run["warnings"]) + deckwords.unread(par, solver or stats.get("solver"))
     if grid_errors:
         run["warnings"] = list(run["warnings"]) + grid_errors
     if stats.get("losses"):
