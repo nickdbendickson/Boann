@@ -77,6 +77,7 @@ import os
 
 import numpy as np
 
+from . import bc9
 from . import breakline as bl
 
 G = 9.80665
@@ -105,6 +106,16 @@ class _Opening:
 
     def sample(self, t):
         return float(np.interp(t, self.ts, self.vs))
+
+    def ends(self, t0, t1):
+        """bc9.Series.ends"""
+        return bc9.Series("gate", self.ts, self.vs).ends(t0, t1)
+
+
+def opening_times(placed):
+    """The knot times (s) of every gate opening that is a time series."""
+    return np.concatenate([np.zeros(0)] + [s.opening.ts for s in (placed.rows if placed else ())
+                                           if hasattr(getattr(s, "opening", None), "ts")])
 
 
 class Structure:
@@ -148,7 +159,9 @@ class Structure:
                     name))
             if isinstance(op, (list, tuple)):
                 try:
-                    knots = sorted((float(a) * 3600.0, float(b)) for a, b in op)
+                    # by time alone: two knots at one time are a sudden step, in the order written
+                    knots = sorted(((float(a) * 3600.0, float(b)) for a, b in op),
+                                   key=lambda k: k[0])
                 except (TypeError, ValueError):
                     raise StructureError("gate {}: opening must be [[hours, metres], ...]".format(
                         name))

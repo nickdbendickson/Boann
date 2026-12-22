@@ -108,12 +108,21 @@ separate polygons; every ring is simple) in the case's own coordinates, named in
 member. The NetCDF names its CRS with WKT, built in for WGS 84 / NAD83 geographic and their UTM
 zones, or taken from the `crs` key's WKT or .prj.
 
+A run in a folder that already holds results of the same `resroot` writes over the files it makes
+and leaves the rest (it deletes nothing). The ones it did not write are an earlier run's: `run.json`'s
+`warnings` and the console name them, and none goes into this run's products or its list of outputs.
+A resumed run goes on in its own files and says nothing.
+
 ## Units and the coordinate system (Boann 12.5.0, more .prj texts 13.5.1, the deck's declaration 14.1.0)
 
 Boann computes in SI and reads every number of a case as SI: the DEM's cell size and heights in
 metres, depths in metres, flows in m3/s (a `.bdy` series in m2/s, per metre of width), Manning's
 n in s/m^(1/3), times in seconds in the deck and hours in the arrival grids. Its GeoTIFFs name
 their unit (`m`, `m/s`, `m2/s`, `h`).
+
+A series (`.bdy`, `.rain`, snowmelt or temperature file, a gate's opening) is linear between its
+knots and held at its end values outside them. Two knots at one time are a sudden step: the first
+value holds up to that time and the last from then on. Every solver ends a time step there.
 
 `boann run` therefore stops before the solver starts when the case's coordinate system is in
 feet (a State Plane system in feet, for example EPSG:2265) or in degrees (EPSG:4326, EPSG:4269):
@@ -167,6 +176,21 @@ without a quadtree), a word given twice (the last line counts), and a deck run w
 `--solver external`. `boann ensemble` stops on a `--vary` or `--dist` key Boann does not read and on
 a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, `qscale` or a `res_` key, and `ensemble.json`'s `warnings` name the deck's unused words, the
 members file's other columns, and an ensemble whose members all came out the same.
+
+**0 for an interval.** An interval in the deck is in seconds of simulated time. A negative one, or
+one that is not a number, stops the run; 0 means:
+
+| Word | 0 | Left out |
+|---|---|---|
+| `saveint` | no depth snapshots (`-NNNN.wd`) | no snapshots |
+| `massint` | one row of `<resroot>.mass`, at the end of the run | 300 s; NIT one row, at the end |
+| `restartint` | no restart files | no restart files |
+| `sampleint` | the default, with a warning in `run.json` | 60 s |
+| `ncint` | the default, with a warning in `run.json` | `saveint`, else about 96 frames |
+
+FV1, FV2, DG2, `fvq` and `subfv` pass over up to 2 ms of simulated time before each `saveint`, `massint`
+or `lossint` event, with its inflow and rain. That is nothing at ordinary intervals. An interval under
+0.003 s stops the run, and `run.json` warns when the time passed over is more than 0.1 % of the run.
 
 **The deck's declaration (Boann 14.1.0, the DEM unit contract).** `z_units` and `xy_units` in the
 `.par` (`[domain] z_units` / `xy_units` in a TOML case) say what the DEM's heights and coordinates
@@ -230,18 +254,35 @@ spread over its fine cells, while depths are the fine grid's.
 every that many simulated seconds (written whole, then renamed, so a crash never leaves half a
 file). `boann run CASE --restart results/run.restart.npz` (or `restartfile` in the case) picks the
 run up there: the result files, the logs and the time-sampled products are byte for byte those of
-an uninterrupted run. The file records Boann's version, the solver, the grid and the SHA-256 of
-the case file, and is refused for anything else. Runs with a breach file do not write one.
+an uninterrupted run. The file records Boann's version, the solver, the grid, DG2's limiter setting
+(`--no-limiter`) and the SHA-256 of the case's lines and of every input file it names (also those a
+reservoir file names; not a `.prj`, which moves no water), and is refused, with the name of what differs,
+for anything else: a run that has begun cannot take a new inflow, DEM or structure. It is also refused
+when a member is missing. Where the files lie does not count, so a case folder that has moved, `.par`
+or TOML, resumes, and a `restartfile` line may be added to the case. Runs with a breach file do not
+write one. Sub-grid
+FV and the quadtree solvers (`accq`, `fvq`) have no restart files: they stop on `restartfile` or
+`--restart`, and say on the console and in `run.json` that `restartint` does nothing. A reservoir
+case with tailwater `"grid"` is run in several passes, which write over the restart file, so it
+cannot be resumed either (`passes` 1 can).
 A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
 folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
-missing, short or laid out differently (Boann 14.16.2). If the run before it wrote no NetCDF there is
-nothing to go on from: the resume starts a new file, without the frames before the restart. Until a run finishes it, the file reads as
-zero time steps with peak grids of no data.
+missing, short or laid out differently (Boann 14.16.2), or holds another run's frames (their checksums
+are in the restart file). If the run before it wrote no NetCDF there is
+nothing to go on from: the resume starts a new file, without the frames before the restart, and
+run.json warns of it. Until a run finishes it, the file reads as
+zero time steps with peak grids of no data. The other time-sampled products need their samples from the
+start too: when the first run was asked for none (`--outputs none`, or an engine called without
+`boann run`), a resume that is asked for them samples from the restart on, and run.json warns that the
+arrival, duration and recession maps, points and flow lines miss the time before (arrivals read late).
+The engine's own grids, `<resroot>.max` and `<resroot>.inittm` among them, are always whole.
 
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
 case file. `nscale` multiplies every Manning n (fpfric and the manningfile grid), `qscale` every
-QVAR inflow series; any other key replaces that case key. Then, with every member weighted the
+QVAR inflow series; any other key replaces that case key. The case's input files are
+read from the case's folder. A member's own is read from the member's folder `<out>/<name>/` when it
+is there, else from the case's folder. Then, with every member weighted the
 same:
 
 | File | What it holds |
@@ -383,7 +424,7 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   clip in one step. Prefer the CPU build when you need an exact mass ledger (see
   [docs/EMBEDDING.md](../../docs/EMBEDDING.md)).
 - **Step** (spec order): dt from the last state, alpha dx / max(sqrt(g h) + |u|), cut to land
-  on the next knot, snapshot, bed update or sim_time; every series at mid-step; every face from the
+  on the next knot (a gate opening's too), snapshot, bed update or sim_time; every series at mid-step; every face from the
   old state ([A12] weighting, Manning friction on the new discharge, no flow up the surface gradient,
   FREE / HFIX / HVAR edges); the positivity limiter with the step's point inflow and rain counted
   as the cell's water; continuity; point inflows in deck order; rain; the clamp at 0 (reported);
@@ -1215,7 +1256,7 @@ structurefile works.geojson
 |---|---|---|
 | `weir` | `crest_z` (or line z, or `breaklinedem`), `c` (1.705), `n` (1.5) | q = C H^1.5 (1 - (Hd/H)^n)^0.385, linear to 0 past Hd/H 0.95 |
 | `road` | as weir, `c` 1.656 (HDS-5 Cr in SI), `culvert` (name in the culvert file) | the weir law; reported with its culvert as one crossing |
-| `gate` | `sill` (or the face bed), `opening` (m, or [[hours, m], ...]), `cc` / `cs` (0.61), `width` | the sill weir while H <= a; above it the smaller of the weir and the gate: free Cc a sqrt(2gH)/sqrt(1+Cc a/H), submerged Cs a sqrt(2g(H-Hd)), blended over 5 % of a |
+| `gate` | `sill` (or the face bed), `opening` (m, or [[hours, m], ...]; two entries at one time are a sudden step, in the order written), `cc` / `cs` (0.61), `width` | the sill weir while H <= a; above it the smaller of the weir and the gate: free Cc a sqrt(2gH)/sqrt(1+Cc a/H), submerged Cs a sqrt(2g(H-Hd)), blended over 5 % of a |
 | `pump` | line from intake to outlet; `on`, `off`, `curve` [[lift m, Q m3/s], ...] or `q`, `radius` | Q from the curve at the static lift while running |
 
 - **Head.** H is on the upstream energy level (level + approach velocity head, at most half the

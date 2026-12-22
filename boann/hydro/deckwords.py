@@ -11,6 +11,8 @@ clean mass balance. Three things happen now:
 * ``unread(par, solver)`` lists the other words no Boann solver reads, for run.json's warnings and
   the console (outputs.post_run) and for ensemble.json: the run goes on, since decks written for
   other programs carry words that never meant anything to Boann;
+* an interval in seconds (INTERVALS) that is negative or not a number is refused too: it has no
+  meaning, and some solvers never got past t = 0 with one. 0 has one, in ZERO;
 * a word in QUIET (another program's output or GPU switches, or a word that asks for what Boann
   does anyway) passes in silence, as in every earlier version.
 
@@ -24,6 +26,7 @@ two from `nolimitslopes`, its opposite.
 A new deck word must be added to READ (and to FLAGS if it may stand alone); tests/test_boann_deckwords.py scans the package for words
 read from a deck and fails on one that is missing here.
 """
+import math
 import re
 
 # every word some Boann solver or tool reads from a deck, or answers with a message of its own
@@ -44,6 +47,24 @@ return_frac return_fracfile return_k_h runon sampleint saveint scs_dry_h scs_lam
 snow_ddf snow_tbase snow_tempfile snowmelt sourcecfl startfile structurefile subgrid swe swefile
 theta upwind visc xy_units z_units
 """.split())
+
+# READ words that name an input file: ensemble.py makes their paths absolute in a member's deck and
+# outputs.py hashes the files into run.json. A new one belongs here (tests/test_boann_deckwords.py
+# compares this list with the TOML case's). qt_blockmap names files a run writes
+FILES = ("demfile", "startfile", "manningfile", "bcifile", "bdyfile", "gaugefile", "rainfall",
+         "breachfile", "pointfile", "flowlines", "restartfile", "crs", "reservoirfile",
+         "culvertfile", "bridgefile", "breaklinefile", "breaklinedem", "structurefile", "icefile",
+         "nclassfile", "ndepthfile", "cnfile", "ga_ksfile", "ga_psifile", "ga_dthetafile",
+         "frozen_capfile", "return_fracfile", "snowmelt", "snow_tempfile", "swefile", "qt_areas",
+         "qt_levels")
+
+# READ words that are an interval in seconds, and what 0 asks for (inf is as good as 0)
+ZERO = {"saveint": "no snapshots", "massint": "one row, at the end of the run",
+        "restartint": "no restart files", "sampleint": "the default", "ncint": "the default"}
+INTERVALS = tuple(sorted(ZERO))
+
+# the solvers that neither write nor read a restart file
+NO_RESTART = ("accq", "fvq", "subfv")
 
 # words that name one Boann reads: the short names other programs take, and the names Boann's own TOML
 # case uses for a deck word it could not be found from by spelling
@@ -236,6 +257,33 @@ def refusal(par):
                     " and ".join("'{}'{}".format(w, " (it needs {})".format(CHOICES[w])
                                              if w in CHOICES else "") for w in empty),
                     "it" if len(empty) == 1 else "them"))
+    for w in INTERVALS:
+        v = _seconds(par, w)
+        if v is not None and not v >= 0.0:
+            return "the deck's {} is {}: give an interval in seconds, or 0 for {}".format(
+                w, par[w], ZERO[w])
+    return None
+
+
+def _seconds(par, w):
+    """The number a deck gives for w, NaN for a word that is none; None without a value."""
+    try:
+        return None if par.get(w) in (None, True) else float(par[w])
+    except ValueError:
+        return math.nan
+
+
+def wants(par, w):
+    """True when a deck gives an interval w that is one."""
+    return 0.0 < (_seconds(par, w) or 0.0) < math.inf
+
+
+def restart_note(par, solver):
+    """What to say of restartint in a deck run with a solver that has no restart files, or None."""
+    if solver in NO_RESTART and wants(par, "restartint"):
+        return ("the deck's restartint does nothing: solver {} writes no restart file, so this run "
+                "cannot be picked up if it stops (acc, fv, fv2, dg2 and nit write them)".format(
+                    solver))
     return None
 
 
@@ -283,6 +331,13 @@ def unread(par, solver=None):
     if empty:
         out.append("the deck gives no value for {}: Boann's default was used".format(
             ", ".join(empty)))
+    zero = [w for w in INTERVALS if ZERO[w] == "the default" and _seconds(par, w) == 0.0]
+    if zero:
+        out.append("the deck gives 0 for {}, which is no interval: Boann's default was used".format(
+            " and ".join(zero)))
+    note = restart_note(par, solver)
+    if note:
+        out.append(note)
     if out_of_use:
         out.append("the deck has {} that look{} commented out and {} left out: {} (Boann's comment "
                    "mark is #)".format("a line" if len(out_of_use) == 1 else "lines",

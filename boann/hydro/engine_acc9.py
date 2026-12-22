@@ -69,8 +69,13 @@ class _Series:
         self.series = series
         self.const = float(const)
 
-    def at(self, t):
-        return self.const if self.series is None else self.series.sample(t)
+    def line(self, t0, t1):
+        """(value at t0, slope) over [t0, t1], which holds no knot inside it. A sudden step at
+        either end stays outside the line."""
+        if self.series is None:
+            return self.const, 0.0
+        a, b = self.series.ends(t0, t1)
+        return a, (b - a) / (t1 - t0) if t1 > t0 else 0.0
 
 
 class Deck:
@@ -117,6 +122,8 @@ class Deck:
             raise EngineError("sim_time must be positive")
         self.dt_max = num("initial_tstep", 10.0)
         self.massint = num("massint", 300.0)
+        if not 0.0 < self.massint < math.inf:
+            self.massint = self.sim_time                        # 0: one row, at the end
         self.saveint = num("saveint", self.sim_time + 10.0)
         cfl = num("cfl", CFL_DEFAULT)
         self.alpha = min(cfl, CFL_MAX)
@@ -525,12 +532,8 @@ class Engine:
 
     def set_series(self, t0, t1):
         ab_ = self.bk.arrays["ser_ab"]
-        span = t1 - t0
         for k, s in enumerate(self.series):
-            a = s.at(t0)
-            b = (s.at(t1) - a) / span if (s.series is not None and span > 0.0) else 0.0
-            ab_[2 * k] = a
-            ab_[2 * k + 1] = b
+            ab_[2 * k], ab_[2 * k + 1] = s.line(t0, t1)
 
     def batch(self, t0, t_end, t_soft, nsteps):
         """Steps from t0 until t_end (landing on it) or until a step would start at or after
@@ -601,7 +604,8 @@ def _run(d, bk, progress, cancel, say):
 
     # events a step lands on
     snaps = d.snapshot_times()
-    ev = [bc9.event_times(d.bounds, d.rain, d.breach, d.sim_time), snaps, [d.sim_time]]
+    ev = [bc9.event_times(d.bounds, d.rain, d.breach, d.sim_time), snaps, [d.sim_time],
+          stc.opening_times(d.structures)]
     lo = d.losses
     if lo is not None:
         ev.append(lo.times(d.sim_time))       # the factors change only at these times
@@ -637,7 +641,7 @@ def _run(d, bk, progress, cancel, say):
                          breach=d.breach is not None)
     resumed = ck.load() if ck is not None else None
     trk = tracker.for_run(d.par_path, d.ny, d.nx, d.xll, d.yll, d.dx, d.z, d.valid, d.sim_time,
-                          d.saveint, restart.frames_counted(resumed[4]) if resumed else 0)
+                          d.saveint, restart.frame_sums(resumed[4]) if resumed else ())
 
     def track(t):
         h = h_now()
@@ -645,8 +649,6 @@ def _run(d, bk, progress, cancel, say):
         u, v = tracker.cell_velocity(qx, qy, h)
         trk.sample(t, h, u, v, faces=(qx, qy))
 
-    if trk is not None:
-        track(0.0)
     if snaps.size and not d.depthoff:
         dio._write_asc(_wd_name(root, 0), np.where(d.valid, h_now(), NODATA), d.xll, d.yll, d.dx)
     v_start = volume()
@@ -691,25 +693,6 @@ def _run(d, bk, progress, cancel, say):
     next_mass = d.massint if d.massint > 0 else math.inf
     ei = 0
     qin = qout = lastdt = 0.0
-    if resumed:
-        t, saved, rs, _logs, tstate = resumed
-        restart.restore_arrays(bk.arrays, saved)
-        eng.win = tuple(rs["win"]) if rs["win"] is not None else None
-        next_mass, qin, qout, lastdt = rs["next_mass"], rs["qin"], rs["qout"], rs["lastdt"]
-        v_start = rs["v_start"]
-        tot.update(rs["tot"])
-        if lo is not None and rs.get("losses"):
-            # the interval's factors as they were, so the resumed run is the uninterrupted one
-            lo.restore(rs["losses"]["state"])
-            loss_plan.update(rs["losses"]["plan"])
-            eng.set_rain_factor(lo.factor)
-        mass_rows[:] = [tuple(r) for r in rs["mass_rows"]]
-        gauge_rows[:] = [list(r) for r in rs["gauge_rows"]]
-        last_row.update(rs["last_row"])
-        mindt_int[0] = rs["mindt_int"]
-        if trk is not None and tstate:
-            trk.restore(tstate)
-        say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
 
     def loss_end():
         """The loss interval just ended: run-on soaks in, the dry soil recovers."""
@@ -730,11 +713,35 @@ def _run(d, bk, progress, cancel, say):
         ck.save(t, bk.arrays, {
             "win": eng.win, "next_mass": next_mass, "qin": qin, "qout": qout, "lastdt": lastdt,
             "v_start": v_start, "tot": tot, "mass_rows": mass_rows, "gauge_rows": gauge_rows,
+            "culvert_rows": culvert_rows, "struct_rows": struct_rows,
             "last_row": last_row, "mindt_int": mindt_int[0],
             "losses": {"state": lo.state(), "plan": loss_plan} if lo is not None else None},
             tracker=trk)
 
-    try:        # M3: abort the tracker's NetCDF if the loop is cancelled or fails
+    try:        # M3: abort the tracker's NetCDF if the first sample, the resume or the loop fails
+        if resumed:
+            t, saved, rs, _logs, tstate = resumed
+            restart.restore_arrays(bk.arrays, saved)
+            eng.win = tuple(rs["win"]) if rs["win"] is not None else None
+            next_mass, qin, qout, lastdt = rs["next_mass"], rs["qin"], rs["qout"], rs["lastdt"]
+            v_start = rs["v_start"]
+            tot.update(rs["tot"])
+            if lo is not None and rs.get("losses"):
+                # the interval's factors as they were, so the resumed run is the uninterrupted one
+                lo.restore(rs["losses"]["state"])
+                loss_plan.update(rs["losses"]["plan"])
+                eng.set_rain_factor(lo.factor)
+            mass_rows[:] = [tuple(r) for r in rs["mass_rows"]]
+            gauge_rows[:] = [list(r) for r in rs["gauge_rows"]]
+            culvert_rows[:] = rs["culvert_rows"]
+            struct_rows[:] = rs["struct_rows"]
+            last_row.update(rs["last_row"])
+            mindt_int[0] = rs["mindt_int"]
+            if trk is not None and not trk.restore(tstate, t):
+                track(t)
+            say("resumed from {} at t = {:.1f} s".format(ck.resume_path, t))
+        elif trk is not None:
+            track(0.0)
         while t < d.sim_time - 1e-9 * d.sim_time:
             if cancel is not None and cancel():
                 raise Cancelled("cancelled")
@@ -903,6 +910,8 @@ def _run(d, bk, progress, cancel, say):
         say("breach trigger: " + ("started the breach at {:g} s".format(tt) if tt is not None
             else "never met; the breach was not cut"))
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
+    if ck is not None:
+        stats["inputs_sha256"] = ck.inputs
     if trk is not None:
         stats.update(trk.finish(root))
     say("finished: {} steps in {:.1f} s; volume error {:.3g} m3 (clamped {:.3g} m3)".format(
