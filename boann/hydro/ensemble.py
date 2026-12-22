@@ -52,6 +52,9 @@ RES_KEYS = {"res_width": ("breach", "width"), "res_hours": ("breach", "hours"),
             "res_kd": ("breach", "kd_cm3_per_Ns"), "res_tau_c": ("breach", "tau_c_Pa"),
             "res_mode": ("breach", "mode"), "res_progression": ("breach", "progression"),
             "res_start_level": (None, "start_level")}
+# columns that name an input in a deck and mostly describe a member in a members file (low, high)
+PLAIN = ("breach", "bridge", "culvert", "dem", "friction", "gauge", "ice", "manning", "output",
+         "rain", "reservoir", "roughness", "start", "structure", "units")
 PSEUDO = ("nscale", "qscale") + tuple(RES_KEYS)
 RES_PATH_KEYS = ("storage", "area", "inflow", "spillway", "tailwater")
 FILE_KEYS = ("demfile", "startfile", "manningfile", "bcifile", "bdyfile", "gaugefile",
@@ -202,7 +205,9 @@ def check_keys(asked, members, say=lambda m: None):
     reads = {re.sub("[^a-z0-9]", "", k): k for k in deckwords.READ.union(PSEUDO)}
 
     def slip(k):
-        got = deckwords.meant(k, spelling_only=k not in asked)
+        if k in PLAIN and k not in asked:
+            return None
+        got = deckwords.meant(k)
         if got is None and k not in deckwords.KNOWN and k not in deckwords.DESCRIBES:
             n = deckwords.near(re.sub("[^a-z0-9]", "", k), [b for b, w in reads.items()
                                                             if w in PSEUDO])
@@ -211,12 +216,18 @@ def check_keys(asked, members, say=lambda m: None):
     keys = set(asked).union(*members)
     bad = sorted(k for k in keys if k not in PSEUDO and k not in deckwords.READ
                  and not (k == "name" and k not in asked))
+    for m in members:                           # it ran with the line empty: no rain, no inflow
+        blank = sorted(k for k in m if k in deckwords.READ and str(m[k]).strip() == "")
+        if blank:
+            raise EnsembleError("member {} gives no value for {}: give every member a value".format(
+                m["name"], ", ".join(blank)))
     # a column beside the one it looks like is a description of it (fpfric, fpfric_)
     stop = [k for k in bad if k in asked or (slip(k) and slip(k) not in keys)]
     if stop:
-        raise EnsembleError("Boann reads no member key {}".format(", ".join(
+        raise EnsembleError("Boann reads no member key {}{}".format(", ".join(
             "'{}'{}".format(k, " (did you mean '{}'?)".format(slip(k)) if slip(k) else "")
-            for k in stop)))
+            for k in stop), "" if set(stop) <= set(asked) else
+            "; if the column only describes the members, give it another name"))
     if bad:
         say("note: the members file's column(s) {} are no word Boann reads and change nothing in "
             "the runs".format(", ".join(bad)))
@@ -507,9 +518,9 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
                 "share of members whose ARR 2019 hazard class reaches H{}".format(k))
         tif("hazard_max", H.max(axis=0).astype(np.float64), "1",
             "highest ARR 2019 hazard class of any member (0 dry, 1-6 = H1-H6)")
-    if n_used > 1 and all(np.array_equal(p, peaks[0]) for p in peaks[1:]):
-        warned.append("every member gave the same peak depths, so these maps show no spread: what "
-                      "the members vary changes nothing in this case")
+    if n_used > 1 and all(np.array_equal(a, g[0]) for g in (peaks, arrs, hz) for a in g[1:]):
+        warned.append("every member gave the same depths, arrival times and hazard, so these maps "
+                      "show no spread: what the members vary changes nothing they hold")
         say("warning: " + warned[-1])
     summary = {"case": case, "solver": solver, "members": info, "depths_m": list(depths),
                "members_used": n_used, "members_dropped": dropped,

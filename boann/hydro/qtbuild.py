@@ -363,6 +363,8 @@ def mesh_command(par_path, log=print):
     if bw:
         st["breakline_warnings"] = bw
     if log:
+        for w in deckwords.unread(d.par):
+            log("warning: " + w)
         log("Quadtree: {:,} cells for {:,} fine cells ({}x fewer), {:,} faces".format(
             st["leaf_cells"], st["fine_cells"], st["reduction"], st["faces"]))
         log("  cells by side: " + ", ".join("{:g} m: {:,}".format(s * d.dx, n)

@@ -153,9 +153,10 @@ detected either, so check the DEM's vertical unit yourself.
 reads stops the run, in every engine, in `boann mesh` and in `boann run` before anything is solved,
 and the stop names the word it takes it for: `rainfal` or `rain_fall` for `rainfall`, `breach` for
 `breachfile`, `cfl=0.5` for `cfl 0.5`, the short names some programs take (`bci`, `bdy`, `nfile`,
-`nfp`, `simtime`, `start`) and TOML names such as `rain` and `roughness`. So does a word that asks
-for nothing without a value (`rainfall`, `bcifile`, `sim_time`, `fpfric` and the other input files)
-standing alone. Before 14.16.0 such a line was left out in silence. Any other word that no Boann
+`nfp`, `simtime`, `start`) and TOML names such as `rain` and `roughness`. So does a word
+standing alone without the value it needs: every input file, and every number but the few whose
+default is then used, which is said in a warning (`crs`, the units, the `culvert_` options, the lists
+of map depths). Flags such as `padaptive` and `runon` stand alone as before. Before 14.16.0 such a line was left out in silence. Any other word that no Boann
 solver reads is named in `run.json`'s `warnings` and on the console, and the run goes on: words of
 other programs that can change the water (sub-grid channels, weirs, infiltration), words Boann does
 not know, a line commented out with a mark other than `#`, and `fv1`, `fv2` or `dg2` in a deck run
@@ -164,7 +165,7 @@ programs' output, logging and GPU switches pass in silence. To keep a line the c
 `#` before it. Not covered: a word Boann reads that the chosen solver has no use for (`qt_tol`
 without a quadtree), a word given twice (the last line counts), and a deck run with
 `--solver external`. `boann ensemble` stops on a `--vary` or `--dist` key Boann does not read and on
-a misspelt `--members` column, and `ensemble.json`'s `warnings` name the deck's unused words, the
+a misspelt `--members` column, and on a member with a blank cell under a deck word, and `ensemble.json`'s `warnings` name the deck's unused words, the
 members file's other columns, and an ensemble whose members all came out the same.
 
 **The deck's declaration (Boann 14.1.0, the DEM unit contract).** `z_units` and `xy_units` in the

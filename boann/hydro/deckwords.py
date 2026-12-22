@@ -7,7 +7,7 @@ clean mass balance. Three things happen now:
 * ``check(par)``, called by every engine's run_par, by `boann mesh` and (as ``refusal``) by `boann
   run` before anything is solved, REFUSES a word that is a slip of one Boann reads (a letter or two
   off, an underscore or `file` more or less, `word=value`) or another name for it, naming the word
-  it takes it for, and a word such as `rainfall` or `bcifile` that stands without its value;
+  it takes it for, and a word that stands without the value it needs (all but FLAGS and DEFAULTED);
 * ``unread(par, solver)`` lists the other words no Boann solver reads, for run.json's warnings and
   the console (outputs.post_run) and for ensemble.json: the run goes on, since decks written for
   other programs carry words that never meant anything to Boann;
@@ -21,7 +21,7 @@ The words of other programs come before the slip test, underscores and a plural 
 matters: `voutput` is two letters from `outputs`, `stagefile` two from `startfile`, and `limit_slopes`
 two from `nolimitslopes`, its opposite.
 
-A new deck word must be added to READ; tests/test_boann_deckwords.py scans the package for words
+A new deck word must be added to READ (and to FLAGS if it may stand alone); tests/test_boann_deckwords.py scans the package for words
 read from a deck and fails on one that is missing here.
 """
 import re
@@ -58,11 +58,24 @@ ALIASES = {"simtime": "sim_time", "nfp": "fpfric", "nfile": "manningfile", "bci"
 DESCRIBES = frozenset("depth end_time run_id run_no runname runno sim_title start_date "
                       "start_time".split())
 
-# words that ask for nothing without a value. `rainfall` alone, or `rainfall # storm.rain`, ran with
-# no rain, and `bcifile` alone with no inflow, as silently as a misspelt word did
-NEEDS_VALUE = frozenset("""
-bcifile bdyfile breachfile breaklinefile bridgefile culvertfile demfile fpfric gaugefile icefile
-manningfile nclassfile ndepthfile pointfile rainfall reservoirfile sim_time startfile structurefile
+# a known word with one of these after it (rainfall_mm, storm_id) is a word of its own, not a slip
+QUALIFIERS = frozenset("cm date ft h hr hrs id in label m min mm name no note num s sec "
+                       "time".split())
+
+# READ words that mean something standing alone
+FLAGS = frozenset("""
+1dfriction advection depthoff nitcoarse nitconvtable nitcrests nitdownscale nitfloor nitsinuosity
+nitsubn nolimitslopes padaptive padaptive_all qt_channels qt_dryskip runon sourcecfl upwind
+""".split())
+
+# READ words that standing alone leave Boann's own default in place, which the run then uses: named
+# in a warning. Every other READ word with no value stops the run. `rainfall # storm.rain` ran with
+# no rain, a bare `cnfile` or `swefile` lost the runoff or the melt, and some engines took a number
+# with no value as 1, all as silently as a misspelt word
+DEFAULTED = frozenset("""
+arrival_bands arrival_depths bridge_rules crs culvert_blockage culvert_blockage_method
+culvert_blockage_trigger culvert_coupling culvert_drawcap culvert_eqcap culvert_patch_depth
+culvert_relax culvert_sense extent_depths lossint outputs restartint xy_units z_units
 """.split())
 
 # the solver a deck written for another program asks for. Boann takes its solver from --solver or
@@ -97,12 +110,16 @@ weirfile
 KNOWN = READ | QUIET | FOREIGN | frozenset(SCHEMES)
 
 
+NEEDS_VALUE = READ - FLAGS - DEFAULTED
+
+
 def _bare(w):
     return re.sub(r"[^a-z0-9]", "", w)
 
 
 _BARE_READ = {_bare(w): w for w in sorted(READ)}
 _BARE_OTHER = {_bare(w): w for w in sorted(KNOWN - READ)}
+_BARE_KNOWN = frozenset(_BARE_READ) | frozenset(_BARE_OTHER)
 _BARE_ALIAS = {_bare(w): m for w, m in ALIASES.items()}
 _BARE_DESCRIBES = frozenset(_bare(w) for w in DESCRIBES)
 _COMMENTED = re.compile(r"//|/\*|--|[%!;'\"]")      # comment marks of other languages
@@ -127,36 +144,51 @@ def _other(b):
     return _BARE_OTHER.get(b) or (_BARE_OTHER.get(b[:-1]) if b.endswith("s") else None)
 
 
+def _limit(b, known):
+    """How many edits still make b a slip of `known`: one in a word of 4 to 7 letters, two in a
+    longer one. The `file` that ends so many words is not counted, or `tidefile` would be a slip
+    of `icefile`; a three-letter word is one edit from too much, unless it carries that ending."""
+    if not known.endswith("file"):
+        return 0 if len(known) < 4 else 1 if len(known) < 8 else 2
+    stem = len(known) - 4
+    if b.endswith("file") and stem < 3:         # infile is not cnfile
+        return 0
+    return 1 if stem < 8 else 2
+
+
 def near(b, words):
-    """The nearest of `words` (letters and digits only) to b, if it is near enough to be a slip of
-    it: one edit in a word of 4 to 7 letters, two in a longer one. A three-letter word is one edit
-    from too much. (edits, word) or None."""
-    limit = 0 if len(b) < 4 else 1 if len(b) < 8 else 2
-    best = min((distance(b, k), k) for k in words)
-    return best if best[0] <= limit else None
+    """(edits, word) of the nearest of `words` (letters and digits only) that b is a slip of."""
+    best = None
+    for k in sorted(words):
+        if abs(len(k) - len(b)) <= 2:
+            d = distance(b, k)
+            if d <= _limit(b, k) and (best is None or d < best[0]):
+                best = (d, k)
+    return best
 
 
-def meant(word, spelling_only=False):
-    """The word Boann reads that `word` is a slip of, or None (also for a word it knows).
-    spelling_only: a letter or two off, or an underscore, and not another name for it."""
+def meant(word):
+    """The word Boann reads that `word` is a slip of, or None (also for a word it knows)."""
     w = word.lower()
     if w in KNOWN or _COMMENTED.match(w):
         return None
     head = re.split(r"[=:,]", w, maxsplit=1)[0]
     if head != w and head:                      # cfl=0.5, cfl:0.5
-        return head if head in READ else meant(head, spelling_only)
+        return head if head in READ else meant(head)
     b = _bare(w)
     if b in _BARE_READ:                         # rain_fall
         return _BARE_READ[b]
     if b in _BARE_ALIAS:
-        return None if spelling_only else _BARE_ALIAS[b]
-    if not spelling_only:
-        one = b[:-1] if b.endswith("s") else b  # Manning-file, breach, culverts, rainfallfile
-        for form in (b + "file", one, one + "file", b[:-4] if b.endswith("file") else ""):
-            if form in _BARE_READ and not _other(b):
-                return _BARE_READ[form]
+        return _BARE_ALIAS[b]
     if _other(b) or b in _BARE_DESCRIBES:
         return None
+    stem, _sep, last = w.rpartition("_")
+    if last in QUALIFIERS and _bare(stem) in _BARE_KNOWN:
+        return None
+    one = b[:-1] if b.endswith("s") else b      # Manning-file, breach, culverts, rainfallfile
+    for form in (b + "file", one, one + "file", b[:-4] if b.endswith("file") else ""):
+        if form in _BARE_READ:
+            return _BARE_READ[form]
     got = near(b, _BARE_READ)
     if got is None:
         return None
@@ -175,6 +207,9 @@ def slip_message(found):
         joined = re.match(r"[^=:,]+([=:,])", w)
         if _bare(w) in ("friction", "manning", "mannings", "roughness"):
             hint = "fpfric' for one value or 'manningfile' for a grid?"
+        elif _bare(w) == "arrivaldepth":
+            hint = ("inittm_depth' for the depth that counts as arrived, or 'arrival_depths' for "
+                    "the depths of the maps?")
         else:
             hint = "{}'{}?".format(m, ", with a space, not '{}', before its value".format(
                 joined.group(1)) if joined else "")
@@ -240,6 +275,10 @@ def unread(par, solver=None):
         out.append("the deck has {} Boann does not know and did not use: {} (check the "
                    "spelling)".format("a word" if len(unknown) == 1 else "words",
                                       ", ".join(unknown)))
+    empty = sorted(w for w in par if w in DEFAULTED and par[w] is True)
+    if empty:
+        out.append("the deck gives no value for {}: Boann's default was used".format(
+            ", ".join(empty)))
     if out_of_use:
         out.append("the deck has {} that look{} commented out and {} left out: {} (Boann's comment "
                    "mark is #)".format("a line" if len(out_of_use) == 1 else "lines",

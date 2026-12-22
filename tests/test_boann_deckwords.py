@@ -96,7 +96,8 @@ def test_boann_deckwords_slips_are_named_and_other_programs_words_are_not():
                  ("breach", "breachfile"), ("culvert", "culvertfile"), ("bci", "bcifile"),
                  ("nfile", "manningfile"), ("simtime", "sim_time"), ("nfp", "fpfric"),
                  ("friction", "fpfric"), ("rain", "rainfall"), ("roughness", "fpfric"),
-                 ("culverts", "culvertfile"), ("arrival_depth", "inittm_depth"),
+                 ("culverts", "culvertfile"), ("arrival_depth", "inittm_depth"), ("breachfle", "breachfile"),
+                 ("bdfile", "bdyfile"), ("gaugfile", "gaugefile"), ("ga_dthetfiel", "ga_dthetafile"),
                  ("dtheta", "ga_dtheta"), ("units", "z_units"), ("manningfiel", "manningfile"),
                  ("raifnall", "rainfall"), ("rainfall,x", "rainfall"), ("fpfirc", "fpfric"), ("fpfrc", "fpfric"), ("adaptive", "padaptive"),
                  ("cfl=0.5", "cfl"), ("CFL:", "cfl"), ("rainfal=x", "rainfall")):
@@ -106,7 +107,9 @@ def test_boann_deckwords_slips_are_named_and_other_programs_words_are_not():
               "weirfile", "rainfallmask", "restart", "acceleration", "elevoff", "hazard", "fv1",
               "limit_slopes", "stage_file", "dam_file", "voutputs", "qoutputs", "stagefil",
               "run_no", "start_time", "sim_title", "depth", "//rainfall", "%fpfric", "!startfile",
-              ";cfl", "--cfl", "mnnigfle", "physicalinflow",
+              ";cfl", "--cfl", "mnnigfle", "physicalinflow", "maskfile", "massfile",
+              "tidefile", "infile", "outfile", "min_depth", "breach_time", "rainfall_mm",
+              "storm_id", "restart_no", "saveint_s",
               "note", "title", "scenario", "crs", "cn", "swe", "epsg", "//"):
         assert deckwords.meant(w) is None, (w, deckwords.meant(w))
     for w in deckwords.KNOWN:
@@ -115,11 +118,17 @@ def test_boann_deckwords_slips_are_named_and_other_programs_words_are_not():
     assert not (deckwords.QUIET & deckwords.FOREIGN)
     assert not (set(deckwords.ALIASES) & deckwords.KNOWN)
     assert set(deckwords.ALIASES.values()) <= deckwords.READ
-    assert deckwords.NEEDS_VALUE <= deckwords.READ
+    assert (deckwords.FLAGS | deckwords.DEFAULTED) <= deckwords.READ
+    # every input file, in a deck or in a TOML case, must have its name
+    files = {w for w in deckwords.READ if w.endswith("file")} | \
+        {w.lower() for w in tomldeck.PATHS.values()} | {"rainfall", "flowlines", "cn", "swe"}
+    assert files - {"crs"} <= deckwords.NEEDS_VALUE, files - deckwords.NEEDS_VALUE
     # what the stop tells the user to do
     m = deckwords.slip_message
     assert "with a space, not '=', before its value" in m([("cfl=0.5", "cfl")])
     assert "with a space" not in m([("rainfal", "rainfall")])
+    assert "'inittm_depth'" in m([("arrival_depth", "inittm_depth")]) and \
+        "'arrival_depths'" in m([("arrival_depth", "inittm_depth")])
     assert "'fpfric' for one value or 'manningfile' for a grid" in m([("roughness", "fpfric")])
     # a TOML case's own names are never taken for a different word
     for t in ("PATHS", "NUMBERS", "WORDS", "FLAGS"):
@@ -137,6 +146,11 @@ def test_boann_deckwords_unused_words_warn_and_ordinary_decks_stay_silent():
         assert about(_deck(d, ordinary), "acc") == []
         for solver in ("fv", "fvq", "subfv"):           # subfv takes no rain
             assert about(_deck(d, ordinary[solver == "subfv":] + ["fv1"]), solver) == []
+        for w in sorted(deckwords.FLAGS):               # a flag stands alone
+            assert deckwords.refusal({w: True}) is None and deckwords.unread({w: True}) == []
+        got = about(_deck(d, ["crs", "bridge_rules", "outputs"]), "acc")
+        assert got == ["the deck gives no value for bridge_rules, crs, outputs: Boann's default "
+                       "was used"], got
         got = about(_deck(d, ["SGCwidth w.asc", "fv1", "scenario dam A", "//rainfall r.rain"]),
                     "acc")
         assert len(got) == 4, got
@@ -210,9 +224,18 @@ def test_boann_deckwords_the_ensemble_refuses_a_key_that_varies_nothing():
         assert [m["name"] for m in s["members"]] == ["a", "b"]
         assert len(s["warnings"]) == 1 and "breach width" in s["warnings"][0], s["warnings"]
         assert "breach" not in deckio.read_par(os.path.join(out, "a", "member.par"))
-        for col, m in (("fpfrc", "fpfric"), ("nscal", "nscale"), ("res_widht", "res_width")):
+        for col, m in (("fpfrc", "fpfric"), ("nscal", "nscale"), ("res_widht", "res_width"),
+                       ("bdy", "bdyfile")):
             _stops(lambda: ens(**members("name,{}\na,0.03\nb,0.05\n".format(col))),
                    ensemble.EnsembleError, "did you mean '{}'".format(m))
+        # a blank cell ran its member without the input: refused before any member runs
+        shutil.rmtree(out)
+        _stops(lambda: ens(**members("name,rainfall\na,{}/r.rain\nb,\n".format(d))),
+               ensemble.EnsembleError, "member b gives no value for rainfall")
+        assert not os.path.exists(out)
+        # members that differ in arrival time alone do have a spread
+        s = ens(vary=["inittm_depth=0.001,0.005"])
+        assert s["warnings"] == [], s["warnings"]
         # a deck word nobody reads, and members that differ in nothing, reach ensemble.json
         s = ens(vary=["qt_tol=0.1,1"], case=_deck(d, ["rainfall r.rain", "scenario A"], "e.par"))
         with open(s["_path"]) as f:
