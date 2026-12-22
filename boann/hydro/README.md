@@ -401,7 +401,9 @@ command buffers, and the wet look reads the window (it is skipped while it would
 mostly dry ground) and `--case compact` (a breach on a closed plain: the window is mostly water)
 are the two ends.
 
-`DAMSAFETY_MF_TG=WxH` sets the Metal threadgroup size of every kernel in place of the default
+`DAMSAFETY_MF_METAL_MEM=private` keeps the grids in the GPU's own memory (`auto`: only on a GPU
+that has its own, such as an Intel Mac's AMD card; default `shared`); no result changes, and
+`tools/mac_gpu_profile.py` times the two. `DAMSAFETY_MF_TG=WxH` sets the Metal threadgroup size of every kernel in place of the default
 (the execution width by up to 8 rows), for A/B speed tests. The kernels use no threadgroup
 memory, so the grids do not change; the outflow and clipped totals are summed per SIMD group
 before rounding, so the `.mass` file's totals can move by a rounding unit.
