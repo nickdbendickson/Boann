@@ -780,7 +780,7 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
                     f.write("{},{!r},{!r}\n".format(name.replace(",", " "), x, y))
             f.write("{},{!r},{!r}\n".format(TW_NAME, *res.tail_point))
         swap["pointfile"] = pts_out
-    with open(par_path, encoding="utf-8") as g, open(par_out, "w", encoding="utf-8") as f:
+    with open(par_path, encoding="utf-8-sig") as g, open(par_out, "w", encoding="utf-8") as f:
         for line in g:
             body = line.split("#", 1)[0].strip()
             k = body.split(None, 1)[0].lower() if body else ""

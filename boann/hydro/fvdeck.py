@@ -23,6 +23,7 @@ from . import bridge as br
 from . import culvert as cv
 from . import structure as stc
 from . import deckio as bl
+from . import deckwords
 from . import losses
 from . import roughness as rough
 
@@ -49,6 +50,7 @@ class Deck:
     def __init__(self, par_path):
         wd = os.path.dirname(os.path.abspath(par_path))
         par = bl.read_par(par_path)
+        deckwords.check(par)                    # a misspelt or valueless word stops first (14.16.0)
         self.par = par
 
         def path(key):

@@ -179,8 +179,8 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     conserved variables (Uh, Uhu, Uhv) and their previous-step RK2 copy (Uh0, Uhu0, Uhv0) are stored
     packed, three modal coefficients per cell (3*cells floats): [3 i + 0] element average, [3 i + 1]
     x-slope, [3 i + 2] y-slope. The bed z is piecewise constant (one float per cell). fs holds each
-    face's surface-reconstruction bed terms (Boann 12: four runs over the x faces, then four over the
-    y faces), written by k_faces_dg2 and read by k_cont_dg2. tseed and ton are the dry-tile skip.
+    face's surface-reconstruction bed terms plus its normal-momentum flux (Boann 12: four runs over
+    the x faces, then four over the y faces), written by k_faces_dg2 and read by k_cont_dg2. tseed and ton are the dry-tile skip.
     30 buffers plus Params at 30 fill Metal's 31-slot cap. Culverts (Boann 14.1.0) as FV1's:
     n_culv_src entries (plus one header word) after the sources and water-level faces in s_cell,
     one float each at the end of src, the culvert block (n_cblock floats) after the series values

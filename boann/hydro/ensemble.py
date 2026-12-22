@@ -42,7 +42,7 @@ import re
 
 import numpy as np
 
-from . import outputs
+from . import deckwords, outputs
 from .hazard import arr_classes
 from .deckio import read_par, read_bdy, _read_asc, _write_asc
 
@@ -52,6 +52,9 @@ RES_KEYS = {"res_width": ("breach", "width"), "res_hours": ("breach", "hours"),
             "res_kd": ("breach", "kd_cm3_per_Ns"), "res_tau_c": ("breach", "tau_c_Pa"),
             "res_mode": ("breach", "mode"), "res_progression": ("breach", "progression"),
             "res_start_level": (None, "start_level")}
+# columns that name an input in a deck and mostly describe a member in a members file (low, high)
+PLAIN = ("breach", "bridge", "culvert", "dem", "friction", "gauge", "ice", "manning", "output",
+         "rain", "reservoir", "roughness", "start", "structure", "units")
 PSEUDO = ("nscale", "qscale") + tuple(RES_KEYS)
 RES_PATH_KEYS = ("storage", "area", "inflow", "spillway", "tailwater")
 FILE_KEYS = ("demfile", "startfile", "manningfile", "bcifile", "bdyfile", "gaugefile",
@@ -81,10 +84,16 @@ def members_from(vary, members_csv=None):
     """[{name, key: value...}]"""
     out = []
     if members_csv:
-        with open(members_csv, encoding="utf-8", newline="") as f:
+        with open(members_csv, encoding="utf-8-sig", newline="") as f:
             for i, row in enumerate(csv.DictReader(f)):
+                extra = [v for v in row.pop(None, None) or () if v.strip()]
+                if extra:                       # 0,02 in a comma file is two cells
+                    raise EnsembleError("{}: member row {} has more cells than the header ({}). A "
+                                        "decimal comma?".format(members_csv, i + 1, ", ".join(extra)))
+                if not any((v or "").strip() for v in row.values()):
+                    continue                    # a spreadsheet's trailing row of commas
                 m = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
-                m.setdefault("name", "m{:03d}".format(i + 1))
+                m["name"] = m.get("name") or "m{:03d}".format(i + 1)
                 out.append(m)
     if vary:
         keys = [k for k, _v in vary]
@@ -193,15 +202,56 @@ def _abs(base, v):
     return v if os.path.isabs(v) else os.path.join(base, v)
 
 
-def write_member(case, member, folder):
+def check_keys(asked, members, say=lambda m: None):
+    """Stop on a member key that Boann does not read from a deck (Boann 14.16.0): it went into every
+    member's deck unread, so the members came out as copies of one run and the maps showed no
+    spread, which reads as certainty. `asked` are the --vary / --dist keys. A --members file may
+    carry columns that only describe a member (a note, a probability): those are left out of the
+    members' decks and returned, unless they are a misspelling of a key Boann reads."""
+    reads = {re.sub("[^a-z0-9]", "", k): k for k in deckwords.READ.union(PSEUDO)}
+
+    def slip(k):
+        if k in PLAIN and k not in asked:
+            return None
+        got = deckwords.meant(k)
+        if got is None and k not in deckwords.KNOWN and k not in deckwords.DESCRIBES:
+            n = deckwords.near(re.sub("[^a-z0-9]", "", k), [b for b, w in reads.items()
+                                                            if w in PSEUDO])
+            got = reads[n[1]] if n else None
+        return got
+    keys = set(asked).union(*members)
+    bad = sorted(k for k in keys if k not in PSEUDO and k not in deckwords.READ
+                 and not (k == "name" and k not in asked))
+    for m in members:                           # it ran with the line empty: no rain, no inflow
+        blank = sorted(k for k in m if (k in deckwords.READ or k in PSEUDO)
+                       and str(m[k]).strip() == "")
+        if blank:
+            raise EnsembleError("member {} gives no value for {}: give every member a value".format(
+                m["name"], ", ".join(blank)))
+    # a column beside the one it looks like is a description of it (fpfric, fpfric_)
+    stop = [k for k in bad if k in asked or (slip(k) and slip(k) not in keys)]
+    if stop:
+        raise EnsembleError("Boann reads no member key {}{}".format(", ".join(
+            "'{}'{}".format(k, " (did you mean '{}'?)".format(slip(k)) if slip(k) else "")
+            for k in stop), "" if set(stop) <= set(asked) else
+            "; if the column only describes the members, give it another name"))
+    if bad:
+        say("note: the members file's column(s) {} are no word Boann reads and change nothing in "
+            "the runs".format(", ".join(bad)))
+    return bad
+
+
+def write_member(case, member, folder, leave=()):
     """The member's case file in folder: the case's lines with keys replaced, input paths made
-    absolute, nscale / qscale applied to copies of the inputs. Returns its path."""
+    absolute, nscale / qscale applied to copies of the inputs. `leave` are the member's columns
+    that are no deck word (check_keys). Returns its path."""
     base = os.path.dirname(os.path.abspath(case))
     par = read_par(case)
     os.makedirs(folder, exist_ok=True)
-    over = {k: v for k, v in member.items() if k != "name" and k not in PSEUDO}
+    over = {k: v for k, v in member.items()
+            if k != "name" and k not in PSEUDO and k not in leave}
     lines, seen = [], set()
-    with open(case, encoding="utf-8") as f:
+    with open(case, encoding="utf-8-sig") as f:
         for line in f:
             body = line.split("#", 1)[0].strip()
             if not body:
@@ -316,7 +366,8 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     if vary or members_csv:
         members = members_from(parse_vary(vary), members_csv)
     if sample:
-        d = parse_dist(dists) if isinstance(dists[0] if dists else None, str) else list(dists)
+        d = parse_dist(dists) if isinstance(dists[0] if dists else None, str) else [
+            (str(v[0]).strip().lower(),) + tuple(v[1:]) for v in dists]
         if not d:
             raise EnsembleError("--sample needs at least one --dist KEY=SPEC")
         drawn = sample_members(d, int(sample), seed)
@@ -330,6 +381,17 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     if not members:
         raise EnsembleError("no members: give --vary key=v1,v2, --members file.csv or "
                             "--sample N with --dist")
+    warned, leave = [], []
+    if cli.solver_key(solver) != "external":
+        d = parse_dist(dists) if isinstance(dists[0] if dists else None, str) else dists
+        leave = check_keys([v[0] for v in parse_vary(vary)] +
+                           [str(v[0]).strip().lower() for v in d], members, say)
+        if leave:
+            warned.append("the members file's column(s) {} are no word Boann reads and changed "
+                          "nothing in the runs".format(", ".join(leave)))
+        for w in deckwords.unread(read_par(case), cli.solver_key(solver)):  # members run quiet
+            warned.append(w)
+            say("warning: " + w)
     depths = tuple(depths) if depths else (0.001, 0.3, 0.6)
     par = read_par(case)
     crs = outputs.case_crs(par, base)
@@ -345,7 +407,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     dropped = []
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
-        p = write_member(case, m, folder)
+        p = write_member(case, m, folder, leave)
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
         # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that
@@ -463,9 +525,13 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
                 "share of members whose ARR 2019 hazard class reaches H{}".format(k))
         tif("hazard_max", H.max(axis=0).astype(np.float64), "1",
             "highest ARR 2019 hazard class of any member (0 dry, 1-6 = H1-H6)")
+    if n_used > 1 and all(np.array_equal(a, g[0]) for g in (peaks, arrs, hz) for a in g[1:]):
+        warned.append("every member gave the same depths, arrival times and hazard, so these maps "
+                      "show no spread: what the members vary changes nothing they hold")
+        say("warning: " + warned[-1])
     summary = {"case": case, "solver": solver, "members": info, "depths_m": list(depths),
                "members_used": n_used, "members_dropped": dropped,
-               "crs": crs.as_dict(), "outputs": [{"path": w, "sha256": outputs.sha256(w)}
+               "warnings": warned, "crs": crs.as_dict(), "outputs": [{"path": w, "sha256": outputs.sha256(w)}
                                                  for w in written]}
     js = os.path.join(out_dir, "ensemble.json")
     with open(js, "w", encoding="utf-8") as f:

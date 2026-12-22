@@ -37,6 +37,7 @@ from . import roughness
 from . import tracker
 from . import fvdeck
 from . import deckio as dio
+from . import deckwords
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC (local inertial)"
@@ -80,6 +81,7 @@ class Deck:
             par = dio.read_par(self.par_path)
         except OSError as e:
             raise EngineError("cannot read {}: {}".format(par_path, e))
+        deckwords.check(par)                    # a misspelt or valueless word stops first (14.16.0)
         self.par = par
         notes = []
 

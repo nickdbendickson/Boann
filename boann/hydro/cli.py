@@ -303,7 +303,11 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
         # getattr defaults: a validated external plugin is guaranteed run_par but not NAME/VERSION
         out("Boann {} - {} {}".format(BOANN_VERSION, getattr(mod, "NAME", key),
                                        getattr(mod, "VERSION", "?")))
-    from . import outputs
+    from . import deckwords, outputs
+    if key != "external":                       # a plugin may read words of its own
+        why = deckwords.refusal(deckio_par(par_path))    # before anything is solved (14.16.0)
+        if why:
+            raise CliError(why)
     try:
         outputs.products_wanted(deckio_par(par_path), products)    # a bad outputs word stops here
     except ValueError as e:

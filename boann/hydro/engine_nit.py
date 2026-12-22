@@ -52,6 +52,7 @@ import time
 import numpy as np
 
 from . import deckio as dio
+from . import deckwords
 from . import nit_tables as ntab
 from . import nit_ref as nref
 from . import nit_terrain as nterr
@@ -106,6 +107,7 @@ class Deck:
         self.par_path = os.path.abspath(par_path)
         wd = os.path.dirname(self.par_path)
         par = self.par = dio.read_par(par_path)
+        deckwords.check(par)                    # a misspelt or valueless word stops first (14.16.0)
         notes = self.notes = []
 
         def path(key):
