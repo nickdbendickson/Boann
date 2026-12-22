@@ -1,0 +1,52 @@
+name: kit check (temporary)
+on:
+  push:
+    branches: [claude/project-thread-unseig]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: launcher from a folder with a space
+        shell: cmd
+        env:
+          NOPAUSE: "1"
+        run: |
+          xcopy /e /i /q kit_check "C:\New folder\kit" >nul
+          cd /d C:\
+          call "C:\New folder\kit\RUN_WINDOWS.bat" --cases lake,ritter,thacker --boann "%GITHUB_WORKSPACE%"
+      - if: always()
+        shell: cmd
+        run: type "C:\New folder\kit\results\*\REPORT.md"
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install numpy
+      - name: launcher, auto backend, sandbox on, old bash
+        run: |
+          cp -R . "$RUNNER_TEMP/bo"
+          cp -R kit_check "$RUNNER_TEMP/kit dir"; cp -R "$RUNNER_TEMP/bo" "$RUNNER_TEMP/kit dir/boann"
+          /bin/bash --version | head -1
+          SANDBOX=1 /bin/bash "$RUNNER_TEMP/kit dir/run_mac.sh" --cases lake,ritter,thacker
+      - name: processor
+        if: always()
+        run: /bin/bash "$RUNNER_TEMP/kit dir/run_mac.sh" --cases lake,ritter,thacker --backend cpu
+      - if: always()
+        run: cat "$RUNNER_TEMP/kit dir"/results/*/REPORT.md

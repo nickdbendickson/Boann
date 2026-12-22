@@ -1,0 +1,5 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write* (subpath (param "HOMEDIR")))
+(allow file-write* (subpath (param "ROOT")))

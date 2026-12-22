@@ -1,0 +1,139 @@
+{
+ "boann_version": "14.18.0",
+ "runs": {
+  "lake/acc": {
+   "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "level error, largest (m)": 0.01,
+     "speed, largest (m/s)": 0.02
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "level error, largest (m)": 0.0004999999999999449,
+    "speed, largest (m/s)": 0.0
+   },
+   "typical_depth_m": 1.0
+  },
+  "lake/dg2": {
+   "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "level error, largest (m)": 0.01,
+     "speed, largest (m/s)": 0.02
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "level error, largest (m)": 0.000500000000000056,
+    "speed, largest (m/s)": 0.0
+   },
+   "typical_depth_m": 1.0
+  },
+  "lake/fv": {
+   "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "level error, largest (m)": 0.01,
+     "speed, largest (m/s)": 0.02
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "level error, largest (m)": 0.000500000000000056,
+    "speed, largest (m/s)": 0.0
+   },
+   "typical_depth_m": 1.0
+  },
+  "lake/fv2": {
+   "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "level error, largest (m)": 0.01,
+     "speed, largest (m/s)": 0.02
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "level error, largest (m)": 0.0004999999999999449,
+    "speed, largest (m/s)": 0.0
+   },
+   "typical_depth_m": 1.0
+  },
+  "ritter/dg2": {
+   "deck": "751b490043131226aec45ab5fcc5171232e5a9a5d3e75752eec832d404d4e620",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "depth error, RMS (m)": 0.01
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "depth error, RMS (m)": 0.002153179303862245
+   },
+   "typical_depth_m": 1.0
+  },
+  "ritter/fv": {
+   "deck": "751b490043131226aec45ab5fcc5171232e5a9a5d3e75752eec832d404d4e620",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "depth error, RMS (m)": 0.01
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "depth error, RMS (m)": 0.009041098355042224
+   },
+   "typical_depth_m": 1.0
+  },
+  "ritter/fv2": {
+   "deck": "751b490043131226aec45ab5fcc5171232e5a9a5d3e75752eec832d404d4e620",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "depth error, RMS (m)": 0.01
+    },
+    "rms_m": 0.005
+   },
+   "truth": {
+    "depth error, RMS (m)": 0.003227483461901703
+   },
+   "typical_depth_m": 1.0
+  },
+  "thacker/dg2": {
+   "deck": "41b5a4c0f056912cd724ee7e0efc2308b1b333e6225a108d9a41c8c82d213101",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "depth error over 3 swings, RMS (m)": 0.00507
+    },
+    "rms_m": 0.002535
+   },
+   "truth": {
+    "depth error over 3 swings, RMS (m)": 0.009862858111589014
+   },
+   "typical_depth_m": 0.507
+  },
+  "thacker/fv": {
+   "deck": "41b5a4c0f056912cd724ee7e0efc2308b1b333e6225a108d9a41c8c82d213101",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "depth error over 3 swings, RMS (m)": 0.00504
+    },
+    "rms_m": 0.00252
+   },
+   "truth": {
+    "depth error over 3 swings, RMS (m)": 0.016008432873129134
+   },
+   "typical_depth_m": 0.504
+  }
+ }
+}
