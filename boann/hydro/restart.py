@@ -75,10 +75,13 @@ class Checkpoints(object):
         for k, text in (logs or {}).items():
             blob["log__" + k] = np.frombuffer(text.encode("utf-8"), np.uint8)
         if tracker is not None:
+            tracker.flush()                     # the frames it counts are on disk before it is
             for k, v in tracker.state().items():
                 blob["trk__" + k] = np.asarray(v)
         tmp = self.path + ".part.npz"
         np.savez(tmp, **blob)
+        if tracker is not None:
+            tracker.checkpointed = True         # a cancel from here on keeps the frames
         os.replace(tmp, self.path)
         self.written += 1
         while self.next_t <= t + 1e-9 * max(1.0, t):

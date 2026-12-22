@@ -897,9 +897,16 @@ every solver that cuts the notch (FV1 / FV2 / DG2, ACC, `fvq`, `accq`):
 
 Without `trigger_level_m` nothing changes. With it, `start_s` becomes the earliest time the
 breach may start, and the level is checked at `start_s`, `start_s + update_s`, ... (the bed-update
-times the run already lands on). The level read is the highest water surface over the wet cells
-among the breach cells and their four neighbours, so it sees the pool against the embankment
-before it overtops; a level at the crest means "fail once overtopped". The breach starts at the
+times the run already lands on). The level read is the highest water surface at the breach cells
+and their four neighbours, so it sees the pool against the embankment before it overtops; a level
+at the crest means "fail once overtopped". With
+rain or snowmelt on the grid only water joined to standing water counts (Boann 14.16.1), as every
+cell is wet then and the film on a dry crest or abutment used to start the breach. Standing water is
+0.3 m deep, or half as deep as the bank is high (0.05 m at least) where that is less, on ground no
+higher than the breach cells and within 50 m of them (5 cells if that is more). A cell counts when
+it is standing water, or when standing water stands above its bed and wet cells join the two. So
+with rain on, a trigger below the crest waits until the river stands that deep beside the bank, and
+rain ponded that deep in a hollow of the crest is still taken for the pool. The breach starts at the
 first check where the level has stood at or above `trigger_level_m` for `trigger_duration_s`
 (resolved to `update_s`; a dip below resets the clock), then forms exactly as a fixed-start
 breach from that time. A check that falls on `sim_time` counts in every solver (the FV family

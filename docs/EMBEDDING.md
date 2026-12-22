@@ -47,8 +47,9 @@ document is the place that does.
 ## Cancel, restart, products
 
 - Pass `cancel=callable` returning true to stop a run; engines raise `Cancelled` and
-  `Tracker.abort()` drops a half-written NetCDF that this run created. A **resumed** NetCDF (from
-  a restart checkpoint) is kept so earlier frames are not destroyed.
+  `Tracker.abort()` drops a half-written NetCDF that this run created. Once a restart file counts
+  its frames (this run wrote one, or was **resumed** from one) it is kept for the next resume. A
+  kept file is not a result: it reads as zero time steps with peak grids of no data.
 - Restart: `restartint` / `restartfile` / `boann run --restart`. A resumed run is bit-for-bit the
   uninterrupted one on the CPU build for the engines that support it.
 - Products (`outputs` / `--outputs`): GeoTIFF, CSV, GeoJSON, NetCDF frames. Mass balance and

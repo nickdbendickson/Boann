@@ -10,14 +10,22 @@ bc9.Breach):
 Without trigger_level_m nothing changes: the breach starts at start_s as before. With it,
 start_s is the earliest time the breach may start, and the water level is checked at
 start_s, start_s + update_s, start_s + 2 update_s, ... (the bed-update grid the run already
-lands on). The level checked is the highest water surface (depth + bed) over the wet cells
-among the breach cells and their four neighbours (watch_cells), so it sees the pool standing
-against the embankment before it overtops, and trigger_level_m at the crest means "fail once
-overtopped". The breach starts at
-the first check where the level has been at or above trigger_level_m at every check since one
+lands on). The level checked is the highest water surface (depth + bed) at the breach cells and
+their four neighbours, so it sees the pool standing against the embankment before it overtops,
+and trigger_level_m at the crest means "fail once overtopped". The breach starts at the first
+check where the level has been at or above trigger_level_m at every check since one
 that is trigger_duration_s or more earlier; it then forms exactly as a fixed start_s breach
 would from that time. A breach whose level never gets there is never cut, and the run record
 says so (triggered_at_s null).
+
+With rain (or snowmelt) on the grid, only water joined to standing water counts (Boann 14.16.1,
+Watch): every cell is wet then, and until 14.16.1 the film on a dry crest, or on a higher abutment
+beside it, met the trigger with the pool well below. Standing water is DEEP_M deep, or half as deep
+as the bank is high where that is less, on ground no higher than the breach cells. A cell counts
+when it is standing water or when standing water near it stands above its bed and wet cells join
+the two, and its level is then no higher than that water's. So a trigger set below the crest waits
+until the river stands that deep beside the bank, and rain ponded that deep in a hollow of the
+crest is still taken for the pool. Without rain every wet cell at the breach counts, as before.
 
 After Shustikova (2020, PhD thesis, University of Bologna, ch. 4): a levee breach triggered by
 a threshold level held for a set duration. Unlike there, the notch still grows over
@@ -47,6 +55,64 @@ def watch_cells(rows, cols, valid):
     keep = valid[rr, cc]
     flat = np.unique(rr[keep] * nx + cc[keep])
     return flat // nx, flat % nx
+
+
+DEEP_M = 0.3            # m, standing water rather than a film or a trickle
+SHALLOW_M = 0.05        # m, and at a low bank never less than this
+NEAR_M, NEAR_CELLS = 50.0, 5    # how far from the breach cells it is looked for (the larger)
+
+
+class Watch:
+    """The water level at the breach. rows, cols: the valid cells whose depth and bed surface()
+    wants: the breach cells and their neighbours and, with rain, the ground near them."""
+
+    def __init__(self, rows, cols, valid, dx, rain):
+        valid = np.asarray(valid, bool)
+        ny, nx = valid.shape
+        self.rows, self.cols = watch_cells(rows, cols, valid)
+        self.rain = bool(rain)
+        if not self.rain:
+            return
+        n = max(NEAR_CELLS, int(math.ceil(NEAR_M / float(dx))))
+        near = np.zeros((ny, nx), bool)
+        for r, c in zip(np.asarray(rows, np.int64), np.asarray(cols, np.int64)):
+            near[max(0, r - n):r + n + 1, max(0, c - n):c + n + 1] = True
+        r, c = np.nonzero(near & valid)
+        num = np.full((ny + 2, nx + 2), r.size, np.int64)       # r.size: no cell there
+        num[r + 1, c + 1] = np.arange(r.size)
+        self.next_to = np.stack([num[r, c + 1], num[r + 2, c + 1],
+                                 num[r + 1, c], num[r + 1, c + 2]])
+        self.at = num[self.rows + 1, self.cols + 1]             # the cells whose level is read
+        own = num[np.asarray(rows, np.int64) + 1, np.asarray(cols, np.int64) + 1]
+        self.own = own[own < r.size]                            # the breach cells
+        self.rows, self.cols = r, c
+
+    def surface(self, h, z):
+        """Highest water surface at the breach, with rain only of water joined to standing water;
+        -inf for none."""
+        h, z = np.asarray(h, np.float64), np.asarray(z, np.float64)
+        if not self.rain:
+            return surface(h, z)
+        top = float(z[self.own].max()) if self.own.size else float(z[self.at].max())
+        deep = min(max(0.5 * (top - float(z.min())), SHALLOW_M), DEEP_M)
+        wet = h > 0
+        eta = np.where(wet, z + h, -np.inf)
+        body = h >= deep
+        body[z > top] = False
+        body[self.at] |= h[self.at] >= DEEP_M
+        # spread its head over the wet cells it stands above, never rising on the way
+        head = np.append(np.where(body, eta, -np.inf), -np.inf)
+        took = np.nonzero(body)[0]
+        while took.size:
+            cell = np.unique(self.next_to[:, took])
+            cell = cell[cell < h.size]
+            cell = cell[wet[cell]]
+            up = head[self.next_to[:, cell]].max(axis=0)
+            new = np.where(up > z[cell], np.minimum(up, eta[cell]), -np.inf)
+            more = new > head[cell]
+            took = cell[more]
+            head[took] = new[more]
+        return float(head[self.at].max()) if self.at.size else -math.inf
 
 
 def surface(h, z):

@@ -24,7 +24,7 @@ import re
 
 import numpy as np
 
-from . import outputs
+from . import outputs, restart
 
 DEFAULT_THRESHOLDS = (0.001, 0.3, 0.6)          # m
 DEFAULT_SAMPLEINT = 60.0                        # s
@@ -125,6 +125,7 @@ class Tracker(object):
         self.gap_max = 0.0
         self.written = []
         # NetCDF frames
+        self.checkpointed = False       # True once a restart file of this run counts its frames
         self.nc = None
         if "nc" in self.products:
             si = float(saveint) if saveint and 0.0 < float(saveint) <= self.sim else None
@@ -280,6 +281,10 @@ class Tracker(object):
             self.next_t += self.dt
 
     # -- restart files -----------------------------------------------------------------------
+    def flush(self):
+        if self.nc is not None and self.nc.f is not None:
+            self.nc.f.flush()
+
     def state(self):
         st = {"arr": self.arr, "last_over": self.last_over, "rec": self.rec, "dur": self.dur,
               "scalars": np.asarray([self.next_t, np.nan if self.t_prev is None else self.t_prev,
@@ -305,8 +310,16 @@ class Tracker(object):
         self.point_rows = [list(r) for r in st["point_rows"]] if "point_rows" in st else []
         self.line_rows = [list(r) for r in st["line_rows"]] if "line_rows" in st else []
         if self.nc is not None:
+            n, held = int(sc[5]), self.nc.frames_held()
+            if held < n:                        # it left them as zeros until 14.16.1
+                was = "holds {}".format(held) if self.nc.resumed else "is not there"
+                self.abort()                    # drops the file when this run made it, only then
+                raise restart.RestartError(
+                    "the restart file counts {} NetCDF frames but {} {}: put the run's file back "
+                    "there, resume without the NetCDF product (--outputs), or run the case from "
+                    "the start".format(n, self.nc.path, was))
             self.next_frame = float(sc[4])
-            self.nc.nrec = int(sc[5])
+            self.nc.nrec = n
 
     # -- results -----------------------------------------------------------------------------
     def finish(self, root=None):
@@ -358,11 +371,12 @@ class Tracker(object):
     def abort(self):
         """Failure or cancel path: drop any open NetCDF handle without writing the fixed grids.
         A frame file is only complete once ``finish`` has written the fixed grids and the record
-        count, so one left open here reads as empty. For a file this run CREATED, remove it, so an
+        count, so one left open here reads as empty, its peak grids no data. For a file this run CREATED, remove it, so an
         aborted run leaves no result that looks finished. For a file this run RESUMED (reopened
-        from a restart checkpoint, ``resumed`` True), keep it: its bytes are the earlier session's
-        frames, which the next resume continues from -- removing it would destroy recoverable
-        progress on a cancel/error after a checkpoint (Boann audit 2026-12-15). Safe to call when
+        from a restart checkpoint, ``resumed`` True), or one a restart file of this run already
+        counts frames of (``checkpointed``, Boann 14.16.1), keep it: the next resume continues
+        from those frames -- removing it would destroy recoverable progress on a cancel/error
+        after a checkpoint (Boann audit 2026-12-15). Safe to call when
         nothing was opened or after ``finish`` (which clears the handle)."""
         nc = getattr(self, "nc", None)
         if nc is None:
@@ -375,8 +389,8 @@ class Tracker(object):
         except OSError:
             pass
         nc.f = None
-        if getattr(nc, "resumed", False):
-            return                      # a resumed file holds the earlier session's frames: keep it
+        if getattr(nc, "resumed", False) or getattr(self, "checkpointed", False):
+            return                      # a restart file counts frames this file holds: keep it
         p = getattr(nc, "path", None)
         if p:
             try:
