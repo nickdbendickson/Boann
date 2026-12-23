@@ -118,6 +118,6 @@ cutting a release (the package tests check it). Tag a release with prebuilt libr
 ```bash
 git checkout main && git pull
 ./tools/publish_release.sh          # build this platform, tag v*, gh release create
-# or, after building prebuilts on each OS:
+# or, when every platform's prebuilt/ folder is on main already:
 ./tools/publish_release.sh --skip-build
 ```
