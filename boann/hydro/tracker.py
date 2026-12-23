@@ -13,9 +13,10 @@ simulated time while `boann run` asks for standalone products (outputs.ACTIVE is
 Sampling reads the engine's state after a batch of steps (at most 64 steps): it never shortens a
 step or a batch, so no result of the engine moves, not even the rounding of its mass log. A sample
 lands on the first batch end at or after each sampleint and records that batch end's time, so
-the times in these products are good to the larger of sampleint and one batch (64 steps); the
-largest gap between samples is in run.json as sample_gap_max_s. The engine's own arrival grid
-(depth over 1 mm) is exact to the step.
+the times in these products are good to the larger of sampleint and one batch (64 steps). NIT's
+batches are longer (256 steps): one halts for each sample due on its way and goes on with its
+totals running, which moves no result either. The largest gap between samples is in run.json as
+sampling.largest_gap_s. The engine's own arrival grid (depth over 1 mm) is exact to the step.
 """
 import json
 import math
@@ -125,8 +126,14 @@ class Tracker(object):
         self.sim = float(sim)
         self.crs = outputs.case_crs(par, base)
         self.products = set(products)
-        # 0 is no interval: the default (deckwords.unread says so in run.json)
-        self.dt = max(_num(par, "sampleint", 0.0) or DEFAULT_SAMPLEINT, 1e-6)
+
+        def interval(v):
+            """0, and longer than the run, is no interval: the default (deckwords.unread says so in
+            run.json). One sample, at t = 0, left the whole flood out of the maps."""
+            return v if v <= self.sim else 0.0
+        self.dt = max(interval(_num(par, "sampleint", 0.0)) or
+                      (DEFAULT_SAMPLEINT if DEFAULT_SAMPLEINT <= self.sim else
+                       self.sim / FRAME_TARGET), 1e-6)
         self.thresholds = outputs.parse_list(par.get("arrival_depths"), DEFAULT_THRESHOLDS)
         if not self.thresholds:
             raise ValueError("arrival_depths {}: no depth in it".format(par.get("arrival_depths")))
@@ -167,8 +174,8 @@ class Tracker(object):
         if "nc" in self.products:
             si = float(saveint) if saveint and 0.0 < float(saveint) <= self.sim else None
             # over 0, as self.dt is, or the next frame would never come (Boann audit L7)
-            self.ncint = max(_num(par, "ncint", 0.0) or si or max(self.dt, self.sim / FRAME_TARGET),
-                             1e-6)
+            self.ncint = max(interval(_num(par, "ncint", 0.0)) or si or
+                             max(self.dt, self.sim / FRAME_TARGET), 1e-6)
             self.next_frame = 0.0
             self.nc_path = root + "_results.nc"
             fixed = [(name, units, desc, None) for ext, name, units, desc in outputs.GRIDS
@@ -350,7 +357,7 @@ class Tracker(object):
                                     np.float64),
               "frame_sums": np.asarray(self.nc.sums if self.nc is not None else [], np.uint32)}
         if self.over_prev is not None:
-            st["over_prev"] = self.over_prev.astype(np.float64)     # as 14.16.4 and before
+            st["over_prev"] = self.over_prev.astype(np.float64)     # as before 14.19.2
         if self.point_rows:
             st["point_rows"] = np.asarray(self.point_rows, np.float64)
         if self.line_rows:
@@ -405,6 +412,7 @@ class Tracker(object):
     def finish(self, root=None):
         """Write the products; returns {"outputs_written": [...], "netcdf_path": ...}."""
         root = root or self.root
+        begin = {}                      # {a product that misses the time before: that time}
         out = {"outputs_written": self.written, "sample_interval_s": self.dt,
                "samples": self.samples, "sample_gap_max_s": self.gap_max}
         if self.warnings():
@@ -439,6 +447,8 @@ class Tracker(object):
             _write_csv(p, ["time_s"] + ["{}_q_m3s".format(L[0]) for L in self.lines],
                        self.line_rows)
             self.written.append(p)
+        if self.since > 0.0:
+            begin.update((p, self.since) for p in self.written)
         if self.nc is not None:
             fixed = {}
             old = outputs.left_over(root, outputs.EARLIER)
@@ -451,6 +461,10 @@ class Tracker(object):
             self.nc.close(fixed)
             self.written.append(self.nc_path)
             out["netcdf_path"] = self.nc_path
+            if self.nc_since > 0.0:
+                begin[self.nc_path] = self.nc_since
+        if begin:
+            out["outputs_begin_s"] = begin
         return out
 
     def abort(self):

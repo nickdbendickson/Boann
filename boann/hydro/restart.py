@@ -2,7 +2,8 @@
 that picks up from one (`restartfile` in the case, or `boann run --restart FILE`).
 
 A restart file (`<resroot>.restart.npz`, replaced each time) holds every engine buffer, the run
-loop's counters, the text of the result logs written so far and the product samplers' state.
+loop's counters, the text of the result logs written so far, the product samplers' state and the
+checksums of the depth snapshots written so far.
 On the CPU build a resumed run writes the same result files, byte for byte, as a run that never
 stopped (tests/test_boann_restart.py); on a GPU it continues the same state. Checkpoints are
 taken at batch ends, so taking them changes no result.
@@ -16,6 +17,7 @@ yet.
 import hashlib
 import json
 import os
+import re
 
 import numpy as np
 
@@ -23,12 +25,16 @@ from . import outputs
 from .tracker import past
 from .version import BOANN_VERSION
 
-FORMAT = 2                  # 2: input files, options and members recorded
+FORMAT = 3                  # 2: input files, options and members recorded; 3: depth snapshots
 
 # set by `boann run --restart` while it runs (cli.py); a case's restartfile key also works
 RESUME = None
 # the case's own .par while `boann run` runs the deck derived from it for a reservoir
 CASE = None
+# where `boann run` prints, while it runs one that is not quiet
+SAY = None
+# how the case's own files are named among the inputs, beside those of the deck derived from it
+OWN = "the case's "
 
 
 class RestartError(RuntimeError):
@@ -51,6 +57,27 @@ def _case_sha(par_path, files):
 def frame_sums(trk):
     """The checksums of the NetCDF frames a restart file's tracker state counts; empty without any."""
     return [int(v) for v in trk["frame_sums"]] if trk else []
+
+
+def writes_over(path, root, par, engine):
+    """(name, number) of the depth snapshot of this run that is its start file `path`, also under
+    another name (a link); (None, None) when none is."""
+    folder, name = os.path.split(root)
+    if not path or not os.path.isfile(path) or not os.path.isdir(folder or ".") or (
+            engine in ("acc", "acc9", "accq") and "depthoff" in par):
+        return None, None
+    try:
+        every, sim = float(par.get("saveint") or 0), float(par.get("sim_time") or 0)
+    except (TypeError, ValueError):
+        return None, None
+    for n in sorted(os.listdir(folder or ".")) if 0.0 < every <= sim else ():
+        k = re.fullmatch(r"-(\d{4,})\.wd", n[len(name):]) if n.startswith(name) else None
+        if k and n == "{}-{:04d}.wd".format(name, int(k.group(1))) and \
+                int(k.group(1)) * every <= sim + 1e-6 and \
+                os.path.exists(os.path.join(folder, n)) and \
+                os.path.samefile(path, os.path.join(folder, n)):
+            return n, int(k.group(1))
+    return None, None
 
 
 class Checkpoints(object):
@@ -77,21 +104,46 @@ class Checkpoints(object):
         words, self.derived = set(self.files), ()
         if CASE:
             from .deckio import read_par
-            own = outputs.input_files(CASE, read_par(CASE), self.inputs)
+            case = read_par(CASE)
+            own = outputs.input_files(CASE, case, self.inputs)
             self.inputs = self.inputs + own
-            self.derived = ("bcifile", "bdyfile")        # written by the routing
-            self.files.update(("the case's " + e["key"], e) for e in own
+            # written by the routing; the points only for a tailwater "grid"
+            self.derived = tuple(k for k in ("bcifile", "bdyfile", "pointfile")
+                                 if par.get(k) != case.get(k))
+            self.files.update((OWN + e["key"], e) for e in own
                               if e["key"] not in ("case", "restartfile", "prj"))
         self.meta = {"boann_version": BOANN_VERSION, "format": FORMAT, "engine": engine,
                      "case_sha256": _case_sha(par_path, words), "shape": list(shape),
                      "precision": str(np.dtype(precision)), "options": options or {},
                      "inputs": {k: e["sha256"] for k, e in self.files.items()}}
         self.path = root + ".restart.npz"
+        self.sim = float(par.get("sim_time") or 0)
         self.written = 0
+        self.snapshots = {}         # the depth snapshots written so far: {name: SHA-256}
+        self.before = {}            # those of the sessions before this one
+        # the start file, when it is a depth snapshot this run writes too, and that one's number
+        self.over, self.over_k = writes_over(self.files.get("startfile", {}).get("path"),
+                                             root, par, engine)
+        self.nc_tail = None         # the last NetCDF frame written so far (NetcdfFrames.tail)
 
     @property
     def active(self):
         return self.interval > 0 or self.resume_path is not None
+
+    def over_note(self):
+        return ("the start file {} is a depth snapshot this run writes over, so its restart files are "
+                "of no use after that. Start from a copy under another name to be able to resume "
+                "it".format(self.over))
+
+    def say_over(self, written=0):
+        """Say it before it happens; written: the snapshots written already. Not of snapshot 0: the
+        solver that wrote it writes the same again, and stats() sees when it did not."""
+        if SAY and self.over and self.over_k >= max(written, 1) and 0.0 < self.interval < self.sim:
+            SAY("warning: " + self.over_note())
+
+    def _start_changed(self):
+        e = self.files["startfile"]
+        return os.path.isfile(e["path"]) and outputs.sha256(e["path"]) != e["sha256"]
 
     def due(self, t):
         return t >= self.next_t - 1e-9 * max(1.0, t)
@@ -109,7 +161,16 @@ class Checkpoints(object):
             tracker.flush()                     # the frames it counts are on disk before it is
             for k, v in tracker.state().items():
                 blob["trk__" + k] = np.asarray(v)
-        meta = dict(self.meta, t=float(t), members=sorted(blob))
+            if tracker.nc is not None:
+                self.nc_tail = tracker.nc.tail()
+        # snap_k: the engine's count of the snapshots written; each is hashed once
+        for k in range(int(state.get("snap_k") or 0)):
+            p = "{}-{:04d}.wd".format(self.root, k)
+            n = os.path.basename(p)
+            if n not in self.snapshots:
+                self.snapshots[n] = outputs.sha256(p) if os.path.isfile(p) else ""
+        meta = dict(self.meta, t=float(t), members=sorted(blob), snapshots=self.snapshots,
+                    nc_tail=self.nc_tail)
         blob["meta"] = np.frombuffer(json.dumps(meta).encode(), np.uint8)
         tmp = self.path + ".part.npz"
         try:
@@ -164,26 +225,72 @@ class Checkpoints(object):
         t = float(state["t"])
         if self.interval > 0:
             self.next_t = past(self.interval, self.interval, t)
+        self.snapshots, self.before = dict(meta["snapshots"]), dict(meta["snapshots"])
+        self.nc_tail = meta.get("nc_tail")
+        self.say_over(int(state.get("snap_k") or 0))
         return t, arrays, state, logs, trk
 
     def _same_inputs(self, p, was):
         """Stop when an input file is not the one the first run read: the water already on the grid
         came from that one."""
         now = self.meta["inputs"]
+        # one of the two runs was given the deck reservoir.prepare derives, not the case: that deck's
+        # own files hold all the water, and the case's are known to one side only
+        one_side = any(k.startswith(OWN) for k in was) != any(k.startswith(OWN) for k in now)
+        if one_side:
+            was, now = ({k: v for k, v in d.items() if not k.startswith(OWN)} for d in (was, now))
         differ = {k for k in set(was) | set(now) if was.get(k) != now.get(k)}
         bad = ["{} {}".format(k, "({}) has changed".format(self.files[k]["path"])
                               if k in was and k in now else "was there and is not now"
                               if k in was else "({}) was not there".format(self.files[k]["path"]))
                for k in sorted(differ) if k not in self.derived or differ <= set(self.derived)]
+        if bad and one_side and differ <= set(self.derived):
+            raise RestartError("restart file {} is for another reservoir outflow, or other boundaries, "
+                               "than the case gives now. It was written by a run of the deck "
+                               "reservoir.prepare derived, so it cannot say which file changed: put "
+                               "the reservoir file, the files it names and the case's bcifile, bdyfile "
+                               "and pointfile back as they were, or run the case from the start".format(p))
         if bad and differ <= set(self.derived):
             raise RestartError("restart file {} is for another reservoir outflow than the routing "
                                "gives now, though the case's files are the same. Resume with the "
                                "solver and backend that wrote it, or run the case from the start"
                                .format(p))
         if bad:
+            over = self.over and "startfile" in differ
             raise RestartError("restart file {} is for other input files than the case has now: {}. "
-                               "Put the first run's back, or run the case from the start".format(
-                                   p, "; ".join(bad)))
+                               "Put the first run's back, or run the case from the start{}".format(
+                                   p, "; ".join(bad), ". A run of this case writes its own depth "
+                                   "snapshot over the start file: start from a copy under another "
+                                   "name" if over else ""))
+
+    def stats(self):
+        """The run's stats on its restart files, at its end, for run.json: the input files, what
+        tells this run from another (the same through every resume), and what is amiss with the depth
+        snapshots written before the restart: the resumed run does not write those again. They are
+        its own, so they are taken out of outputs.EARLIER, and so is a NetCDF left unfinished."""
+        out = {"inputs_sha256": self.inputs, "run_sha256": hashlib.sha256(
+            json.dumps(self.meta, sort_keys=True).encode()).hexdigest()}
+        if self.resume_path:
+            out["resumed_from"] = self.resume_path
+        folder, gone, other = os.path.dirname(self.root), [], []
+        for n, was in self.before.items():
+            p = os.path.join(folder, n)
+            if not os.path.isfile(p):
+                gone.append(n)
+            elif outputs.sha256(p) != was:
+                other.append(n)
+            outputs.EARLIER.pop(n, None)
+        out["snapshot_warnings"] = [
+            "depth snapshots from before the restart {}: {}. The run resumed does not write them again: "
+            "run the case from the start for them".format(what, outputs.snapshot_ranges(names))
+            for what, names in (("are not in the results folder any more", gone),
+                                ("are not the ones this run wrote", other)) if names]
+        if self.over and 0.0 < self.interval < self.sim and self._start_changed():
+            out["snapshot_warnings"].append(self.over_note())
+        nc = self.root + "_results.nc"
+        if self.nc_tail and outputs.own_unfinished_nc(nc, self.nc_tail):
+            outputs.EARLIER.pop(os.path.basename(nc), None)
+        return out
 
 
 def restore_arrays(dst, saved):
@@ -219,4 +326,6 @@ def for_run(par_path, root, engine, shape, precision, breach=False, options=None
             par.get("restartfile") in (None, True, ""):
         return None
     ck = Checkpoints(par_path, par, root, engine, shape, precision, breach, options)
+    if ck.active and ck.resume_path is None:
+        ck.say_over()                           # now, while the file is still there
     return ck if ck.active else None

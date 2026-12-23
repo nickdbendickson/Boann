@@ -32,8 +32,8 @@ import re
 # every word some Boann solver or tool reads from a deck, or answers with a message of its own
 READ = frozenset("""
 1dfriction advection arrival_bands arrival_depths bcifile bdyfile breachfile breakline_heights
-breakline_width breaklinedem breaklinefile bridge_rules bridgefile cfl cn cnfile crs
-culvert_blockage culvert_blockage_method culvert_blockage_trigger culvert_coupling culvert_drawcap
+breakline_weir_c breakline_width breaklinedem breaklinefile bridge_rules bridgefile cfl cn cnfile
+crs culvert_blockage culvert_blockage_method culvert_blockage_trigger culvert_coupling culvert_drawcap
 culvert_eqcap culvert_patch_depth culvert_relax culvert_sense culvertfile demfile depthoff dirroot
 extent_depths facerule flowlines fpfric frozen frozen_cap frozen_capfile frozen_until ga_dtheta
 ga_dthetafile ga_f0 ga_ks ga_ksfile ga_psi ga_psifile ga_recover_h gaugefile ice_n ice_sg
@@ -58,7 +58,8 @@ FILES = ("demfile", "startfile", "manningfile", "bcifile", "bdyfile", "gaugefile
          "frozen_capfile", "return_fracfile", "snowmelt", "snow_tempfile", "swefile", "qt_areas",
          "qt_levels")
 
-# READ words that are an interval in seconds, and what 0 asks for (inf is as good as 0)
+# READ words that are an interval in seconds, and what 0 asks for; one longer than the run asks for
+# the same
 ZERO = {"saveint": "no snapshots", "massint": "one row, at the end of the run",
         "restartint": "no restart files", "sampleint": "the default", "ncint": "the default"}
 INTERVALS = tuple(sorted(ZERO))
@@ -262,6 +263,10 @@ def refusal(par):
         if v is not None and not v >= 0.0:
             return "the deck's {} is {}: give an interval in seconds, or 0 for {}".format(
                 w, par[w], ZERO[w])
+    v = _seconds(par, "initial_tstep")
+    if v is not None and not v > 0.0:
+        return "the deck's initial_tstep is {}: give a time step in seconds, over 0".format(
+            par["initial_tstep"])
     return None
 
 
@@ -335,6 +340,13 @@ def unread(par, solver=None):
     if zero:
         out.append("the deck gives 0 for {}, which is no interval: Boann's default was used".format(
             " and ".join(zero)))
+    sim = _seconds(par, "sim_time") or math.inf
+    longer = [w for w in INTERVALS if ZERO[w] == "the default" and
+              ((_seconds(par, w) or 0.0) > sim or _seconds(par, w) == math.inf)]
+    if longer:
+        out.append("the deck's {} longer than the run: Boann's default was used".format(
+            " and ".join("{} ({} s)".format(w, par[w]) for w in longer) +
+            (" is" if len(longer) == 1 else " are")))
     note = restart_note(par, solver)
     if note:
         out.append(note)

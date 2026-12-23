@@ -28,7 +28,8 @@ from . import fvdeck as mfe
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing (HLLC finite volume, on the GPU via Metal)"
-VERSION = "0.15.2"    # 0.15.2 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
+VERSION = "0.16.0"    # 0.16.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
+# was: VERSION = "0.15.2"    # 0.15.2 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
 # was: VERSION = "0.15.1"    # 0.15.1 (Boann 14.14.1): reports initial_volume_m3, so post_run never has to infer the starting volume from the first .mass row (an inference with no run-on term, which read a run-on run's soaked water as a negative starting volume and reported a -100% cumulative error); no computed result moves. 0.15.0 (Boann 14.7.0): the FV1 culverts run as two kernels, k_culv_rate (one thread per culvert, parallel) and k_culv_apply (one thread, deck order), instead of one serial loop inside k_begin_fv; bit for bit the old loop (CPU float64 / float32, every result grid byte-identical; Metal / OpenCL by the kit), no result moves. 0.14.0 (Boann 14.6.0): FV1 / DG2 ice cover and depth-varying n (k_ndep_fv / k_ndep_dg2), off by default. 0.13.0 (Boann 14.3.0): FV1 face structures (weirs, roads, gates; pumps; structure.py). 0.12.0 (Boann 14.0.0): the FREE edge holds a river at normal depth (ghost one cell out on the falling ground, floor capped by the bed fall; results move at FREE edges). 0.11.0 (Boann 13.3.0): FV1 run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default). 0.10.0 (Boann 11.2.0): FV1 rainfall losses (losses scs / greenampt; off by default, no result moves). 0.9.0 (Boann 11.1.0): FV1 breaklines (breaklinefile; new input, no existing result moves). 0.8.0 (Boann 11.0.0): FV1 bridge cap on the upstream energy level (bridge results move). 0.7.0 (Boann 10.11.0): FV1 bridges (bridgefile; new input, no existing result moves). 0.6.0 (Boann 10.7.0): FV1 culverts (culvertfile; new input, no existing result moves). 0.5.0 (Boann 8.5.0): edge ghost cells restated from the Boann 9 spec; only water-level edges move. 0.4.0 (Boann 6.8.0): water-level (HFIX / HVAR) edge faces (new input, no existing
                       # result moves). 0.3.1: FV1's GPU dry-tile skip (no result moves). 0.3.0 (Runner 3.98.0): FV1 adds
                       # rain on the grid (new input; FV2/DG2 refuse it still). 0.2.0 (Runner 3.93.0):
@@ -104,7 +105,7 @@ class Engine:
         if self.bridges:
             bblock, bbits = brg.kernel_pack(self.bridges, d.bridge_settings, zshift=self.zref)
         # breaklines (FV1, FV2, DG2): their crest block after the bridges' in ser_q, on the zref datum
-        self.crest = dict(getattr(d, "crest", {}) or {})
+        self.crest = brk.CrestFaces(getattr(d, "crest", None) or {})
         zblock, zbits = np.zeros(0), []
         n_slaw = 0
         if self.structures is not None and self.structures.faces:
@@ -344,13 +345,12 @@ class Engine:
             return self._bbox(1, 0, 1, 0)
         return self._bbox(rows[0], rows[-1], cols[0], cols[-1])
 
-    def batch(self, t, t_event, nsteps, clip):
+    def batch(self, t, t_event, nsteps, clip, land=False):
         st = self.a["st"]
         r0, r1, c0, c1 = self.win
         p = self.p
         p.r0, p.c0, p.wr, p.wc = r0, c0, r1 - r0, c1 - c0
-        p.t0, p.t_end = t, t_event - t
-        p.clip_end = int(bool(clip))
+        nsteps = mfe.set_batch(p, self.d.dt0, t, t_event, nsteps, clip, land)
         wm = st[S_WMAX]
         st[:] = 0
         st[S_WMAX] = wm
@@ -378,8 +378,8 @@ class Engine:
 
 def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", order=1,
             limiter=None):
-    """Run a .par file with the shock-capturing scheme. backend: 'auto', 'metal' or 'cpu'.
-    order 1 = first-order HLLC (FV1); order 2 = 2nd-order MUSCL + SSP-RK2 (FV2); order 3 = 2nd-order
+    """Run a .par file with the shock-capturing scheme. backend: 'auto', 'metal', 'opencl' or
+    'cpu'. order 1 = first-order HLLC (FV1); order 2 = 2nd-order MUSCL + SSP-RK2 (FV2); order 3 = 2nd-order
     RKDG2 (discontinuous Galerkin). limiter (DG2 only): the local slope limiter; None reads the deck
     (on unless the .par has 'nolimitslopes'), True/False overrides it."""
     def say(msg):
@@ -401,8 +401,11 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
         raise EngineError(str(e))
     try:
         return _run(deck, bk, progress, cancel, say, limiter=lim)
+    except be.AutoGPUError as e:
+        say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
+    return run_par(par_path, progress, cancel, log, "cpu", order, limiter)
 
 
 def gauge_sections(gauges, ny, nx, dx, xll, yll):
@@ -484,7 +487,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         mean_dt = d.dt0
         next_mass = massint
         snap_k = 0
-        skipped = 0.0
+        tally = mfe.Tally()
         next_snap = 0.0 if 0.0 < saveint <= sim else None
         vol0 = volume()
         vin = vout = clip = vrain = 0.0
@@ -588,7 +591,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 # the interval's factors as they were, so the resumed run is the uninterrupted one
                 lo.restore(rs["losses"]["state"])
                 loss_tot.update(rs["losses"]["tot"])
-                eng.set_rain_factor(lo.factor)
+                if eng.loss:
+                    eng.set_rain_factor(lo.factor)
             mass_f.seek(0)
             mass_f.truncate()
             mass_f.write(logs.get("mass", ""))
@@ -597,7 +601,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 dis_f.truncate()
                 dis_f.write(logs.get("discharge", ""))
             culvert_rows[:] = rs["culvert_rows"]
-            skipped = rs["skipped"]
+            tally.restore(rs["tally"])
             struct_rows[:] = rs["struct_rows"]
             if trk is not None and not trk.restore(tstate, t):
                 track(t)
@@ -615,7 +619,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                             "clip": clip, "vrain": vrain, "qin": qin, "qout": qout,
                             "batches": batches, "last_err": write_mass.last_err,
                             "last_t": write_mass.last_t, "culvert_rows": culvert_rows,
-                            "struct_rows": struct_rows, "skipped": skipped,
+                            "struct_rows": struct_rows, "tally": tally.state(),
                             "losses": {"state": lo.state(), "tot": loss_tot} if lo is not None
                             else None}, logs=logs, tracker=trk)
 
@@ -645,8 +649,9 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             t_event = min(t_event, t_step)
             # the clip_end flag (NOT the clipped-volume total `clip`): a solver step ends on every
             # sudden step of a series, so no solver step reads one side's value past it; and on an
-            # event so close before it that the solver step past the event could cross it
-            cut = t_step - t_event <= d.dt0
+            # event so close before it that the solver step past the event could cross it. Steps
+            # may come close together, so nothing is left unrun before those (land)
+            cut = land = t_step - t_event <= d.dt0
             if lo is not None and eng.is_dg2 and t_event == loss_tot["t_next"]:
                 # DG2 losses: the interval's last step ends on its end time, so run-on and return
                 # flow get the time they were planned for. FV1 keeps the first step past it (its
@@ -654,7 +659,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 cut = True
             want = int(math.ceil((t_event - t) / max(mean_dt, 1e-3))) + 1
             n = max(1, min(BATCH_STEPS, want))
-            out = eng.batch(t, t_event, n, cut)
+            tail = land and t_event - t <= mfe.UNRUN        # what the last batch left before it
+            out = eng.batch(t, t_event, n, cut, land)
             batches += 1
             if out["steps"]:
                 vin += out["vin"] + out["vrain"]   # fold rain into injected (as the ACC engine does)
@@ -669,22 +675,26 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                     loss_tot["melt"] += mel * dx * dx
                 clip += out["clip"]
                 steps += out["steps"]
+                tally.took(out)
                 min_dt = min(min_dt, out["min_dt"])
                 last_dt = out["dt"]
                 qin, qout = out["qin"], out["qout"]
-                mean_dt = out["t_local"] / out["steps"]
+                if not tail:
+                    mean_dt = out["t_local"] / out["steps"]
                 if br is not None:
                     br.note_in(out["vin"])
             rest = (t_event - t) - out["t_local"]
-            if 0.0 < rest <= 2e-3:              # left unrun by the kernels
-                skipped += rest
-            if cut and rest <= 2e-3:
+            if 0.0 < rest <= mfe.UNRUN and not land:
+                tally.passed(rest, t_event, massint=next_mass, saveint=next_snap,
+                             lossint=None if lo is None else loss_tot["t_next"],
+                             update_s=None if br is None else br.next_u)
+            if cut and rest <= (mfe.EVEN * (t_event - t) if land else mfe.UNRUN):
                 t = t_event
             else:
-                if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
+                if not out["steps"] and rest > (0.0 if land else mfe.UNRUN):
                     raise EngineError("Boann (shock-capturing) made no progress at t = {:.1f} s".format(t))
                 t += out["t_local"]
-                if (t_event - t) <= 2e-3:
+                if (t_event - t) <= 2e-3 and not land:
                     t = max(t, t_event)
             if t >= next_mass - 1e-6:
                 write_mass(t)
@@ -746,7 +756,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
              "scheme": getattr(getattr(bk, "spec", None), "name", "fv"),
-             "steps": steps, "batches": batches, "sim_time_s": t, "skipped_s": skipped,
+             "steps": steps, "batches": batches, "sim_time_s": t,
              "wall_s": round(wall, 2), "cells": nx * ny, "injected_m3": vin, "outflow_m3": vout,
              # Boann 14.14.1: report the starting volume, so post_run never has to infer it from
              # the first .mass row -- an equation with no run-on term, which read a run-on run's
@@ -755,6 +765,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
              "mass_error_m3": vol - (vol0 + vin - vout - loss_tot["runon"] + loss_tot["ret"]),
              "clipped_m3": clip, "rain_m3": vrain,
              "cell_steps": getattr(bk, "cells_run", None)}
+    stats.update(tally.stats(d, t, eng.gross_area))
     if eng.is_dg2 and getattr(eng, "padapt", False):
         # p-adaptivity snapshot from the last redraw's tile map (bit 0 = on, bit 1 = p1): how many
         # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it. Count only
@@ -768,7 +779,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     # where the time went (backends.Profile); timing only, no result depends on it
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if ck is not None:
-        stats["inputs_sha256"] = ck.inputs
+        stats.update(ck.stats())
     if br is not None:
         stats["breach"] = br.stats()
     if lo is not None:

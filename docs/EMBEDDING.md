@@ -11,10 +11,20 @@ metre CRS (for example `crs EPSG:26914`), and declare `z_units metres` / `xy_uni
 you stamp units into the deck. Do not rely on the CLI alone: a direct `python -m
 boann.hydro.engine_fv case.par` gets the same stop.
 
+## Reservoirs
+
+An engine's `run_par` does not route a `reservoirfile`: since Boann 14.19.1 it raises `EngineError` on a
+deck that names one, where it used to run without the dam break. Call `boann.hydro.cli.run`, or
+`boann.hydro.reservoir.prepare(par_path)`, which writes the derived deck and returns its path and a
+summary, and give `run_par` that path. `prepare` routes the pool once; a tailwater of `"grid"` needs the
+passes `cli.run` makes.
+
 ## Solvers and backends
 
 Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
-`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it).
+`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it). `auto` takes a Metal GPU on a
+Mac; on Windows an Intel Arc for `acc`, `fv`, `fv2`, `dg2` and `subfv` (Boann 14.19.0); else the CPU.
+An embedder that needs the float64 ACC on every computer passes `cpu`.
 
 **Optional external solver** (`--solver external` / `plugin` / `optional`): this package does not
 ship third-party binaries. To bind one (including a LISFLOOD / `NDBREACH_LISFLOOD` installation),
@@ -60,11 +70,27 @@ document is the place that does.
   (`CliError` from `cli.run`) when the case's lines, the contents of any input file it names, the
   solver, DG2's `limiter`, the precision or Boann's version differ from the first run's. An engine's
   `run_par` called without `boann run` writes restart files with no product samples in them; a later
-  `boann run --restart` that is asked for products warns in `run.json` of what they miss.
+  `boann run --restart` that is asked for products warns in `run.json` of what they miss. A reservoir
+  case may change over between `reservoir.prepare` + `run_par` and `boann run` in the same way.
+- A resumed run does not write the depth snapshots from before the restart again. The restart file
+  holds their checksums; those that are gone or another run's are named in the stats'
+  `snapshot_warnings` and in `run.json`.
 - `saveint 0`: no depth snapshots; `massint 0`: one mass row, at the end; `restartint 0`: no restart
-  files; `sampleint 0` / `ncint 0`: the default, with a warning. Negative or not a number stops.
+  files; `sampleint 0` / `ncint 0`, or longer than the run: the default, with a warning. Negative or
+  not a number stops.
 - A reused results folder: files of the same `resroot` that the run did not write are named in
-  `run.json`'s `warnings` ("did not write") and are left where they are.
+  `run.json`'s `warnings` ("did not write") and are left where they are, on a resumed run too. A resumed
+  run lists the products an earlier session of it wrote as its own. An entry of `outputs` with
+  `begins_s` holds no samples from before that time (s): the run was resumed there and had not been
+  asked for them before. `warnings` says so in every later session.
+- Time series on FV1, FV2, DG2, `fvq` and `subfv` are read once per solver step, which on dry ground is
+  `initial_tstep` long: one-minute rain data with `initial_tstep` 60 can lose 4 % of a short storm.
+  Their stats say what was taken: `series_m3` holds, for `rain` and `inflow` (absent with
+  water-level edges), the volume taken, the series' exact integral, and that integral without regard to
+  sign; `skipped_s`, `skipped_m3` and `skipped_share` hold the time passed over before events, the
+  water due in it and its share of the run's inflow and rain, and `skipped_at` the intervals that
+  caused it. `run.json` warns above 1 % and 0.1 %; an embedder that writes no `run.json` gets the same
+  text from `outputs.manifest_warnings(stats, ...)`.
 - Products (`outputs` / `--outputs`): GeoTIFF, CSV, GeoJSON, NetCDF frames. Mass balance and
   non-finite volume errors are recorded as warnings in `run.json`.
 

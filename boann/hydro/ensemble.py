@@ -42,7 +42,7 @@ import re
 
 import numpy as np
 
-from . import deckwords, outputs
+from . import deckwords, outputs, roughness
 from .hazard import arr_classes
 from .deckio import read_par, read_bdy, _read_asc, _write_asc
 
@@ -200,6 +200,54 @@ def _abs(base, v):
     return v if os.path.isabs(v) else os.path.join(base, v)
 
 
+def _ensemble_wrote(p, folder):
+    """True for a file the ensemble or a member's run writes: member.* and results/ of a member's
+    folder (this one, or one that holds a member.par)."""
+    folder = os.path.realpath(folder)
+    d, n = os.path.split(os.path.realpath(p))
+
+    def member(d):
+        return d == folder or os.path.isfile(os.path.join(d, "member.par"))
+    if n.lower().startswith("member.") and member(d):
+        return True
+    while os.path.dirname(d) != d:
+        d, n = os.path.split(d)
+        if n.lower() == "results" and member(d):
+            return True
+    return False
+
+
+def _own_file(member, k, v, folder, base):
+    """The file a member's own value v of deck word k names: the user's in the member's folder, else
+    the one in the case's folder. What the ensemble or an earlier run left in the member's folder is
+    never taken: the same command would start from another state the second time (Boann 14.19.1)."""
+    mine, case = _abs(os.path.abspath(folder), v), _abs(base, v)
+    if os.path.isabs(v) or not os.path.isfile(mine):
+        return case
+    if _ensemble_wrote(mine, folder):
+        if not os.path.isfile(case):
+            raise EnsembleError("member {}: {} {} is not in the case's folder ({}), and {} is a file "
+                                "the ensemble writes itself, not an input. Give the input's full path, "
+                                "or copy it under another name".format(member["name"], k, v, base, mine))
+        return case
+    if os.path.isfile(case) and not os.path.samefile(mine, case):
+        a, b = _with_inner(k, mine), _with_inner(k, case)
+        if a != b:
+            raise EnsembleError("member {}: {} {} could be {} or {}, which are not the same{}. Rename "
+                                "one, or give the full path of the one that is meant".format(
+                                    member["name"], k, v, mine, case, "" if a[""] != b[""] else
+                                    " input (the {} beside each differs)".format(
+                                        ", ".join(n for n in a if a[n] != b[n]))))
+    return mine
+
+
+def _with_inner(k, path):
+    """The checksums of an input file of deck word k and of the files it names in turn, None for one
+    that is not there."""
+    return {n: outputs.sha256(p) if os.path.isfile(p) else None
+            for n, p in dict({"": path}, **outputs.inner_files(k, path)).items()}
+
+
 def check_keys(asked, members, say=lambda m: None):
     """Stop on a member key that Boann does not read from a deck (Boann 14.16.0): it went into every
     member's deck unread, so the members came out as copies of one run and the maps showed no
@@ -242,9 +290,10 @@ def check_keys(asked, members, say=lambda m: None):
 def write_member(case, member, folder, leave=(), base=None):
     """The member's case file in folder: the case's lines with keys replaced, input paths made
     absolute, nscale / qscale applied to copies of the inputs. `leave` are the member's columns
-    that are no deck word (check_keys); base: the case's folder (a TOML case's deck lies elsewhere).
-    Returns its path."""
-    base = base or os.path.dirname(os.path.abspath(case))
+    that are no deck word (check_keys); base: the folder the member's own values start from (a TOML
+    case's, whose deck lies elsewhere; else the deck's). Returns its path."""
+    deck = os.path.dirname(os.path.abspath(case))       # the deck's own paths start here
+    base = os.path.abspath(base or deck)
     par = read_par(case)
     os.makedirs(folder, exist_ok=True)
     over = {k: v for k, v in member.items()
@@ -255,10 +304,7 @@ def write_member(case, member, folder, leave=(), base=None):
         """An input's path made absolute; a crs that is a code or WKT text stays as it is."""
         if k not in FILE_KEYS or v in (None, True, "") or k == "crs" and outputs.is_crs_code(v):
             return v
-        # a member's own value: a file in its folder comes first, as each member may hold its own
-        p = _abs(os.path.abspath(folder), v)
-        if k not in over or not os.path.isfile(p):
-            p = _abs(base, v)
+        p = _own_file(member, k, v, folder, base) if k in over else _abs(deck, v)
         return v if k == "crs" and not os.path.isfile(p) else p
     with open(case, encoding="utf-8-sig") as f:
         for line in f:
@@ -280,6 +326,14 @@ def write_member(case, member, folder, leave=(), base=None):
     now = {k.lower(): v for k, v in lines}      # the member's own files, not the case's
     ns = float(member.get("nscale", 1) or 1)
     qs = float(member.get("qscale", 1) or 1)
+
+    def scaled(row, what):
+        y1, n1, y2, n2 = row
+        if not max(n1, n2) * ns < 1.0:
+            raise EnsembleError("member {}: nscale {:g} takes the Manning n of {} from {:g} to {:g}, and "
+                                "it must stay under 1. Narrow the range of nscale".format(
+                                    member.get("name"), ns, what, max(n1, n2), max(n1, n2) * ns))
+        return y1, n1 * ns, y2, n2 * ns
     if ns != 1.0:
         for ln in lines:
             if ln[0].lower() == "fpfric":
@@ -288,6 +342,15 @@ def write_member(case, member, folder, leave=(), base=None):
                 g, xll, yll, dx, nd = _read_asc(ln[1])
                 out = os.path.join(folder, "member.n.asc")
                 _write_asc(out, np.where(g == nd, nd, g * ns), xll, yll, dx, fmt="%.6f")
+                ln[1] = out
+            elif ln[0].lower() == "ndepth":
+                ln[1] = "{!r} {!r} {!r} {!r}".format(*scaled(roughness._four(ln[1], "ndepth"), "ndepth"))
+            elif ln[0].lower() == "ndepthfile":
+                out = os.path.join(folder, "member.ndepth.txt")
+                with open(out + ".new", "w", encoding="utf-8") as f:
+                    for c, row in sorted(roughness.read_table(ln[1]).items()):
+                        f.write("{} {!r} {!r} {!r} {!r}\n".format(c, *scaled(row, "ndepthfile class {}".format(c))))
+                os.replace(out + ".new", out)
                 ln[1] = out
         if "fpfric" not in now and "manningfile" not in now:
             lines.append(["fpfric", repr(0.05 * ns)])
@@ -351,6 +414,38 @@ def write_member(case, member, folder, leave=(), base=None):
     return path
 
 
+def _member_warnings(folder):
+    """The warnings of a member's run.json: members run quiet, so no one sees them there. Not the
+    one on the coordinate system, which the ensemble's own maps take from the case."""
+    try:
+        with open(os.path.join(folder, "results", "run_run.json"), encoding="utf-8") as f:
+            found = json.load(f).get("warnings") or []
+    except (OSError, ValueError):
+        return []
+    return [str(w) for w in found if not str(w).startswith("no coordinate system")]
+
+
+def _in_common(said):
+    """One line for each kind of warning in said, [(member, its warnings)]: which members gave it,
+    and the words of the one with the largest per cent in them. Warnings that differ only in their
+    figures are of one kind."""
+    kinds = {}
+    for name, ws in said:
+        for w in ws:
+            kinds.setdefault(re.sub(r"[-+]?\d[\d.e+-]*", "#", w), {}).setdefault(name, w)
+
+    def worst(name, by):
+        return max([abs(float(x)) for x in re.findall(r"([-+]?\d+(?:\.\d+)?)\s?%", by[name])] or [0.0])
+    out = []
+    for by in kinds.values():
+        names = list(by)
+        top = max(names, key=lambda n: worst(n, by))        # the first of equals
+        out.append("{} of {} members warn ({}{}). Member {}: {}".format(
+            len(names), len(said), ", ".join(names[:8]),
+            " and {} more".format(len(names) - 8) if len(names) > 8 else "", top, by[top]))
+    return out
+
+
 def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None,
         depths=None, quiet=False, log=print, dists=(), sample=0, seed=1):
     from . import cli
@@ -398,12 +493,14 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         if leave:
             warned.append("the members file's column(s) {} are no word Boann reads and changed "
                           "nothing in the runs".format(", ".join(leave)))
-        for w in deckwords.unread(read_par(case), cli.solver_key(solver)):  # members run quiet
+        given = {w: v for w, v in read_par(case).items()    # not what every member replaces
+                 if not all(w in m for m in members)}
+        for w in deckwords.unread(given, cli.solver_key(solver)):  # members run quiet
             warned.append(w)
             say("warning: " + w)
     depths = tuple(depths) if depths else (0.001, 0.3, 0.6)
     par = read_par(case)
-    crs = outputs.case_crs(par, base)
+    crs = outputs.case_crs(par, os.path.dirname(case))
     os.makedirs(out_dir, exist_ok=True)
     # A member whose solver diverges completes without raising (FV/ACC write NaN over the blown-up
     # region) and its peak grid was silently coerced to 0 = dry, biasing exceedance probability
@@ -413,12 +510,16 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     MASS_TOL = 0.05
     peaks, arrs, info, grid, hz = [], [], [], None, []
     valid = None
-    dropped = []
+    dropped, said = [], []
+    # all before the first run: a value that stops one stops the ensemble now, not hours later
+    cases = [write_member(case, m, os.path.join(out_dir, m["name"]), leave, base) for m in members]
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
-        p = write_member(case, m, folder, leave, base)
+        p = cases[k]
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
+        own = _member_warnings(folder)
+        said.append((m["name"], [w for w in own if w not in warned]))
         # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that
         # produced nothing, or a corrupt grid) must be dropped like any other unusable member, not
         # crash the whole ensemble on the read below. cli.run returns normally in that case.
@@ -434,7 +535,8 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             info.append({"name": m["name"],
                          "settings": {k2: v for k2, v in m.items() if k2 != "name"},
                          "case": p, "wall_s": st.get("wall_s"),
-                         "mass_error_m3": st.get("mass_error_m3"), "dropped": reason})
+                         "mass_error_m3": st.get("mass_error_m3"), "dropped": reason,
+                         "warnings": own})
             dropped.append(m["name"])
             say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
             continue
@@ -463,7 +565,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
                      "case": p, "wall_s": st.get("wall_s"),
                      "reservoir_peak_m3s": st.get("reservoir_peak_m3s"),
                      "reservoir_peak_h": st.get("reservoir_peak_h"),
-                     "mass_error_m3": me, "dropped": reason,
+                     "mass_error_m3": me, "dropped": reason, "warnings": own,
                      "wet_area_m2": float(np.count_nonzero(pk > outputs.DRY)) * dx * dx})
         if reason is not None:
             dropped.append(m["name"])
@@ -478,6 +580,9 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             dv = outputs.read_grid(dvp)[0] if os.path.isfile(dvp) else None
             hz.append(arr_classes(mx, outputs.read_grid(vp)[0], dv))
         arrs.append(np.where(np.isfinite(ar) & (ar >= 0), ar, np.inf))
+    for w in _in_common(said):
+        warned.append(w)
+        say("warning: " + w)
     if not peaks:
         raise EnsembleError("every member diverged (non-finite or large mass error); no maps "
                             "written. Narrow the parameter ranges or check the case")

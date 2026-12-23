@@ -4,7 +4,7 @@
 - boann_tracker_threshold_times_exact: arrival, duration (trapezoid between samples) and
   recession from hand-made samples, cell by cell.
 - boann_tracker_maps_equal_the_whole_grid_rule: the maps are updated only in the box round the
-  cells over a threshold (Boann 14.16.5); on random moving water they equal, bit for bit, the rule
+  cells over a threshold (Boann 14.19.2); on random moving water they equal, bit for bit, the rule
   applied to every cell, also with no-data cells, a threshold of 0 and a restart in between.
 - boann_tracker_restart_keeps_every_threshold: the box is rebuilt from all the depths on a restart.
 - boann_tracker_needs: velocities are asked for only when a frame or a point reads them.
@@ -72,7 +72,7 @@ def test_boann_tracker_threshold_times_exact():
 
 
 class _WholeGrid(object):
-    """The threshold maps by the plain rule, every cell at every sample (as before 14.16.5)."""
+    """The threshold maps by the plain rule, every cell at every sample (as before 14.19.2)."""
 
     def __init__(self, thresholds, valid):
         n = (len(thresholds),) + valid.shape

@@ -42,7 +42,8 @@ from . import deckwords
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC (local inertial)"
-VERSION = "14.6.0"   # 14.6.0: ice cover (ice.py) and depth-varying n (roughness.py, k_ndep), off by default; 14.3.0: face structures (weirs, roads, gates; pumps on the culvert link; structure.py); 13.3.0: run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 13.0.0: friction on the new discharge (thin-sheet pulses); 11.2.0: rainfall losses (losses.py; off by default); 11.1.0: breaklines (crest faces); 11.0.0: bridge cap on the upstream energy level; 10.8.0: bridges
+VERSION = "14.7.0"    # 14.7.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py), off by default: without it every result is bit for bit as before.
+# was: VERSION = "14.6.0"   # 14.6.0: ice cover (ice.py) and depth-varying n (roughness.py, k_ndep), off by default; 14.3.0: face structures (weirs, roads, gates; pumps on the culvert link; structure.py); 13.3.0: run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 13.0.0: friction on the new discharge (thin-sheet pulses); 11.2.0: rainfall losses (losses.py; off by default); 11.1.0: breaklines (crest faces); 11.0.0: bridge cap on the upstream energy level; 10.8.0: bridges
 
 G = 9.81                 # spec constant g
 H_DRY = 1.0e-3
@@ -578,8 +579,11 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     bk = ab.make(backend, log=say)
     try:
         return _run(d, bk, progress, cancel, say)
+    except ab.be.AutoGPUError as e:
+        say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
+    return run_par(par_path, progress, cancel, log, "cpu")
 
 
 def _run(d, bk, progress, cancel, say):
@@ -709,7 +713,9 @@ def _run(d, bk, progress, cancel, say):
         lo.end_interval(h_now() if lo.wants_depth() else None)
 
     def checkpoint(t):
+        n_wd = 0 if d.depthoff or not snaps.size else 1 + sum(k <= round(t, 9) for k in snap_k)
         ck.save(t, bk.arrays, {
+            "snap_k": n_wd,
             "win": eng.win, "next_mass": next_mass, "qin": qin, "qout": qout, "lastdt": lastdt,
             "v_start": v_start, "tot": tot, "mass_rows": mass_rows, "gauge_rows": gauge_rows,
             "culvert_rows": culvert_rows, "struct_rows": struct_rows,
@@ -729,7 +735,8 @@ def _run(d, bk, progress, cancel, say):
                 # the interval's factors as they were, so the resumed run is the uninterrupted one
                 lo.restore(rs["losses"]["state"])
                 loss_plan.update(rs["losses"]["plan"])
-                eng.set_rain_factor(lo.factor)
+                if eng.loss:
+                    eng.set_rain_factor(lo.factor)
             mass_rows[:] = [tuple(r) for r in rs["mass_rows"]]
             gauge_rows[:] = [list(r) for r in rs["gauge_rows"]]
             culvert_rows[:] = rs["culvert_rows"]
@@ -910,7 +917,7 @@ def _run(d, bk, progress, cancel, say):
             else "never met; the breach was not cut"))
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if ck is not None:
-        stats["inputs_sha256"] = ck.inputs
+        stats.update(ck.stats())
     if trk is not None:
         stats.update(trk.finish(root))
     say("finished: {} steps in {:.1f} s; volume error {:.3g} m3 (clamped {:.3g} m3)".format(

@@ -425,6 +425,7 @@ def test_boann_deck_edges_an_input_in_the_results_folder_is_no_leftover():
             left = _left(js)
             assert len(left) == 1 and "run-0000.wd" in left[0], (way, left)
             assert "run-0002.wd" not in left[0], (way, left)
+            assert "run-0000.wd to run-0001.wd (2 snapshots), run-0003.wd)" in left[0], (way, left)
     _in_dir(go)
 
 

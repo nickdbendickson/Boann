@@ -243,6 +243,21 @@ def opencl_available():
     return True, _pick(ds)[2]
 
 
+def arc_available():
+    """(True, device name) when the device OpenCL would use here is an Intel Arc GPU, else
+    (False, why). 'auto' uses only such a device on Windows (backends.auto_arc)."""
+    try:
+        ds = devices()
+        d = _pick(ds) if ds else None
+    except (be.BackendError, OSError) as e:
+        return False, str(e)
+    if d is None:
+        return False, "the OpenCL runtime lists no device"
+    if not (d[4] and re.search(r"\bIntel\b.*\bArc\b", d[2], re.I)):
+        return False, "{} is not an Intel Arc GPU".format(d[2])
+    return True, d[2]
+
+
 def _pick(ds):
     v = os.environ.get("DAMSAFETY_MF_CL_DEVICE", "").strip()
     if v:
@@ -402,6 +417,7 @@ class OpenCLBackend:
     """The same interface as backends.CpuBackend / MetalBackend: allocate(layout) -> numpy arrays,
     run_batch(params, nsteps, chunk), profile(), close()."""
     kind = "opencl"
+    auto = False                    # True: 'auto' picked this device, nobody asked for it by name
 
     def __init__(self, spec=be.FV_SPEC, log=None):
         self.spec = spec
@@ -497,6 +513,14 @@ class OpenCLBackend:
         self._blocks = []
 
     def allocate(self, layout):
+        try:
+            return self._allocate(layout)
+        except be.BackendError as e:
+            if self.auto:
+                raise be.AutoGPUError(str(e))
+            raise
+
+    def _allocate(self, layout):
         self._release_buffers()
         self._names = [n for n, _d, _c2 in layout]
         self._layout = list(layout)

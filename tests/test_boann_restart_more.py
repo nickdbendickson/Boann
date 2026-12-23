@@ -284,10 +284,17 @@ def test_boann_restart_warns_of_products_it_cannot_know_whole(tmp):
     assert len(w) == 2 and "arrival, duration and recession maps" in w[0], w
     diff = _compare(_res(a), _res(b))
     assert diff and all("m.tif" in n or n.endswith(".nc") for n in diff), diff
-    _run(b, products="nc", restart_from=shutil.copy(_stopped(b, products="none"),
-                                                    os.path.join(tmp, "none.npz")))
-    w = [x for x in _json(b)["warnings"] if "resumed" in x]
-    assert len(w) == 1 and "lacks the frames" in w[0], w        # no maps asked for, none warned of
+    for clear in (False, True):
+        if clear:
+            shutil.rmtree(os.path.dirname(_res(b, "run.max")))
+        _run(b, products="nc", restart_from=shutil.copy(_stopped(b, products="none"),
+                                                        os.path.join(tmp, "none.npz")))
+        w = [x for x in _json(b)["warnings"] if "resumed" in x]
+        assert "lacks the frames" in w[0], w
+        if clear:
+            assert len(w) == 1, w                       # no maps asked for, none warned of
+        else:                                           # those of the session before are listed
+            assert len(w) == 2 and "earlier session" in w[1] and "run_duration_" in w[1], w
 
 
 @_tmp
