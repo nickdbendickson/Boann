@@ -59,6 +59,23 @@ def frame_sums(trk):
     return [int(v) for v in trk["frame_sums"]] if trk else []
 
 
+def writes_over(path, root, par, engine):
+    """(name, time) of the depth snapshot of this run that takes the place of its start file `path`;
+    (None, None) when none does. Snapshot 0 is the start itself, so it changes nothing."""
+    folder, n = os.path.split(os.path.realpath(path or ""))
+    name = os.path.basename(root)
+    k = re.fullmatch(r"-(\d{4,})\.wd", n[len(name):]) if n.startswith(name) else None
+    if k and folder == os.path.realpath(os.path.dirname(root)) and not (
+            engine in ("acc", "acc9", "accq") and "depthoff" in par):
+        try:
+            t = int(k.group(1)) * float(par.get("saveint") or 0)
+            if 0.0 < t <= float(par.get("sim_time") or 0) + 1e-6:
+                return n, t
+        except (TypeError, ValueError):
+            pass
+    return None, None
+
+
 class Checkpoints(object):
     """One run's restart files. engine: the solver's name; shape: its grid; options: what changes
     the scheme and is not in the .par."""
@@ -96,35 +113,29 @@ class Checkpoints(object):
                      "precision": str(np.dtype(precision)), "options": options or {},
                      "inputs": {k: e["sha256"] for k, e in self.files.items()}}
         self.path = root + ".restart.npz"
+        self.sim = float(par.get("sim_time") or 0)
         self.written = 0
         self.snapshots = {}         # the depth snapshots written so far: {name: SHA-256}
         self.before = {}            # those of the sessions before this one
-        self.over = self._writes_over_start(par)
+        # the start file, when it is a depth snapshot this run writes over, and when it does
+        self.over, self.over_t = writes_over(self.files.get("startfile", {}).get("path"), root, par, engine)
         self.nc_tail = None         # the last NetCDF frame written so far (NetcdfFrames.tail)
 
     @property
     def active(self):
         return self.interval > 0 or self.resume_path is not None
 
-    def _writes_over_start(self, par):
-        """The name of the start file when it is a depth snapshot this run writes too, else None."""
-        path = self.files.get("startfile", {}).get("path", "")
-        folder, n = os.path.split(os.path.realpath(path))
-        name = os.path.basename(self.root)
-        k = re.fullmatch(r"-(\d{4,})\.wd", n[len(name):]) if n.startswith(name) else None
-        try:
-            every, sim = float(par.get("saveint") or 0), float(par.get("sim_time") or 0)
-        except (TypeError, ValueError):
-            return None
-        if k and folder == os.path.realpath(os.path.dirname(self.root)) and \
-                0.0 < every and int(k.group(1)) * every <= sim + 1e-6:
-            return n
-        return None
-
     def over_note(self):
+        """The warning on that, or None for a run that writes no restart file or is past it."""
+        if not self.over or not 0.0 < self.interval < self.sim:
+            return None
         return ("the start file {} is a depth snapshot this run writes over, so its restart files are "
                 "of no use after that. Start from a copy under another name to be able to resume "
                 "it".format(self.over))
+
+    def say_over(self):
+        if SAY and self.over_note():
+            SAY("warning: " + self.over_note())
 
     def due(self, t):
         return t >= self.next_t - 1e-9 * max(1.0, t)
@@ -208,6 +219,9 @@ class Checkpoints(object):
             self.next_t = past(self.interval, self.interval, t)
         self.snapshots, self.before = dict(meta["snapshots"]), dict(meta["snapshots"])
         self.nc_tail = meta.get("nc_tail")
+        if self.over and self.over_t <= t + 1e-6:
+            self.over = None                    # it was written before this session
+        self.say_over()
         return t, arrays, state, logs, trk
 
     def _same_inputs(self, p, was):
@@ -265,7 +279,7 @@ class Checkpoints(object):
             "run the case from the start for them".format(what, outputs.snapshot_ranges(names))
             for what, names in (("are not in the results folder any more", gone),
                                 ("are not the ones this run wrote", other)) if names]
-        if self.over and self.interval > 0:
+        if self.over_note():
             out["snapshot_warnings"].append(self.over_note())
         nc = self.root + "_results.nc"
         if self.nc_tail and outputs.own_unfinished_nc(nc, self.nc_tail):
@@ -306,6 +320,6 @@ def for_run(par_path, root, engine, shape, precision, breach=False, options=None
             par.get("restartfile") in (None, True, ""):
         return None
     ck = Checkpoints(par_path, par, root, engine, shape, precision, breach, options)
-    if ck.over and ck.interval > 0 and SAY:
-        SAY("warning: " + ck.over_note())       # now, while the file is still there
+    if ck.active and ck.resume_path is None:
+        ck.say_over()                           # now, while the file is still there
     return ck if ck.active else None

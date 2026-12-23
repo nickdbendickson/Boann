@@ -377,15 +377,19 @@ def _run(d, bk, progress, cancel, say):
     def write_mass(tt):
         vol = eng.volume()
         verr = vol - (vol0 + vin - vout)
+        # the mean since the last row: the kernels clear the step's own rate before it can be read
+        span = tt - write_mass.last_t
+        qout = (vout - write_mass.last_out) / span if span > 0 else 0.0
         area = float((eng.depth2() > DRY_M).sum()) * eng.dxc * eng.dxc
         mass_f.write("{:<12.3f} {:<10.4f} {:<10.4f} {:<12d} {:<12.1f} {:<12.3f} {:<12.4f} "
                      "{:<10.4f} {:<13.4f} {:<14.6f} {:<12.4f} {:<12.4f}\n".format(
                          tt, last_dt, min_dt if steps else last_dt, steps, area, vol, qin,
                          0.0, qout, 0.0, verr - write_mass.last_err, 0.0))
         write_mass.last_err = verr
+        write_mass.last_out = vout
         write_mass.last_t = tt
         mass_f.flush()
-    write_mass.last_err = 0.0
+    write_mass.last_err = write_mass.last_out = 0.0
     write_mass.last_t = 0.0
 
     for note in eng.notes:

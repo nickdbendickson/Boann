@@ -677,8 +677,9 @@ WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3")
 def water_budget_m3(stats):
     """The water a run held, in m3: the denominator of every "per cent of the water" gate Boann
     applies to a statistics dict (the clipped-water warning, the run.json mass balance, the
-    ensemble member-drop test, and the ">1% volume error" one of a built-in solver). Water a run
-    took out again counts: injected_m3 is what came in, not what came in less what left.
+    ensemble member-drop test, and the ">1% volume error" one of a built-in solver). Water that
+    left at an edge or a point level counts: injected_m3 is not less for it. An abstraction (a negative
+    QVAR) is booked as less inflow.
 
     rain_m3 is deliberately NOT added. Every engine that can take rain already folds it into
     injected_m3 -- acc9 and accq add tot["rain"] to it by name, fv and fvq add out["vrain"] to
@@ -980,6 +981,14 @@ def run_files(root):
             if s.st_mtime_ns % 10 ** 9 or abs(time.time() - s.st_mtime) > 3.0:
                 out[n] = (s.st_mtime_ns, s.st_size)
     return out
+
+
+def is_peak_grid(path, root):
+    """True for a grid a run writes at its end under this result name (run.max, not run-0002.wd)."""
+    folder, n = os.path.split(os.path.realpath(path))
+    name = os.path.basename(root)
+    return folder == os.path.realpath(os.path.dirname(root)) and n.startswith(name) and \
+        not n.endswith(".wd") and bool(_RUN_FILE.fullmatch(n, len(name)))
 
 
 def left_over(root, earlier):

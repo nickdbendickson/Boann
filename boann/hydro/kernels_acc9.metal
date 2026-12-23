@@ -97,8 +97,8 @@ typedef float real;
 #define S_STEPS 11    // steps taken in the batch
 #define S_MINDT 12    // smallest dt in the batch
 #define S_LASTDT 13   // the last step's dt
-#define S_QIN 14      // the last step's inflow rate: sources + edges (m3/s)
-#define S_QOUT 15     // the last step's edge outflow rate (m3/s)
+#define S_QIN 14      // the last step's inflow rate: sources, edges, point levels (m3/s)
+#define S_QOUT 15     // the last step's outflow rate: edges, point levels (m3/s)
 #define S_QSRC 16     // this step's point-inflow rate (m3/s), signed
 #define S_WORDS 24
 
@@ -676,8 +676,8 @@ inline void a9_end(device real* st, device uint* ust, device real* rows, device 
     st[S_VOUT] += vdrn;
     st[S_CLIP] += clip;
     st[S_RAIN] += st[S_RDEPTH];
-    st[S_QIN] = st[S_QSRC] + ein;
-    st[S_QOUT] = eout;
+    st[S_QIN] = st[S_QSRC] + ein + vlvl / dt;
+    st[S_QOUT] = eout + vdrn / dt;
     if (st[S_LAST] != RL(0.0)) {
         st[S_DONE] = RL(1.0);
     }
@@ -1219,14 +1219,19 @@ kernel void k_update(A9_ARGS) {
             hc = hn;
         }
         if ((okc & A9_OK_LEVEL) != 0) {
-            const real tm = st[S_TMID];
+            const real tm = st[S_TMID], h0 = hc;
+            uint last = p.n_src;
             for (uint s = 0u; s < p.n_src; ++s) {
                 if (s_cell[s] != C || s_kind[s] != A9_PLEVEL) {
                     continue;
                 }
                 real hn = a9_max(a9_series(ser_ab, s_ser[s], tm) - z[C], RL(0.0));
-                sdh[s] = (hn - hc) * a;
                 hc = hn;
+                sdh[s] = RL(0.0);
+                last = s;
+            }
+            if (last < p.n_src) {
+                sdh[last] = (hc - h0) * a;      // of several lines on a cell the last one holds
             }
         }
         h[C] = hc;

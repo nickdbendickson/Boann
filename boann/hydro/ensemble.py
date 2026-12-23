@@ -494,7 +494,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             warned.append("the members file's column(s) {} are no word Boann reads and changed "
                           "nothing in the runs".format(", ".join(leave)))
         given = {w: v for w, v in read_par(case).items()    # not what every member replaces
-                 if w in ("sim_time",) or not all(w in m for m in members)}
+                 if not all(w in m for m in members)}
         for w in deckwords.unread(given, cli.solver_key(solver)):  # members run quiet
             warned.append(w)
             say("warning: " + w)

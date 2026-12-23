@@ -699,6 +699,23 @@ def test_boann_rerun_water_drained_at_a_point_level_is_outflow():
             assert st["outflow_m3"] > 0.05 * st["injected_m3"], (s, st["outflow_m3"])
             assert abs(st["injected_m3"] - before["injected_m3"]) < 1e-6 * st["injected_m3"], s
             assert abs(st["mass_error_m3"]) < 1e-6 * st["injected_m3"], (s, st["mass_error_m3"])
+            log = outputs._mass_series(outputs.read_mass(os.path.join(d, "results", "run.mass")))
+            assert abs(log["vout"][-1] / st["outflow_m3"] - 1.0) < 0.2, (s, log["vout"][-1])
+            if s != "nit":                      # of two lines on a cell the last holds: no other water
+                with open(os.path.join(d, "run.bci")) as f:
+                    rows = f.read().rstrip("\n").split("\n")
+                q = rows[-1].split()
+                rows.insert(-1, " ".join(q[:-1] + [repr(float(q[-1]) + 7.0)]))
+                with open(os.path.join(d, "run.bci"), "w") as f:
+                    f.write("\n".join(rows) + "\n")
+                two, _js = _run(p, s)
+                for k in ("injected_m3", "outflow_m3", "final_volume_m3"):
+                    assert abs(two[k] - st[k]) < 1e-9 * st["injected_m3"], (s, k, two[k], st[k])
+        p = _deck(d, ["saveint 0", "massint 20"], solver="subfv", sim_s=1200.0)
+        st, _js = _run(p, "subfv")
+        log = outputs._mass_series(outputs.read_mass(os.path.join(d, "results", "run.mass")))
+        assert st["outflow_m3"] > 0.0
+        assert abs(log["vout"][-1] / st["outflow_m3"] - 1.0) < 1e-3, log["vout"][-1]
     _in_dir(go)
 
 
@@ -752,6 +769,11 @@ def test_boann_rerun_the_ensemble_says_what_its_members_warn_of():
                           out_dir=os.path.join(d, "e3"), vary=("sampleint=1200,60",))
         w = [w for w in js["warnings"] if "sampleint" in w]
         assert len(w) == 1 and w[0].startswith("1 of 2 members warn ("), w
+        # and how long the run is, when they vary that, is theirs to say
+        js = ensemble.run(_deck(os.path.join(d, "c"), ["sampleint 900"]), backend="cpu", quiet=True,
+                          out_dir=os.path.join(d, "e4"), vary=("sim_time=600,1000",))
+        w = [w for w in js["warnings"] if "sampleint" in w]
+        assert len(w) == 1 and w[0].startswith("1 of 2 members warn ("), w
     _in_dir(go)
 
 
@@ -794,13 +816,37 @@ def test_boann_rerun_a_run_that_writes_over_its_start_file_says_so():
         assert not go_on("keep.wd", "restartint 150")
         shutil.copy(old, os.path.join(d, "results", "run-0077.wd"))
         assert not go_on("results/run-0077.wd", "restartint 150")       # past the run's end
+        # nor when no restart file is written, or no snapshot, or the file is the start itself
+        assert not go_on("results/run-0002.wd", "restartint 600")
+        assert not go_on("results/run-0002.wd", "restartint 150", "depthoff")
+        shutil.copy(old, os.path.join(d, "results", "run-0000.wd"))
+        assert not go_on("results/run-0000.wd", "restartint 150")
         shutil.copy(keep, old)
         p = _deck(d, ["saveint 100", "restartint 150", "startfile results/run-0002.wd"])
         ck = _cancelled(p, after=2)             # past 200 s: run-0002.wd is this run's own now
         _stops(lambda: _run(p, restart_from=ck), cli.CliError, "startfile", "has changed",
                "a copy under another name")
         shutil.copy(keep, old)
-        _run(p, restart_from=ck)
+        _st, js = _run(p, restart_from=ck)      # past 200 s: it does not write that one again
+        assert not [w for w in js["warnings"] if "writes over" in w], js["warnings"]
+    _in_dir(go)
+
+
+def test_boann_rerun_a_run_of_passes_does_not_start_from_its_own_results():
+    """The first pass wrote over the start file, and the final run started from other water."""
+    need_cpu_build()
+
+    def go(d):
+        _run(_deck(d, ["saveint 100"]))
+        res = os.path.join(d, "results")
+        shutil.copy(os.path.join(res, "run-0002.wd"), os.path.join(d, "keep.wd"))
+        for name, stops in (("results/run-0002.wd", True), ("results/run.max", True),
+                            ("keep.wd", False)):
+            p = _grid_tailwater(d, ["saveint 300", "startfile " + name])
+            if stops:
+                _stops(lambda: _run(p), cli.CliError, "several passes", "a copy under another name")
+            else:
+                _run(p)
     _in_dir(go)
 
 
