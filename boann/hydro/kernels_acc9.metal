@@ -22,10 +22,11 @@
 // One step (spec: One step, in order), in six dispatches (each dispatch costs a GPU launch, which
 // on some GPUs takes longer than the work, so the per-cell work after the limiter is one kernel):
 //   k_head   one thread: the end of the last step (totals, step count), then the start of this
-//            one: dt from the last observed state, cut to land on the batch's end time; every
+//            one: dt from the last observed state (a9_step), landing on the batch's end time; every
 //            series at mid-step; each cell's positive point inflow for the limiter
 //   k_tiles  which tiles of the grid can see water this step (the dry-tile skip, below)
-//   k_faces  every interior and open edge face from the old state (Jacobi)
+//   k_faces  every interior and open edge face from the old state (Jacobi), over the full step
+//            held; skipped where the step only moves the rest of one (S_REST)
 //   k_scale  positivity factor of each cell (available water = held + this step's inflow + rain)
 //   k_update every face scaled by its donor cell's factor; continuity; the cell's point inflows
 //            in deck order; rain; the clamp at 0 (clamped volume reported); point levels
@@ -100,14 +101,23 @@ typedef float real;
 #define S_QIN 14      // the last step's inflow rate: sources, edges, point levels (m3/s)
 #define S_QOUT 15     // the last step's outflow rate: edges, point levels (m3/s)
 #define S_QSRC 16     // this step's point-inflow rate (m3/s), signed
-#define S_WORDS 24
+#define S_HOLD 17     // the full step the run holds (a9_step); 0: chosen anew at the next one
+#define S_FULL 18     // the full step in hand: the faces are updated over it, once
+#define S_PART 19     // the time of it still to go after this step (it may end half way)
+#define S_TO 20       // the time left to the event the batch lands on
+#define S_W 21        // how far the discharges go in this step, as a share of the way still to go
+#define S_REST 22     // 1: this step is the rest of a full step, whose faces stand
+#define S_LEFT 23     // the time from the end of this step to the end of the whole full step
+#define S_RREM 24     // float32: rain still to fall (0 or less: fallen in advance) (m)
+#define S_RSUM 25     // float32: the rain fallen so far in the run (m)
+#define S_WORDS 26
 
 // words of ust (uint, GPU atomics only)
 #define U_SMAX 0      // float bits of the step's largest wave speed
 #define U_EIN 1       // edge inflow rate, A9_FIXQ units
 #define U_EOUT 2      // edge outflow rate, A9_FIXQ units
 #define U_CLIP 3      // clamped volume, A9_FIXV units
-#define U_NSTEP 4     // steps taken since the run started, plus 2 (the host starts it at 2)
+#define U_NSTEP 4     // full steps taken since the run started, plus 2 (the host starts it at 2)
 #define U_WORDS 8
 #define A9_FIXQ 1.0e-4f   // m3/s per unit of the edge rate totals
 #define A9_FIXV 1.0e-6f   // m3 per unit of the clamped total
@@ -235,6 +245,14 @@ inline real a9_fric(real num, real cf, real qp, constant Params& p) {
     return num / (RL(1.0) + cf * sqrt(q1 * q1 + qp * qp));
 }
 
+// The weight of the [A12] blend (Boann 15.0.0). c2 = g h dt^2 / dx^2 of a face: at theta 1 the grid
+// carries every wave while 2 c2 < 1, but the blend lowers that to 2 c2 < theta (at theta 0.7 and
+// cfl 0.7 a deep pool at rest rang at a constant step), so a face's weight stays above 2.2 c2.
+#define A9_TH_C2 RL(2.2)
+inline real a9_theta(real c2, constant Params& p) {
+    return p.theta < RL(1.0) ? a9_max(p.theta, a9_min(A9_TH_C2 * c2, RL(1.0))) : p.theta;
+}
+
 // Interior face (spec: ACC face update, steps 1-8), between cell L (west / north) and R; zf: the
 // face bed, max(zL, zR), or a breakline's crest above both (Boann 11.1.0).
 // q: this face's previous discharge; qa, qb: the previous discharges one face before and after
@@ -250,7 +268,9 @@ inline real a9_face(real etaL, real etaR, real zf, real q, real qa, real qb, rea
     real S = (etaR - etaL) / p.dx;
     real cf = p.g * dt * nf2 * a9_inv73(hc);
     real press = p.g * hc * dt * S;
-    real th = p.theta;
+    real rc = dt / p.dx;
+    real c2 = p.g * hc * rc * rc;
+    real th = a9_theta(c2, p);
     real qw = th * q + (RL(1.0) - th) * RL(0.5) * (qa + qb);
     real qn = a9_fric(qw - press, cf, qp, p);
     // no flow against the surface gradient: the weighting diffuses momentum [A12], it must not
@@ -466,7 +486,9 @@ inline real a9_bridge(device const real* ser_ab, uint eo, real etaL, real etaR, 
     // friction and pier drag on the new discharge (13.0.0, a9_fric)
     real cf = p.g * dt * nf2 * a9_inv73(hc) + dt * e[5] * beta * below / (RL(2.0) * hc * p.dx);
     real press = p.g * hc * dt * S;
-    real th = p.theta;
+    real rc = dt / p.dx;
+    real c2 = p.g * hc * rc * rc;
+    real th = a9_theta(c2, p);
     real qw = th * q + (RL(1.0) - th) * RL(0.5) * (qa + qb);
     real qn = a9_fric(qw - press, cf, qp, p);
     if (th < RL(1.0) && ((qn > RL(0.0) && S > RL(0.0)) || (qn < RL(0.0) && S < RL(0.0)))) {
@@ -553,7 +575,104 @@ inline bool a9_run(device uint* tile, uint r, uint c, constant Params& p) {
 
 // -- the step ----------------------------------------------------------------------------------
 
-// The start of a step (spec: Time step, Time series): dt from the last observed state, cut to
+// The step (Boann 15.0.0). At a constant dt the scheme only turns a wave round; near the wave limit
+// (2 g h dt^2 / dx^2 < 1) every change of dt feeds the short waves, and steps cut to land on events,
+// with a dt that followed a pool's own ripples, set deep pools ringing (a 5 m one swung +-9 m). So the
+// faces are always updated once over a held full step, S_FULL, whatever the events. Between its start
+// and its end the state goes in a straight line: the volumes move at the step's discharges, and the
+// discharges go from the old to the new in the same proportion (a9_keep).
+//   - An event inside a full step stops it there, and the rest of it (S_PART) follows: at its end the
+//     state is the same as without the event, so events neither feed nor damp the waves.
+//   - The held step (S_HOLD) changes only when the limit falls below it or rises A9_UP times above
+//     it. A change from s1 to s2 (s = wave frequency x step, below 2) can add energy, at most by
+//     (1 - s2/2) / (1 - s1/2) or (1 + s2/2) / (1 + s1/2). So the step before it ends half way, which
+//     takes the share s1^2 / 4 of a wave's energy out, more than that wherever |1/s1 - 1/s2| <= 1/2.
+//     That is once per change, however many events split it; and behind a shock, where the limit
+//     flutters by a tenth or so, A9_UP keeps the step at the low side: a change at every other step
+//     there damped the front well below the scheme's own small-step answer.
+//   - The rest of a full step is dropped when the limit falls below it (a9_end). A full step that ends at
+//     a share w takes w (1 - w) s^2 of a wave's energy out, so this feeds nothing either.
+// A held step is a whole fraction of the time to the next event where one is near enough, so a
+// regular series of events splits none. The time to the event is counted down here (S_TO): as the
+// host sees it (rem) it carries the rounding of how the run was cut into batches, and only tells
+// when the event moved.
+#define A9_SLACK RL(0.98)
+#define A9_CFLMAX RL(0.7)
+#define A9_RISE RL(1.05)      // a step may pass the limit by this much
+#define A9_UP RL(1.2)
+#define A9_EPS RL(1.0e-4)     // rounding: a rest this small, as a share of the full step, is none
+
+// The rain in float32 (Boann 15.0.0). A step adds a few micrometres to metres of water, and at a
+// constant step a cell rounds the same sum the same way step after step: 1 to 4 % of the rain was
+// lost, or made, in pools 5 to 40 m deep. So the rain falls in whole 2^-18 m (4 micrometres), which
+// float32 adds exactly up to 32 m of water and nearly so beyond. What a step rounds up (never down)
+// is taken off the next (S_RREM). With losses a cell gets its share of the rain so far (S_RSUM), less
+// what it had of it, both in whole 2^-18 m. float64 needs none of this.
+#define A9_RQ RL(262144.0)
+inline real a9_rain_step(device real* st, real rd) {
+#if !defined(A9_F64)
+    if (rd > RL(0.0)) {
+        const real sum = st[S_RREM] + rd;
+        rd = a9_max(ceil(sum * A9_RQ), RL(0.0)) / A9_RQ;
+        st[S_RREM] = sum - rd;
+        st[S_RSUM] = st[S_RSUM] + rd;
+    }
+#endif
+    return rd;
+}
+inline real a9_rain_share(device const real* st, real share) {
+#if defined(A9_F64)
+    return st[S_RDEPTH] * share;
+#else
+    const real now = st[S_RSUM], before = now - st[S_RDEPTH];
+    return (floor(now * share * A9_RQ + RL(0.5)) - floor(before * share * A9_RQ + RL(0.5))) / A9_RQ;
+#endif
+}
+
+// the longest step the wave limit allows in a state whose largest wave speed is smax
+inline real a9_limit(real smax, constant Params& p) {
+    return smax > RL(0.0) ? a9_min(p.dt_max, a9_min(p.alpha / A9_SLACK, A9_CFLMAX) * p.dx / smax)
+                          : p.dt_max;
+}
+
+// this step's length; dt: the full step to hold, lim: the longest the wave limit allows
+inline real a9_step(device real* st, real dt, real lim, real rem) {
+    real to = st[S_TO], part = st[S_PART], full = st[S_FULL], left = st[S_LEFT];
+    if (!(to > RL(0.0)) || fabs(rem - to) > RL(0.01) * dt) {
+        to = rem;
+    }
+    const bool rest = part > RL(0.0);
+    st[S_REST] = rest ? RL(1.0) : RL(0.0);
+    if (!rest) {
+        real hd = st[S_HOLD];
+        if (!(hd > RL(0.0))) {
+            hd = to / a9_max(ceil(to / dt - A9_EPS), RL(1.0));
+            hd = hd * A9_RISE < dt ? dt : hd;
+        }
+        bool change = hd > lim * (RL(1.0) + RL(2.0) * A9_EPS) || dt > A9_UP * hd;
+        full = a9_min(hd, A9_RISE * lim);
+        left = full;
+        part = change ? RL(0.5) * full : full;               // half way before a change
+        st[S_FULL] = full;
+        st[S_HOLD] = change ? RL(0.0) : hd;
+    }
+    const real step = to <= part + A9_EPS * full ? to : part;   // the event comes first, or with it
+    part = part - step > A9_EPS * full ? part - step : RL(0.0);
+    const bool whole = !(part > RL(0.0)) && left - step < RL(0.25) * full;
+    st[S_W] = whole ? RL(1.0) : step / left;
+    st[S_LEFT] = left - step;
+    st[S_PART] = part;
+    st[S_TO] = to - step;
+    return step;
+}
+
+// the discharge a face keeps: q0 before the step, q the discharge moved, raw that before the limiter
+// (0 on a dry face, which keeps none), w = S_W
+inline real a9_keep(real q0, real q, real raw, real w) {
+    return w < RL(1.0) && raw != RL(0.0) ? q0 + w * (q - q0) : q;
+}
+
+// The start of a step (spec: Time step, Time series): dt from the last observed state (a9_step), to
 // land on the batch's end time; every series at mid-step; each cell's positive point inflow for
 // the limiter.
 inline void a9_begin(device real* st, device real* inq, device const uint* s_cell,
@@ -572,11 +691,11 @@ inline void a9_begin(device real* st, device real* inq, device const uint* s_cel
     }
     real dt = p.dt_max;
     real smax = st[S_SMAX];
-    if (smax > RL(0.0)) {
-        dt = a9_min(dt, p.alpha * p.dx / smax);       // [B10]
+    if (smax > RL(0.0)) {                             // [B10]
+        dt = a9_min(dt, a9_min(p.alpha, A9_SLACK * A9_CFLMAX) * p.dx / smax);
     }
-    if (dt >= rem) {
-        dt = rem;                                     // land exactly on the batch end
+    dt = a9_step(st, dt, a9_limit(smax, p), rem);
+    if (st[S_TO] <= RL(0.0)) {
         st[S_LAST] = RL(1.0);
     }
     st[S_DT] = dt;
@@ -600,7 +719,7 @@ inline void a9_begin(device real* st, device real* inq, device const uint* s_cel
     if (p.rain != 0u) {
         rd = a9_max(a9_series(ser_ab, p.rain - 1u, tm), RL(0.0)) * dt;
     }
-    st[S_RDEPTH] = rd;
+    st[S_RDEPTH] = a9_rain_step(st, rd);
 }
 
 // The end of a step: totals, the step count, and whether the batch is done. Point-source volumes
@@ -667,7 +786,12 @@ inline void a9_end(device real* st, device uint* ust, device real* rows, device 
         st[S_VIN] += vc;
     }
     st[S_SMAX] = smax;
-    ust[U_NSTEP] = ust[U_NSTEP] + 1u;
+    if (st[S_PART] > A9_RISE * a9_limit(smax, p)) {
+        st[S_PART] = RL(0.0);            // the limit fell below the rest: the full step ends here
+    }
+    if (!(st[S_PART] > RL(0.0))) {
+        ust[U_NSTEP] = ust[U_NSTEP] + 1u;   // whole full steps
+    }
     st[S_T] = st[S_T] + dt;
     st[S_STEPS] = st[S_STEPS] + RL(1.0);
     st[S_MINDT] = st[S_STEPS] > RL(1.0) ? a9_min(st[S_MINDT], dt) : dt;
@@ -889,7 +1013,7 @@ kernel void k_head(A9_ARGS) {
 
 // one thread per tile of the window's faces: run it this step? (the dry-tile skip, above)
 kernel void k_tiles(A9_ARGS) {
-    if (!a9_stepping(st, p)) {
+    if (!a9_stepping(st, p) || st[S_REST] != RL(0.0)) {
         return;
     }
     const uint tr = (p.r0 >> A9_TSH) + gid.y, tc = (p.c0 >> A9_TSH) + gid.x;
@@ -941,8 +1065,8 @@ kernel void k_ndep(A9_ARGS) {
 }
 
 kernel void k_faces(A9_ARGS) {
-    if (!a9_stepping(st, p)) {
-        return;
+    if (!a9_stepping(st, p) || st[S_REST] != RL(0.0)) {
+        return;                          // a rest: the faces keep the full step's discharges
     }
     if (gid.x > p.wc || gid.y > p.wr) {
         return;
@@ -952,7 +1076,7 @@ kernel void k_faces(A9_ARGS) {
     if (!a9_run(tile, r, c, p)) {
         return;                          // every face here is 0 and stays 0 (dry-tile skip)
     }
-    const real dt = st[S_DT];
+    const real dt = st[S_FULL];
     // x face west of cell (r, c)
     if (gid.y < p.wr) {
         uint f = r * (nx + 1u) + c;
@@ -1094,7 +1218,7 @@ kernel void k_scale(A9_ARGS) {
         if (p.loss != 0u) {
             // rainfall losses (losses.py): the cell's share of the rain; the plain expression
             // below is kept as it was so a run without losses is computed exactly as before
-            avail = h[C] * p.dx * p.dx + inq[C] + (st[S_RDEPTH] * nm[p.nx * p.ny + C]) * p.dx * p.dx;
+            avail = h[C] * p.dx * p.dx + inq[C] + a9_rain_share(st, nm[p.nx * p.ny + C]) * p.dx * p.dx;
         } else {
             avail = h[C] * p.dx * p.dx + inq[C] + st[S_RDEPTH] * p.dx * p.dx;
         }
@@ -1125,6 +1249,7 @@ kernel void k_update(A9_ARGS) {
         const uint C = r * nx + c;
         const uint xw = r * (nx + 1u) + c;
         const real fc = fac[C];
+        const real wk = st[S_W];
         // west face (this cell's own)
         real qw = qxn[xw];
         if (c == 0u) {
@@ -1137,7 +1262,7 @@ kernel void k_update(A9_ARGS) {
         } else {
             qw *= qw > RL(0.0) ? fac[C - 1u] : fc;
         }
-        qx[xw] = qw;
+        qx[xw] = a9_keep(qx[xw], qw, qxn[xw], wk);
         // east face (the next cell's, or the E edge's)
         real qe = qxn[xw + 1u];
         if (c + 1u == nx) {
@@ -1147,7 +1272,7 @@ kernel void k_update(A9_ARGS) {
             } else {
                 ein += -qe * p.dx;
             }
-            qx[xw + 1u] = qe;
+            qx[xw + 1u] = a9_keep(qx[xw + 1u], qe, qxn[xw + 1u], wk);
         } else {
             qe *= qe > RL(0.0) ? fc : fac[C + 1u];
         }
@@ -1163,7 +1288,7 @@ kernel void k_update(A9_ARGS) {
         } else {
             qn *= qn > RL(0.0) ? fac[C - nx] : fc;
         }
-        qy[C] = qn;
+        qy[C] = a9_keep(qy[C], qn, qyn[C], wk);
         // south face (the next cell's, or the S edge's)
         real qs = qyn[C + nx];
         if (r + 1u == ny) {
@@ -1173,7 +1298,7 @@ kernel void k_update(A9_ARGS) {
             } else {
                 ein += -qs * p.dx;
             }
-            qy[C + nx] = qs;
+            qy[C + nx] = a9_keep(qy[C + nx], qs, qyn[C + nx], wk);
         } else {
             qs *= qs > RL(0.0) ? fc : fac[C + nx];
         }
@@ -1211,7 +1336,7 @@ kernel void k_update(A9_ARGS) {
         if ((okc & A9_OK_VALID) != 0) {
             real hn;
             if (p.loss != 0u) {
-                hn = hc + st[S_RDEPTH] * nm[p.nx * p.ny + C];   // rainfall losses: the cell's share
+                hn = hc + a9_rain_share(st, nm[p.nx * p.ny + C]);   // rainfall losses: the cell's share
             } else {
                 hn = hc + st[S_RDEPTH];
             }

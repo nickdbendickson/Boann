@@ -154,6 +154,13 @@ def _mixed_deck(folder, sim=600.0, extra=("subgrid 4",)):
     return _deck(folder, z, dx, sim, bci=bci, bdy=bdy, extra=extra)
 
 
+def _ref_step(ref, m, C):
+    """The reference's copy of the step the kernels just took (15.0.0: the full step its faces were
+    updated over, how far the discharges go, and whether it moved the rest of one)."""
+    dt, full, w, rest = (float(m.a["cst"][C[k]]) for k in ("DT", "FULL", "W", "REST"))
+    ref.step(dt, full, w, rest != 0.0)
+
+
 def test_nit_kernel_equals_the_float64_reference():
     _need_cpu_build()
     en, nb, nr, _nt = _mods()
@@ -171,7 +178,7 @@ def test_nit_kernel_equals_the_float64_reference():
         t = 0.0
         for _ in range(300):
             out = m.batch(t, 600.0, 1)
-            ref.step(float(m.a["cst"][nb.C["DT"]]))
+            _ref_step(ref, m, nb.C)
             t = out["t"]
         eta = m.a["eta"].reshape(m.nyc, m.nxc)
         assert np.abs(eta - ref.eta).max() < 1e-10, np.abs(eta - ref.eta).max()
@@ -208,7 +215,7 @@ def test_nit_face_options_kernel_equals_the_float64_reference():
         t = 0.0
         for _ in range(300):
             out = m.batch(t, 600.0, 1)
-            ref.step(float(m.a["cst"][nb.C["DT"]]))
+            _ref_step(ref, m, nb.C)
             t = out["t"]
         eta = m.a["eta"].reshape(m.nyc, m.nxc)
         assert np.abs(eta - ref.eta).max() < 1e-10, np.abs(eta - ref.eta).max()
@@ -239,7 +246,7 @@ def test_nit_depth_floor_kernel_equals_the_float64_reference_and_is_off_by_defau
         t = 0.0
         for _ in range(300):
             out = m.batch(t, 600.0, 1)
-            ref.step(float(m.a["cst"][nb.C["DT"]]))
+            _ref_step(ref, m, nb.C)
             t = out["t"]
         eta = m.a["eta"].reshape(m.nyc, m.nxc)
         assert np.abs(eta - ref.eta).max() < 1e-10, np.abs(eta - ref.eta).max()
@@ -335,7 +342,7 @@ def test_nit_conv_ladder_kernel_equals_the_float64_reference():
         t = 0.0
         for _ in range(300):
             out = m.batch(t, 600.0, 1)
-            ref.step(float(m.a["cst"][nb.C["DT"]]))
+            _ref_step(ref, m, nb.C)
             t = out["t"]
         eta = m.a["eta"].reshape(m.nyc, m.nxc)
         assert np.abs(eta - ref.eta).max() < 1e-10, np.abs(eta - ref.eta).max()
@@ -456,17 +463,19 @@ def test_nit_r1_runs_at_the_manning_normal_depth():
         shutil.rmtree(d, True)
 
 
-def _spec_acc_dam_break(h0, dx, n, sim, dt_max, cfl=0.7):
+def _spec_acc_dam_break(h0, dx, n, events, dt_max, cfl=0.7):
     """Maximum depth of the spec's ACC (theta 1, closed walls, flat bed) on a dam break, written
-    here from the Boann 9.0 spec's ACC section alone (face update, limiter, continuity, time step)
-    as the oracle for the NIT r = 1 gate."""
+    here from the Boann 9.0 spec's ACC section alone (face update, limiter, continuity, time step;
+    15.0.0: the full step is held, and an event only splits its volume update) as the oracle for
+    the NIT r = 1 gate. events: the times a step must land on; the last is the end."""
     g, h_dry, h_vel, h_max = 9.81, 1e-3, 0.01, 10.0
     h = h0.astype(np.float64).copy()
     ny, nx = h.shape
     qx, qy = np.zeros((ny, nx + 1)), np.zeros((ny + 1, nx))
-    hmax, t = h.copy(), 0.0
+    hmax, t, hold, part = h.copy(), 0.0, 0.0, 0.0
     alpha = min(cfl, 0.7)
-    while t < sim - 1e-9:
+    while t < events[-1] - 1e-9:
+        to = min(e for e in events if e > t + 1e-9) - t
         hfx = np.maximum(h[:, :-1], h[:, 1:])
         hfy = np.maximum(h[:-1, :], h[1:, :])
         ux = np.zeros_like(qx)
@@ -476,31 +485,50 @@ def _spec_acc_dam_break(h0, dx, n, sim, dt_max, cfl=0.7):
         u = np.maximum.reduce([ux[:, :-1], ux[:, 1:], uy[:-1, :], uy[1:, :]])
         wet = h > h_dry
         c = np.where(wet, np.sqrt(g * h) + u, 0.0)
-        dt = alpha * dx / c.max() if wet.any() else dt_max
-        dt = min(dt, dt_max, sim - t)
+        top = dx / c.max() if wet.any() else 1e30
+        lim = min(min(alpha / 0.98, 0.7) * top, dt_max)     # the longest step the wave limit allows
+        pick = min(min(alpha, 0.98 * 0.7) * top, dt_max)    # the one to hold
+        rest = 0.0 < part <= 1.05 * lim
+        if not rest:
+            if not hold:
+                hold = to / max(np.ceil(to / pick - 1e-4), 1.0)     # a whole fraction, if near
+                hold = pick if hold * 1.05 < pick else hold
+            full = left = part = min(hold, 1.05 * lim)
+            if hold > lim * 1.0002 or pick > 1.2 * hold:   # a new step next: this one ends half way
+                part, hold = 0.5 * full, 0.0
+        dt = to if to <= part + 1e-4 * full else part
+        part = part - dt if part - dt > 1e-4 * full else 0.0
+        w = 1.0 if part == 0.0 and left - dt < 0.25 * full else dt / left   # the discharges' share
+        left = left - dt
 
         def face(q, hf, S, qp):
             hc = np.minimum(hf, h_max)
             # 13.0.0: friction on the new discharge, q (1 + c |q|) = num solved exactly, then one
             # pass with the transverse mean qp held (2-D friction)
-            num = q - g * hc * dt * S
-            c = g * dt * n * n / np.maximum(hc, h_dry) ** (7.0 / 3.0)
+            num = q - g * hc * full * S
+            c = g * full * n * n / np.maximum(hc, h_dry) ** (7.0 / 3.0)
             q1 = 2.0 * num / (1.0 + np.sqrt(1.0 + 4.0 * c * np.abs(num)))
             qn = np.where(qp == 0.0, q1, num / (1.0 + c * np.sqrt(q1 * q1 + qp * qp)))
             return np.where(hf > h_dry, qn, 0.0)
         qpx = 0.25 * (qy[:-1, :-1] + qy[1:, :-1] + qy[:-1, 1:] + qy[1:, 1:])
         qpy = 0.25 * (qx[:-1, :-1] + qx[:-1, 1:] + qx[1:, :-1] + qx[1:, 1:])
-        nqx, nqy = np.zeros_like(qx), np.zeros_like(qy)
-        nqx[:, 1:-1] = face(qx[:, 1:-1], hfx, (h[:, 1:] - h[:, :-1]) / dx, qpx)
-        # y faces: q positive south, S = (eta_south - eta_north) / dx
-        nqy[1:-1, :] = face(qy[1:-1, :], hfy, (h[1:, :] - h[:-1, :]) / dx, qpy)
+        if rest:                                            # the full step's faces stand
+            nqx, nqy = raw[0].copy(), raw[1].copy()
+        else:
+            nqx, nqy = np.zeros_like(qx), np.zeros_like(qy)
+            nqx[:, 1:-1] = face(qx[:, 1:-1], hfx, (h[:, 1:] - h[:, :-1]) / dx, qpx)
+            # y faces: q positive south, S = (eta_south - eta_north) / dx
+            nqy[1:-1, :] = face(qy[1:-1, :], hfy, (h[1:, :] - h[:-1, :]) / dx, qpy)
+            raw = nqx.copy(), nqy.copy()
         out = (np.maximum(nqx[:, 1:], 0) - np.minimum(nqx[:, :-1], 0)
                + np.maximum(nqy[1:, :], 0) - np.minimum(nqy[:-1, :], 0)) * dt * dx
         f = np.where(out > h * dx * dx, h * dx * dx / np.maximum(out, 1e-300), 1.0)
         nqx[:, 1:-1] *= np.where(nqx[:, 1:-1] > 0, f[:, :-1], f[:, 1:])
         nqy[1:-1, :] *= np.where(nqy[1:-1, :] > 0, f[:-1, :], f[1:, :])
         h = np.maximum(h + dt / dx * (nqx[:, :-1] - nqx[:, 1:] + nqy[:-1, :] - nqy[1:, :]), 0.0)
-        qx, qy, t = nqx, nqy, t + dt
+        qx, qy = (np.where((w < 1.0) & (r != 0.0), a + w * (b - a), b)
+                  for a, b, r in zip((qx, qy), (nqx, nqy), raw))
+        t += dt
         hmax = np.maximum(hmax, h)
     return hmax
 
@@ -518,8 +546,15 @@ def test_nit_r1_subedge_is_the_acc_scheme_on_a_flat_dam_break():
                     extra=("subgrid 1", "facerule subedge", "nitcrests 0"))
         _run(par)
         got = _read_asc(os.path.join(d, "nit", "results", "run.max"))
-        want = _spec_acc_dam_break(h0, 5.0, 0.03, 300.0, 5.0)
+        want = _spec_acc_dam_break(h0, 5.0, 0.03, (300.0,), 5.0)
         assert np.nanmax(np.abs(got - want)) <= 1e-3 + 5e-4, np.nanmax(np.abs(got - want))
+        # 15.0.0: the same with a snapshot every 7 s, which splits most of the full steps
+        par = _deck(os.path.join(d, "ev"), z, 5.0, 300.0, start=h0, n=0.03,
+                    extra=("subgrid 1", "facerule subedge", "nitcrests 0", "saveint 7"))
+        _run(par)
+        ev = _read_asc(os.path.join(d, "ev", "results", "run.max"))
+        want = _spec_acc_dam_break(h0, 5.0, 0.03, [7.0 * k for k in range(1, 43)] + [300.0], 5.0)
+        assert np.nanmax(np.abs(ev - want)) <= 1e-3 + 5e-4, np.nanmax(np.abs(ev - want))
         try:
             from boann.hydro import engine_acc9
         except ImportError:
@@ -665,7 +700,7 @@ def test_nit_subedge_roughness_kernel_equals_the_float64_reference():
         t = 0.0
         for _ in range(300):
             out = m.batch(t, 600.0, 1)
-            ref.step(float(m.a["cst"][nb.C["DT"]]))
+            _ref_step(ref, m, nb.C)
             t = out["t"]
         eta = m.a["eta"].reshape(m.nyc, m.nxc)
         assert np.abs(eta - ref.eta).max() < 1e-10, np.abs(eta - ref.eta).max()
@@ -767,3 +802,169 @@ def test_nit_replaces_the_old_subgrid_words():
     from boann.hydro import cli
     for w in ("subli", "gpu-subli", "nit", "gpu-nit"):
         assert cli.solver_key(w) == "nit", w
+
+
+def test_nit_deep_pool_does_not_ring():
+    """15.0.0: 5 m of water, a snapshot a minute. 2 cm waves stay centimetres and a 50 m3/s inflow
+    lifts the pool by its volume and a first splash: steps cut to land on the snapshots, and a step
+    that followed the pool's own ripples, pumped both to many metres. Volume to round-off."""
+    _need_cpu_build()
+    ny, nx, dx = 12, 21, 10.0
+    x, y = (np.arange(2 * nx) + 0.5) / (2 * nx), (np.arange(2 * ny) + 0.5) / (2 * ny)
+    z = np.zeros((2 * ny, 2 * nx))
+    d = tempfile.mkdtemp(prefix="nit_ring_")
+    try:
+        for mx, my in ((5, 3), (20, 11)):
+            a = 0.02 * np.cos(np.pi * mx * x)[None, :] * np.cos(np.pi * my * y)[:, None]
+            f = os.path.join(d, "m{}".format(mx))
+            _run(_deck(f, z, dx / 2, 1200.0, start=5.0 + a,
+                       extra=("subgrid 2", "saveint 60", "initial_tstep 10")))
+            top = np.nanmax(_read_asc(os.path.join(f, "results", "run.max")))
+            assert top < 5.2, (mx, my, top)
+        f = os.path.join(d, "in")
+        s = _run(_deck(f, z, dx / 2, 600.0, start=z + 5.0, bci="P 105 55 QVAR in\n",
+                       bdy="x\nin\n2 seconds\n5 0\n5 1e6\n",
+                       extra=("subgrid 2", "saveint 60", "initial_tstep 10")))
+        got = _read_asc(os.path.join(f, "results", "run.max"))
+        rise = 50.0 * 600.0 / (ny * nx * dx * dx)
+        assert np.nanmedian(got) < 5.0 + rise + 0.5, (np.nanmedian(got), rise)
+        assert abs(s["mass_error_m3"]) < 1e-9 * 5.0 * ny * nx * dx * dx, s
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_valley_peak_is_the_same_at_any_cfl():
+    """15.0.0: nothing the step does to keep pools from ringing may hold a steady river up: the peak
+    depth of the valley case is the same at cfl 0.7 as at 0.3, where a pool never rang as fast (a
+    first try at a rule for two-cell waves kept itself going there, 0.36 m too deep)."""
+    _need_cpu_build()
+    from boann.hydro import cases
+    d = tempfile.mkdtemp(prefix="nit_steady_")
+    try:
+        got = []
+        for cfl in ("0.7", "0.3"):
+            f = os.path.join(d, cfl)
+            _run(cases.valley_deck(f, sim_s=5400.0, extra=("subgrid 2", "cfl " + cfl)))
+            got.append(_read_asc(os.path.join(f, "results", "run.max")))
+        assert np.nanmax(np.abs(got[0] - got[1])) < 0.1, np.nanmax(np.abs(got[0] - got[1]))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_interleaved_events_do_not_pump_a_deep_pool():
+    """15.0.0: an inflow into a 10 m deep pool of 180 m cells, with a snapshot a minute and series
+    knots every 10 s from 3 s or every 20 s from 7 s, which interleave: the pool rises by the inflow
+    (1.43 m; 0.1 m more at the source) and no more, whatever the batches. Steps cut at each event took
+    it to 32 m, steps made equal up to the next one to 14 m. And 2 cm waves beside a pit whose level
+    swings the wave limit stay centimetres: the step before each change of the held one goes half
+    way (metres without)."""
+    _need_cpu_build()
+    from boann.hydro import engine_nit as en
+    from test_boann_acc9 import _swing_deck
+    two = np.ones((2, 2))
+    ex = ("subgrid 2", "saveint 60", "initial_tstep 10")
+    d = tempfile.mkdtemp(prefix="nit_ev_")
+    keep = en.BATCH_STEPS
+    try:
+        z = np.zeros((24, 42))
+        for first, every in ((3.0, 10.0), (7.0, 20.0)):
+            t = [0.0] + list(np.arange(first, 7200.0 + every, every))
+            bdy = "x\nin\n{} seconds\n".format(len(t)) + "".join(
+                "{:.6f} {:g}\n".format(18.0 * (1 + 1e-4 * (i % 2)), x) for i, x in enumerate(t))
+            got = []
+            for n in (keep, 1):
+                en.BATCH_STEPS = n
+                f = os.path.join(d, "p{:g}_{}".format(first, n))
+                s = _run(_deck(f, z, 90.0, 7200.0, start=z + 10.0, n=0.04, extra=ex,
+                               bci="P 1845 1035 QVAR in\n", bdy=bdy))
+                got.append(_read_asc(os.path.join(f, "results", "run.max")))
+                rise = s["injected_m3"] / (z.size * 90.0 * 90.0)
+                assert np.nanmax(got[-1]) < 10.0 + rise + 0.2, (first, n, np.nanmax(got[-1]), rise)
+                assert abs(s["mass_error_m3"]) < 1e-9 * 10.0 * z.size * 90.0 * 90.0, s
+            assert np.array_equal(got[0], got[1], equal_nan=True), first
+        en.BATCH_STEPS = keep
+        for swing in (0.6, 4.0):
+            z, h, bci, bdy = _swing_deck(60.0, swing, 3600.0)
+            f = os.path.join(d, "swing{:g}".format(swing))
+            _run(_deck(f, np.kron(z, two), 5.0, 3600.0, start=np.kron(h, two), n=0.04, bci=bci,
+                       bdy=bdy, extra=ex))
+            top = np.nanmax(_read_asc(os.path.join(f, "results", "run.max"))[:, :42])
+            assert top < 5.1, (swing, top)
+    finally:
+        en.BATCH_STEPS = keep
+        shutil.rmtree(d, True)
+
+
+def test_nit_no_step_passes_the_wave_limit():
+    """15.0.0: a held step, and the rest of one, never run on past the wave and storage limits when
+    they fall: a pit's level jumps from 0.5 to 20 m between two rain knots. Each step is at most 1.05 of
+    the limits (cfl 0.7) of the state it starts from."""
+    _need_cpu_build()
+    from boann.hydro import engine_nit as en
+    from boann.hydro import nit_backend as nb
+    from test_boann_acc9 import _jump_deck
+    two = np.ones((2, 2))
+    z, h, bci, bdy, rain = _jump_deck()
+    d = tempfile.mkdtemp(prefix="nit_lim_")
+    keep, batch, seen = en.BATCH_STEPS, en.Model.batch, []
+
+    def one(self, *a):
+        wave, rate = (float(self.a["cst"][nb.C[k]]) for k in ("WSIG", "RATE"))
+        out = batch(self, *a)
+        if max(wave / 10.0, rate) > 0.0:
+            seen.append(float(self.a["cst"][nb.C["LASTDT"]]) * max(wave / 10.0, rate))
+        return out
+    try:
+        en.BATCH_STEPS, en.Model.batch = 1, one
+        _run(_deck(d, np.kron(z, two), 5.0, 400.0, start=np.kron(h, two), n=0.04, bci=bci, bdy=bdy,
+                   rain=rain, extra=("subgrid 2", "initial_tstep 10")))
+        assert len(seen) > 100 and max(seen) <= 0.7 * 1.05 * (1 + 1e-9), (len(seen), max(seen))
+    finally:
+        en.BATCH_STEPS, en.Model.batch = keep, batch
+        shutil.rmtree(d, True)
+
+
+def test_nit_dense_events_do_not_damp_a_resolved_wave():
+    """15.0.0: a long wave on a rising pool keeps the height it has without events when rain knots come
+    every 2 s, closer together than the step: the half-way step before a change of the held one is
+    taken once."""
+    _need_cpu_build()
+    from test_boann_acc9 import _seiche_deck, _wave_left
+    two = np.ones((2, 2))
+    d = tempfile.mkdtemp(prefix="nit_wave_")
+    try:
+        got = []
+        for every in (0, 2):
+            z, h, rain, sim, period, height = _seiche_deck(every)
+            f = os.path.join(d, str(every))
+            _run(_deck(f, np.kron(z, two), 45.0, float(sim), start=np.kron(h, two), n=1e-4, rain=rain,
+                       extra=("subgrid 2", "saveint {}".format(round(period / 8)),
+                              "initial_tstep 10")))
+            got.append(_wave_left(os.path.join(f, "results"), height, 9))
+        assert got[0] > 0.9 and abs(got[1] - got[0]) < 0.05, got
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_dam_break_peaks_do_not_depend_on_the_snapshots():
+    """15.0.0: behind a dam-break front the peak depths are the same with a snapshot every second as
+    with none, and at the default cfl near NIT's own small-step ones. Damping the step again at each
+    event took up to 1.8 m off, dropping the rest of a step while its faces kept the whole of it
+    added 1 m, and a half-way step at every other step, where the wave limit flutters, took 0.7 m."""
+    _need_cpu_build()
+    from test_boann_acc9 import _front_peaks
+    d = tempfile.mkdtemp(prefix="nit_front_")
+
+    def run(z, h, dx, sim, extra):
+        f = tempfile.mkdtemp(dir=d)
+        _run(_deck(f, z, dx, sim, start=h, n=0.03, extra=["initial_tstep 10"] + extra.split("\n")))
+        return _read_asc(os.path.join(f, "results", "run.max"))
+    try:
+        for deck in ((run, 10.0, 0.0, 0.0, 30.0), (run, 8.0, 1.0, 0.002, 30.0)):
+            want = _front_peaks(*deck)
+            got = _front_peaks(*deck, extra="saveint 1")
+            assert np.abs(got - want).max() < 0.2, (got, want)
+            fine = _front_peaks(*deck, extra="cfl 0.1")
+            assert np.abs(fine - want).max() < 0.4, (want, fine)
+    finally:
+        shutil.rmtree(d, True)

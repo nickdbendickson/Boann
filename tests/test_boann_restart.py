@@ -99,6 +99,51 @@ def test_boann_restart_resumes_bit_for_bit():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_restart_inside_a_split_step_resumes_bit_for_bit():
+    """15.0.0: ACC and NIT hold their full step through events, so a restart file can be written with
+    part of one still to move. A run resumed from there writes the uninterrupted run's results."""
+    _need_cpu_build()
+    from boann.hydro import acc9_backend as ab
+    from boann.hydro import nit_backend as nb
+    from boann.hydro import restart
+    from test_boann_acc9 import Case, _knots, _pool_deck
+    z, h = _pool_deck()
+    save, copies = restart.Checkpoints.save, []
+    for solver in ("acc", "nit"):
+        k = 2 if solver == "nit" else 1
+        c = Case(np.kron(z, np.ones((k, k))), dx=10.0 / k, start=np.kron(h, np.ones((k, k))),
+                 rain=_knots(3.0, 10.0, 900.0, 30.0), sim=900.0, n=0.04, saveint=60.0,
+                 extra="z_units metres\nxy_units metres\n" + ("subgrid 2\n" if k == 2 else ""))
+        del copies[:]
+
+        def keep(self, t, arrays, *a, **kw):
+            save(self, t, arrays, *a, **kw)
+            left = arrays["st"][ab.S_PART] if solver == "acc" else arrays["cst"][nb.C["PART"]]
+            copies.append((os.path.join(c.d, "ck{}.npz".format(len(copies))), float(left)))
+            shutil.copy(self.path, copies[-1][0])
+        try:
+            a, b = os.path.join(c.d, "a.par"), os.path.join(c.d, "b.par")
+            with open(c.par, encoding="utf-8") as f:
+                text = f.read()
+            for p, res, more in ((a, "ra", ""), (b, "rb", "restartint 97\n")):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text.replace("dirroot res", "dirroot " + res) + more)
+            cli.run(a, solver=solver, backend="cpu", quiet=True)
+            restart.Checkpoints.save = keep
+            cli.run(b, solver=solver, backend="cpu", quiet=True)
+            restart.Checkpoints.save = save
+            ra, rb = os.path.join(c.d, "ra"), os.path.join(c.d, "rb")
+            assert not _compare(ra, rb), (solver, "checkpoints moved a result", _compare(ra, rb))
+            mid = [p for p, left in copies if left > 0.0]
+            assert mid, (solver, "no restart file inside a step", copies)
+            for p in mid[:2]:
+                cli.run(b, solver=solver, backend="cpu", quiet=True, restart_from=p)
+                assert not _compare(ra, rb), (solver, "resumed run differs", _compare(ra, rb))
+        finally:
+            restart.Checkpoints.save = save
+            c.close()
+
+
 def test_boann_restart_refuses_a_different_case():
     _need_cpu_build()
     tmp = tempfile.mkdtemp(prefix="boann_restart_bad_")

@@ -32,9 +32,10 @@ from common import Skip
 OLD_EXTS = ("max", "maxVc", "inittm", "maxtm", "mxe", "mass")
 SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
 # Result files a Boann change MEANT to move, so they are not held byte-identical to origin/main.
-# Empty: this checkout's boann/ is main's, so every older output stays byte-identical. Name a
-# solver here only while a branch changes its outputs on purpose.
-MOVED = {}
+# Name a solver here only while a branch changes its outputs on purpose; empty it once that branch
+# is main. 15.0.0: ACC and NIT ("subli" is NIT's old name) hold their step through events, so every
+# step time, and with it every file, moves a little. No finite-volume solver may move.
+MOVED = {"acc": OLD_EXTS, "subli": OLD_EXTS}
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
 ROUND = 0.0005
 

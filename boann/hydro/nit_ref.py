@@ -337,8 +337,11 @@ class Model:
                 dt = k - t0
         return dt
 
-    def step(self, dt):
-        """One step of the spec's order ("One step, in order", items 2-10). dt is already cut."""
+    def step(self, dt, full=None, share=1.0, rest=False):
+        """One step of the spec's order ("One step, in order", items 2-10). dt is already cut.
+        15.0.0 (kernels_nit.metal nit_step): the faces are updated over full (default: dt) and the
+        volumes over dt; rest: the volumes move on with the discharges of the full step before, its
+        faces stand; share < 1: the state's discharges go only that share of the way to them."""
         t, ny, nx = self.t, self.ny, self.nx
         dx = t.dx
         tm = self.time + 0.5 * dt
@@ -350,25 +353,31 @@ class Model:
             levels[hv] = [samp[k] for k in self.eser[hv]]
         eta, ok = self.eta, self.ok
         # 3. inner faces from the old state (Jacobi)
+        full = dt if full is None else full
+        q0x, q0y = self.qx, self.qy
         qx = np.zeros_like(self.qx)
         qy = np.zeros_like(self.qy)
-        if nx > 1:
+        if nx > 1 and not rest:
             hk, _top = self._inner_x(eta)
             S = (eta[:, 1:] - eta[:, :-1]) / dx
             nf = 0.5 * (self.n[:, :-1] + self.n[:, 1:])
-            q = self._q(self.qx[:, 1:-1], hk, S, nf, dt, self.qx[:, :-2], self.qx[:, 2:])
+            q = self._q(self.qx[:, 1:-1], hk, S, nf, full, self.qx[:, :-2], self.qx[:, 2:])
             qx[:, 1:-1] = np.where(ok[:, :-1] & ok[:, 1:], q, 0.0)
-        if ny > 1:
+        if ny > 1 and not rest:
             hk, _top = self._inner_y(eta)
             S = (eta[1:, :] - eta[:-1, :]) / dx
             nf = 0.5 * (self.n[:-1, :] + self.n[1:, :])
-            q = self._q(self.qy[1:-1, :], hk, S, nf, dt, self.qy[:-2, :], self.qy[2:, :])
+            q = self._q(self.qy[1:-1, :], hk, S, nf, full, self.qy[:-2, :], self.qy[2:, :])
             qy[1:-1, :] = np.where(ok[:-1, :] & ok[1:, :], q, 0.0)
         # 4. open edge faces
-        qx[:, 0] = self._edge_faces(eta, self.qx[:, 0], "W", dt, levels)
-        qx[:, nx] = self._edge_faces(eta, self.qx[:, nx], "E", dt, levels)
-        qy[0, :] = self._edge_faces(eta, self.qy[0, :], "N", dt, levels)
-        qy[ny, :] = self._edge_faces(eta, self.qy[ny, :], "S", dt, levels)
+        if rest:
+            qx, qy = self.raw[0].copy(), self.raw[1].copy()
+        else:
+            qx[:, 0] = self._edge_faces(eta, self.qx[:, 0], "W", full, levels)
+            qx[:, nx] = self._edge_faces(eta, self.qx[:, nx], "E", full, levels)
+            qy[0, :] = self._edge_faces(eta, self.qy[0, :], "N", full, levels)
+            qy[ny, :] = self._edge_faces(eta, self.qy[ny, :], "S", full, levels)
+        self.raw = (qx.copy(), qy.copy())
         # 5. positivity limiter: available water = held + this step's point inflow and rain
         avail = np.where(ok, self.V, 0.0)
         src = np.zeros((ny, nx))
@@ -432,6 +441,9 @@ class Model:
         # exactly at rest: re-inverting an unchanged volume can move eta by one rounding)
         self.eta = np.where(ok, np.where(V != self.V, t.invert(V), self.eta), t.zbed)
         self.V = V
+        if share < 1.0:
+            qx = np.where(self.raw[0] != 0.0, q0x + share * (qx - q0x), qx)
+            qy = np.where(self.raw[1] != 0.0, q0y + share * (qy - q0y), qy)
         self.qx, self.qy = qx, qy
         self.time += dt
 

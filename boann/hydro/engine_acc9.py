@@ -16,6 +16,8 @@ What changes from the 8.x ACC engine, by spec decision (each is listed in the re
 - every series (inflow, level, rain) is sampled at the step midpoint and every step lands on the
   next knot, snapshot, bed update and sim_time;
 - the time step counts the flow speed (sqrt(g h) + |u|) [B10]; default cfl 0.7, capped at 0.7;
+  since 15.0.0 the full step is held through events, which only stop it on the way (a cut
+  step set deep pools ringing; kernels_acc9.metal a9_step);
 - no advection option (an 'advection' deck runs plain ACC and logs it); 'sourcecfl' is not needed
   (the limiter rule above replaces it) and is ignored with a note.
 """
@@ -540,9 +542,10 @@ class Engine:
         t_soft, at most nsteps. Returns (time reached, landed on t_end, batch totals)."""
         p = self.p
         st = self.bk.arrays["st"]
-        keep = st[ab.S_SMAX]
+        keep = {i: st[i] for i in ab.S_KEEP}
         st[:] = 0.0
-        st[ab.S_SMAX] = keep
+        for i, v in keep.items():
+            st[i] = v
         p.t_base = t0
         p.t_end = t_end - t0
         p.t_soft = (t_soft - t0) if t_soft < t_end else (t_end - t0) * 2.0 + 1.0
@@ -552,6 +555,10 @@ class Engine:
         tr = float(st[ab.S_T])
         steps = int(round(float(st[ab.S_STEPS])))
         landed = steps > 0 and float(st[ab.S_LAST]) != 0.0
+        # the kernels count the time to the event down on their own; in float32 a sliver of it can be
+        # left when the clock is there, and the loop would then pass the event by (a snapshot or a bed
+        # update lost). The same tolerance as the loop's
+        landed = landed or t_end <= t0 + tr + 1e-9 * max(1.0, t0 + tr)
         tot = {k: float(st[i]) for k, i in (("vin", ab.S_VIN), ("vout", ab.S_VOUT),
                                             ("clip", ab.S_CLIP), ("rain", ab.S_RAIN),
                                             ("mindt", ab.S_MINDT), ("lastdt", ab.S_LASTDT),
@@ -768,7 +775,9 @@ def _run(d, bk, progress, cancel, say):
             # is a wasted launch on a GPU); a short guess only costs another batch
             smax = float(bk.arrays["st"][ab.S_SMAX])
             stop = min(t_end, next_mass) if next_mass > t else t_end
-            est = (stop - t) / min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 1.0
+            step = float(bk.arrays["st"][ab.S_HOLD]) or (
+                min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 0.0)
+            est = (stop - t) / step if step > 0.0 else 1.0
             nst = int(min(BATCH_STEPS, math.ceil(est) + 2))
             if not eng.set_window(nst + 2):
                 # nothing wet and nothing that can wet: jump to the next event

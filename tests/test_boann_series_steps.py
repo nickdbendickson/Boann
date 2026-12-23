@@ -9,7 +9,8 @@
 - boann_series_step_water_level: a water-level edge that steps up holds the old level until then.
 - boann_series_step_gate: a gate that opens or shuts in one step, or whose series has knots the run
   would otherwise not land on, does so at that time; the knots at one time keep their order.
-- boann_series_step_nit_keeps_its_log_rows: no .mass row is lost after a step that lands on a knot.
+- boann_series_step_nit_keeps_its_log_rows: no .mass row is lost after a step that lands on a knot,
+  nor where every full step is split by one.
 - boann_series_step_fine_series_is_no_step: a series that is fine throughout sets no step times: no
   inflow lost on a fine grid, no solver step per knot.
 - boann_series_step_blocks_with_edges: blocks whose steps are written over a second keep their volume.
@@ -523,6 +524,25 @@ def test_boann_series_step_nit_keeps_its_log_rows():
         assert len(t) == 15 and np.all(t >= due - 1e-3) and np.all(t - due < 5.0), t
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_series_step_nit_keeps_its_log_rows_among_split_steps():
+    """Rain knots every 7 or 13 s split most of NIT's full steps (15.0.0). The pieces are shorter
+    than the steps that follow, so a batch sized by them ran past the rows due: 15 of 60 lost."""
+    need_cpu_build()
+    for every, massint in ((7.0, 60.0), (13.0, 20.0)):
+        d = tempfile.mkdtemp(prefix="ser_")
+        try:
+            t = np.arange(0.0, 1800.0 + every, every)
+            rain = [(float(a), 5.0 + (k % 2)) for k, a in enumerate(t)]
+            RUN["nit"](_box(d, 1800.0, {"r.rain": "# r\n" + _series(rain)}, ["rainfall r.rain"],
+                            h0=2.0, n=12, massint=massint))
+            got = _mass(d)[:, 0]
+            due = np.arange(1, int(1800.0 / massint) + 1) * massint
+            assert len(got) == len(due), (every, len(got), len(due))
+            assert np.all(got >= due - 1e-3) and np.all(got - due < 8.0), (every, got - due)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def test_boann_series_step_restart():

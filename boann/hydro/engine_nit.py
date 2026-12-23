@@ -970,9 +970,10 @@ def _run(d, bk, progress, cancel, say):
                     fc = m.set_rain_factor(f) if m.loss else None
                     loss_plan.update(t_next=t_next, fc=fc)
                 t_event = min(t_event, loss_plan["t_next"])
-            # aim short, at the larger of the last and the mean step, and top up, so the row lands
-            # on the first step end past massint
-            dt = max(mean_dt, st["last_dt"])
+            # aim short, at the largest of the last, the mean and the held full step (an event
+            # splits a full step, so the first two can be a sliver of the next one), and top up, so
+            # the row lands on the first step end past massint
+            dt = max(mean_dt, st["last_dt"], float(a["cst"][nb.C["FULL"]]))
             n = max(1, min(BATCH_STEPS, aim(t, min(t_event, next_mass), dt)))
             # a batch may be far longer than sampleint: it halts for each product sample due on its
             # way and goes on, its totals running, so the engine's own files stay as without one

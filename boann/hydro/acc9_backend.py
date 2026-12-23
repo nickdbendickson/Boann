@@ -30,8 +30,11 @@ KERNELS = ("k_head", "k_tiles", "k_ndep", "k_faces", "k_scale", "k_update", "k_o
 # words of st (kernels_acc9.metal S_*)
 S_T, S_DT, S_TMID, S_SMAX, S_DONE, S_LAST, S_RDEPTH = 0, 1, 2, 3, 4, 5, 6
 S_VIN, S_VOUT, S_CLIP, S_RAIN, S_STEPS, S_MINDT, S_LASTDT = 7, 8, 9, 10, 11, 12, 13
-S_QIN, S_QOUT, S_QSRC = 14, 15, 16
-S_WORDS = 24
+S_QIN, S_QOUT, S_QSRC, S_HOLD, S_FULL, S_PART, S_TO, S_W, S_LEFT = 14, 15, 16, 17, 18, 19, 20, 21, 23
+S_RREM, S_RSUM = 24, 25      # float32: the rain rounded up so far, and all of it (m)
+# carried from one batch to the next
+S_KEEP = (S_SMAX, S_HOLD, S_FULL, S_PART, S_TO, S_LEFT, S_RREM, S_RSUM)
+S_WORDS = 26
 U_NSTEP = 4                  # ust word: steps taken + 2 (the dry-tile skip's state index)
 U_WORDS = 8
 TSH = 3                      # tiles of 2**TSH cells a side (A9_TSH)
@@ -139,7 +142,7 @@ def accq_layout(nc, nf, nside, n_src, n_series, real, n_cblock=0, nt=1, loss=Fal
     f, u = real, np.uint32
     return [("z", f, nc), ("nm", f, nc * (2 if loss else 1)), ("ok", np.uint8, nc),
             ("h", f, nc), ("qf", f, nf),
-            ("qfn", f, nf), ("fac", f, nc), ("inq", f, nc), ("hmax", f, nc), ("tmax", f, nc),
+            ("qfn", f, 2 * nf), ("fac", f, nc), ("inq", f, nc), ("hmax", f, nc), ("tmax", f, nc),
             ("arr", f, nc), ("vmax", f, nc), ("dvmax", f, nc), ("emax", f, nc),
             ("s_cell", u, n_src), ("s_kind", u, n_src), ("s_ser", u, n_src),
             ("ser_ab", f, 2 * n_series + n_cblock), ("st", f, S_WORDS), ("ust", u, U_WORDS),

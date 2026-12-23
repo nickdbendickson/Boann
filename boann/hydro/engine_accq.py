@@ -464,7 +464,7 @@ class Engine:
         """sum of the leaf depths spread over their fine cells, times a fine cell's area (on a
         mesh of fine cells only: the uniform engine's sum, in its order)"""
         return float(np.sum(self.mesh.to_fine(self.h_leaf()), dtype=np.float64)) * \
-            self.d.dx * self.d.dx
+            (self.d.dx * self.d.dx)
 
     def wet_area(self):
         return float(np.count_nonzero(self.mesh.to_fine(self.h_leaf()) > H_DRY)) * \
@@ -554,9 +554,11 @@ class Engine:
     def batch(self, t0, t_end, t_soft, nsteps):
         if not self.chunked:
             return e9.Engine.batch(self, t0, t_end, t_soft, nsteps)
-        if self.k_left <= 0:
+        if self.k_left <= 0 and float(self.bk.arrays["st"][ab.S_PART]) <= 0.0:
             self.redraw()
-        out = e9.Engine.batch(self, t0, t_end, t_soft, min(nsteps, self.k_left))
+        # past the chunk's end: the rest of the full step in hand first (15.0.0), step by step; its
+        # faces keep their discharges, so water goes no further than the chunk allowed for
+        out = e9.Engine.batch(self, t0, t_end, t_soft, max(1, min(nsteps, self.k_left)))
         self.k_left -= out[2]["steps"]
         return out
 
@@ -699,7 +701,9 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
             loss_plan.update(t_next=t_next, sumf=sumf)
         smax = float(bk.arrays["st"][ab.S_SMAX])
         stop = min(t_end, next_mass) if next_mass > t else t_end
-        est = (stop - t) / min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 1.0
+        step = float(bk.arrays["st"][ab.S_HOLD]) or (
+            min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 0.0)
+        est = (stop - t) / step if step > 0.0 else 1.0
         nst = int(min(BATCH_STEPS, math.ceil(est) + 2))
         if not eng.busy():
             t_new, landed, bt = t_end, True, dict(vin=0.0, vout=0.0, clip=0.0, rain=0.0,

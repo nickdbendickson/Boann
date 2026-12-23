@@ -29,8 +29,9 @@ NIT_KERNELS = ("k_begin_nit", "k_faces_nit", "k_limit_nit", "k_scale_nit", "k_co
 # cst slots, red / mx widths (kernels_nit.metal)
 C = dict(T=0, TEND=1, DT=2, DTMAX=3, ALPHA=4, DX=5, DXF=6, ASUB=7, ARR=8, WSIG=9, RATE=10,
          STEPS=11, MINDT=12, LASTDT=13, VIN=14, VOUT=15, VRAIN=16, VCLIP=17, RAIN=18, QIN=19,
-         HMAX=20, VMAX=21, TNEXT=22, EPS=23, THMIN=24, GLO=25, GHI=26, RAIND=27, FLOOR=28)
-C_WORDS = 32
+         HMAX=20, VMAX=21, TNEXT=22, EPS=23, THMIN=24, GLO=25, GHI=26, RAIND=27, FLOOR=28,
+         HOLD=29, FULL=30, PART=31, W=32, REST=33, LEFT=34)
+C_WORDS = 40
 NR = 9
 NM = 5
 M_ETA, M_TMAX, M_VMAX, M_DV, M_H = range(5)
@@ -52,8 +53,9 @@ def face_words(r, nlev=0):
 
 def layout(ny, nx, r, n_p, n_series, n_values, real=np.float64, loss=False, nlev=0):
     """[(name, dtype, count)] in the order of kernels_nit.metal's buffer indices 0..29 (Params at
-    30). qo (10.5.0) holds each face's discharge at the end of the last step, x faces then y faces,
-    for the theta blend. real is the kernels' nreal: float64 for the CPU build, float32 for Metal.
+    30). qo (10.5.0) holds the discharge each face starts its next full step from, x faces then y faces
+    (kernels_nit.metal nit_keep), then the same faces' update before the limiter while an event splits
+    the full step (15.0.0). real is the kernels' nreal: float64 for the CPU build, float32 for Metal.
     nlev > 0 (13.1.0) widens each face in sx / sy by its conveyance ladder (face_words)."""
     cells = ny * nx
     m = r * r
@@ -69,7 +71,7 @@ def layout(ny, nx, r, n_p, n_series, n_values, real=np.float64, loss=False, nlev
             ("ser_t", f, n_values), ("ser_v", f, n_values), ("lvl", u, cells),
             ("cst", f, C_WORDS), ("red", f, cells * NR), ("rowr", f, ny * NR),
             ("mx", f, cells * NM), ("arr", f, cells * m), ("ssamp", f, n_series),
-            ("qo", f, xf + yf)]
+            ("qo", f, 2 * (xf + yf))]
 
 
 def _plan(p):
