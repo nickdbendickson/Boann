@@ -33,8 +33,10 @@ import time
 
 import numpy as np
 
-from boann.hydro import engine_fv as fve
-from boann.hydro.cases import valley_deck, write_asc
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))    # this checkout
+
+from boann.hydro import engine_fv as fve  # noqa: E402
+from boann.hydro.cases import valley_deck, write_asc  # noqa: E402
 
 BACKEND = os.environ.get("DAMSAFETY_MF_BACKEND", "auto")
 TEST = os.environ.get("TEST", "") not in ("", "0")

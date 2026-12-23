@@ -7,9 +7,11 @@
 #   - C++ compiler for prebuilts (optional with --skip-build if you already built them)
 #   - numpy installed for the release smoke test
 #
-# Multi-platform prebuilts: run tools/build_prebuilts.py on each OS/arch you ship
-# (linux-x64, windows-x64, macos-arm64, …), commit or collect the prebuilt/ folders,
-# then run this script once with --skip-build.
+# Multi-platform prebuilts: on each other OS/arch you ship (linux-x64, windows-x64, …) run
+# tools/build_prebuilts.py, then tools/write_prebuilt_hashes.py --platform <folder>, and get the
+# prebuilt/ folder onto main (a pull request): this script refuses a tree with uncommitted files.
+# Then run it here; it builds this computer's folder and ships them all. --skip-build ships only
+# what is already on main.
 #
 # Usage:
 #   ./tools/publish_release.sh              # build this platform, tag, create release
@@ -109,7 +111,8 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
   if [[ "$NO_OPENMP" -eq 1 ]]; then
     build_args+=(--no-openmp)
   fi
-  run python3 tools/build_prebuilts.py "${build_args[@]}"
+  # macOS ships bash 3.2, where an empty array under `set -u` is an unbound variable
+  run python3 tools/build_prebuilts.py ${build_args[@]+"${build_args[@]}"}
 else
   echo "skipping build (--skip-build)"
 fi

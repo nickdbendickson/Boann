@@ -4,3 +4,6 @@ __pycache__/
 # Local CPU-kernel build cache (DAMSAFETY_MF_CACHE): compiled .so libraries built at runtime,
 # machine-specific, never committed. Covers .mfcache and the -release/-conda/-cl variants.
 .mfcache*/
+
+# The zip tools/publish_release.sh makes; it refuses an unclean tree the next time otherwise.
+/dist/
