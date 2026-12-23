@@ -65,6 +65,14 @@ document is the place that does.
   files; `sampleint 0` / `ncint 0`: the default, with a warning. Negative or not a number stops.
 - A reused results folder: files of the same `resroot` that the run did not write are named in
   `run.json`'s `warnings` ("did not write") and are left where they are.
+- Time series on FV1, FV2, DG2, `fvq` and `subfv` are read once per solver step, which on dry ground is
+  `initial_tstep` long: one-minute rain data with `initial_tstep` 60 can lose 4 % of a short storm.
+  Their stats say what was taken: `series_m3` holds, for `rain` and `inflow` (absent with
+  water-level edges), the volume taken, the series' exact integral, and that integral without regard to
+  sign; `skipped_s`, `skipped_m3` and `skipped_share` hold the time passed over before events, the
+  water due in it and its share of the run's inflow and rain, and `skipped_at` the intervals that
+  caused it. `run.json` warns above 1 % and 0.1 %; an embedder that writes no `run.json` gets the same
+  text from `outputs.manifest_warnings(stats, ...)`.
 - Products (`outputs` / `--outputs`): GeoTIFF, CSV, GeoJSON, NetCDF frames. Mass balance and
   non-finite volume errors are recorded as warnings in `run.json`.
 

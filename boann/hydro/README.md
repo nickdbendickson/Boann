@@ -124,6 +124,21 @@ A series (`.bdy`, `.rain`, snowmelt or temperature file, a gate's opening) is li
 knots and held at its end values outside them. Two knots at one time are a sudden step: the first
 value holds up to that time and the last from then on. Every solver ends a time step there.
 
+ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
+read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
+to half a step of the change. On dry ground a step is `initial_tstep` long: a 10 minute storm in
+one-minute rain data lost 4 % of its rain with `initial_tstep` 60, 1.6 to 1.9 % with 30, and 0.2 % or
+less with the default 10. Give these solvers an `initial_tstep` well under the spacing of the data,
+and write a sudden change as two knots at one time. They land on both knots of a lone jump written
+over a moment too (0 to 60 mm/h between 1800 and 1801 s), and on those of blocks with such edges: the
+jump shorter than `initial_tstep` and at most a tenth of its block, the block at least `initial_tstep`
+or 10 s long, whichever is less. Any other burst shorter than `initial_tstep`, such as one of 5 s with
+edges of 1 s, can fall between two steps and be missed whole.
+The knots of a series that is fine throughout, such as a flume's 100 Hz record, do not set the time
+step. `run.json` warns when the rain or the inflow that a run took differs from its series' exact
+integral by more than 1 % (and by more than 0.01 % of the run's water; the inflow only without
+water-level edges, whose water is counted with it).
+
 `boann run` therefore stops before the solver starts when the case's coordinate system is in
 feet (a State Plane system in feet, for example EPSG:2265) or in degrees (EPSG:4326, EPSG:4269):
 such a grid would run and give a wrong flood, a 10 ft cell read as 10 m. Since Boann 13.5.1 it
@@ -188,9 +203,12 @@ one that is not a number, stops the run; 0 means:
 | `sampleint` | the default, with a warning in `run.json` | 60 s |
 | `ncint` | the default, with a warning in `run.json` | `saveint`, else about 96 frames |
 
-FV1, FV2, DG2, `fvq` and `subfv` pass over up to 2 ms of simulated time before each `saveint`, `massint`
-or `lossint` event, with its inflow and rain. That is nothing at ordinary intervals. An interval under
-0.003 s stops the run, and `run.json` warns when the time passed over is more than 0.1 % of the run.
+FV1, FV2, DG2 and `fvq` pass over up to 2 ms of simulated time before each `saveint`, `massint` or
+`lossint` event and each bed update of a breach (`update_s`), with its inflow and rain. That is
+nothing at ordinary intervals. An interval under 0.003 s stops the run, and `run.json` warns, naming
+the interval, when the time passed over is more than 0.1 % of the run, or the water due in it more than
+0.1 % of the run's inflow and rain (a short surge in a long run). Nothing is passed over at a sudden
+step of a series, however close the steps come.
 
 **The deck's declaration (Boann 14.1.0, the DEM unit contract).** `z_units` and `xy_units` in the
 `.par` (`[domain] z_units` / `xy_units` in a TOML case) say what the DEM's heights and coordinates
@@ -234,9 +252,10 @@ for no gain in accuracy.
 
 While `boann run` writes products, the ACC, FV1 / FV2 / DG2 and NIT engines hand their state to
 `tracker.py` at the first batch end at or after every `sampleint` seconds (default 60). Sampling
-never shortens a step or a batch, so the engine's own files are byte for byte the same; the times
-below are good to the larger of `sampleint` and one batch (at most 64 steps), and run.json gives
-the largest gap. Sub-grid FV does not sample.
+never shortens a step, so the engine's own files are byte for byte the same; the times below are
+good to the larger of `sampleint` and one batch (at most 64 steps), and run.json gives the largest
+gap. NIT's batches are up to 256 steps long and halt for each sample on the way, so its times are
+good to `sampleint` and the step that reaches it. Sub-grid FV does not sample.
 
 | File | What it holds |
 |---|---|

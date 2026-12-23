@@ -1051,10 +1051,22 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
             clip, 100.0 * clip / held))
     w.extend(stats.get("resume_warnings") or ())     # tracker.py: products that miss the first run
     skipped, sim = stats.get("skipped_s") or 0.0, stats.get("sim_time_s") or 0.0
-    if skipped > 0.001 * sim > 0:
-        w.append("{:.3g} s of the simulated time ({:.1f}%) was passed over, with its inflow and "
-                 "rain: up to 2 ms before each saveint, massint or lossint event. Use longer "
-                 "intervals".format(skipped, 100.0 * skipped / sim))
+    share = stats.get("skipped_share") or 0.0          # of the water: a surge is short in a long run
+    if skipped > 0.001 * sim > 0 or share > 0.001:
+        w.append("{:.3g} s of the simulated time ({:.2g}%) was passed over, with {:.3g} m3 of inflow "
+                 "and rain ({:.2g}% of the run's): the solver leaves up to 2 ms unrun before each "
+                 "event, here of {}. Use longer intervals".format(
+                     skipped, 100.0 * skipped / sim if sim > 0 else 0.0,
+                     stats.get("skipped_m3") or 0.0, 100.0 * share,
+                     " and ".join(stats.get("skipped_at") or ()) or "its intervals"))
+    # the FV solvers' inflow and rain against their series' exact integrals (fvdeck.Tally)
+    for what, (took, exact, size) in (stats.get("series_m3") or {}).items():
+        if abs(took - exact) > max(0.01 * size, 1e-4 * held):
+            w.append("the run took {:.4g} m3 of {} where the deck's series hold {:.4g} m3 ({:+.1f}%): "
+                     "this solver reads a series once a time step, at the step's {}. Use a smaller "
+                     "initial_tstep, and write a sudden change as two entries at one time".format(
+                         took, what, exact, 100.0 * (took - exact) / size,
+                         "end" if stats.get("scheme") == "subfv" else "start"))
     if not crs:
         w.append("no coordinate system: set crs in the case (e.g. crs EPSG:26914) or put a .prj "
                  "beside the DEM; outputs carry map coordinates only")

@@ -365,7 +365,7 @@ def _run(d, bk, progress, cancel, say):
     mean_dt = d.dt0
     next_mass = massint
     snap_k = 0
-    skipped = 0.0
+    tally = mfe.Tally()
     next_snap = 0.0 if 0.0 < saveint <= sim else None
     vol0 = eng.volume()
     vin = vout = clip = 0.0
@@ -418,6 +418,7 @@ def _run(d, bk, progress, cancel, say):
             batches += 1
             if out["steps"]:
                 vin += out["vin"]; vout += out["vout"]; clip += out["clip"]
+                tally.took(out)
                 steps += out["steps"]
                 min_dt = min(min_dt, out["min_dt"])
                 last_dt = out["dt"]
@@ -426,8 +427,8 @@ def _run(d, bk, progress, cancel, say):
             if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
                 raise EngineError("Boann (sub-grid FV) made no progress at t = {:.1f} s".format(t))
             rest = (t_event - t) - out["t_local"]
-            if 0.0 < rest <= 2e-3:              # left unrun by the kernels
-                skipped += rest
+            if 0.0 < rest <= mfe.UNRUN:
+                tally.passed(rest, t_event, massint=next_mass, saveint=next_snap)
             t += out["t_local"]
             if (t_event - t) <= 2e-3:
                 t = max(t, t_event)
@@ -472,10 +473,11 @@ def _run(d, bk, progress, cancel, say):
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
              "scheme": "subfv", "subgrid_r": r, "coarse_cells": eng.nyc * eng.nxc,
-             "fine_cells": nyf * nxf, "steps": steps, "batches": batches, "sim_time_s": t, "skipped_s": skipped,
+             "fine_cells": nyf * nxf, "steps": steps, "batches": batches, "sim_time_s": t,
              "wall_s": round(wall, 2), "injected_m3": vin, "outflow_m3": vout,
              "initial_volume_m3": vol0,   # Boann 14.14.1: see engine_fv.py
              "final_volume_m3": vol, "mass_error_m3": vol - (vol0 + vin - vout), "clipped_m3": clip}
+    stats.update(tally.stats(d, t))
     if eng.notes:
         stats["notes"] = list(eng.notes)
     if eng.culverts:

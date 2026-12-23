@@ -13,9 +13,10 @@ simulated time while `boann run` asks for standalone products (outputs.ACTIVE is
 Sampling reads the engine's state after a batch of steps (at most 64 steps): it never shortens a
 step or a batch, so no result of the engine moves, not even the rounding of its mass log. A sample
 lands on the first batch end at or after each sampleint and records that batch end's time, so
-the times in these products are good to the larger of sampleint and one batch (64 steps); the
-largest gap between samples is in run.json as sample_gap_max_s. The engine's own arrival grid
-(depth over 1 mm) is exact to the step.
+the times in these products are good to the larger of sampleint and one batch (64 steps). NIT's
+batches are longer (256 steps): one halts for each sample due on its way and goes on with its
+totals running, which moves no result either. The largest gap between samples is in run.json as
+sampling.largest_gap_s. The engine's own arrival grid (depth over 1 mm) is exact to the step.
 """
 import json
 import math

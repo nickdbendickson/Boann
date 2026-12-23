@@ -10,15 +10,25 @@
 - boann_series_step_gate: a gate that opens or shuts in one step, or whose series has knots the run
   would otherwise not land on, does so at that time; the knots at one time keep their order.
 - boann_series_step_nit_keeps_its_log_rows: no .mass row is lost after a step that lands on a knot.
+- boann_series_step_fine_series_is_no_step: a series that is fine throughout sets no step times: no
+  inflow lost on a fine grid, no solver step per knot.
+- boann_series_step_blocks_with_edges: blocks whose steps are written over a second keep their volume.
+- boann_series_step_blocks_close_together: steps every few ms on a fine grid lose no time or water.
+- boann_series_step_time_passed_over: the water due in the time the kernels leave before an event.
+- boann_series_step_coarse_reading_is_said: run.json's warning when a run took more than 1 % less
+  or more than its series hold.
+- boann_series_step_nit_batches: many knots fit in one of NIT's batches, and every log row is there.
+- boann_series_step_nit_samples: NIT's products are sampled every sampleint, and move no result.
 - boann_series_step_restart: a restart file written on a step resumes byte for byte."""
 import filecmp
+import json
 import os
 import shutil
 import tempfile
 
 import numpy as np
 
-from boann.hydro import bc9, cli, fvdeck, losses
+from boann.hydro import bc9, cli, fvdeck, losses, outputs
 from boann.hydro import engine_acc9 as e9
 from boann.hydro import engine_subfv as es
 from boann.hydro import structure as stc
@@ -271,6 +281,208 @@ def test_boann_series_step_written_over_a_second():
     assert list(fvdeck.step_knots([("s", [0.0, 5.0, 9.0], [1.0, 1.0, 1.0])], gap=10.0)[1]) == []
 
 
+FV = ("fv1", "fvq", "fv2", "dg2")
+
+
+def _stats(engine, *a, **k):
+    """(a run's stats, its .mass rows)."""
+    d = tempfile.mkdtemp(prefix="ser_")
+    try:
+        return RUN[engine](_box(d, *a, **k)), _mass(d)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _flume(engine, knots, sim, extra=(), more={}, **k):
+    """A 16 cm square tank of 2 cm cells, 0.3 m deep: solver steps of about 5 ms."""
+    global DX
+    keep, DX = DX, 0.02
+    try:
+        return _stats(engine, sim, dict(more, b="P 0.07 0.07 QVAR q\n", s="c\nq\n" + _series(knots)),
+                      ["bcifile b", "bdyfile s"] + list(extra), h0=0.3, **k)[0]
+    finally:
+        DX = keep
+
+
+def _warned(st, words):
+    return [w for w in outputs.manifest_warnings(st, 0.0, outputs.Crs(epsg=26914)) if words in w]
+
+
+def test_boann_series_step_fine_series_is_no_step():
+    """Every pair of knots closer than initial_tstep was a step time: a surge logged at 100 Hz lost
+    up to 9 % of its inflow on a 2 cm grid, and rain every second set FV1's time step."""
+    need_cpu_build()
+    t = [round(0.01 * i, 2) for i in range(201)]
+    surge = [(a, float(0.05 * np.sin(np.pi * a / 2.0) ** 2)) for a in t]
+    for engine in FV:
+        for knots in (surge, surge[::50]):
+            st = _flume(engine, knots, 2.0)
+            want = _integral(knots, 2.0) * 0.02
+            assert abs(st["injected_m3"] - want) < 0.005 * want, (engine, st["injected_m3"], want)
+            assert st["skipped_s"] < 0.003 and not _warned(st, "passed over"), (engine, st)
+    rain = "c\n" + _series([(a, 30.0 + a % 2) for a in range(1801)])
+    for engine in FV:
+        st, _m = _stats(engine, 1800.0, {"r": rain}, ["rainfall r"], massint=300.0)
+        assert st["batches"] <= 60, (engine, st["batches"])
+    # only a jump that stands alone, short against what is around it; doubled knots always
+    def at(ts, vs, gap=10.0):
+        return list(fvdeck.step_knots([("s", ts, vs)], gap=gap)[1])
+    assert at(t, [v for _t, v in surge]) == []
+    assert at([0, 60, 120, 180], [0, 5, 0, 5], gap=61.0) == []
+    assert at([0, 30, 31, 32, 90], [0, 0, 4, 9, 9]) == []
+    assert at([0, 2, 60, 62, 120, 122], [1, 5, 5, 1, 1, 5]) == [2, 60, 62, 120, 122]
+    assert at([0, 300, 301, 600, 601], [0, 0, 5, 5, 0], gap=400.0) == [300, 301, 600, 601]
+    assert at([0, 1, 1, 2, 3], [0, 1, 3, 2, 0]) == [1]
+    # blocks less their edges: 59 s of 60, 9 s of 10; blocks of 3 s are a fine series
+    assert at([0, 59.9, 60, 119.9, 120], [0, 0, 4, 4, 9], gap=60.0) == [59.9, 60, 119.9, 120]
+    assert at([0, 10, 11, 20, 21, 30], [1, 1, 5, 5, 2, 2]) == [10, 11, 20, 21]
+    assert at([0, 30, 31, 60, 61, 90], [1, 1, 5, 5, 2, 2], gap=60.0) == [30, 31, 60, 61]
+    assert at([0, 3, 3.1, 6, 6.1, 9], [1, 1, 5, 5, 2, 2]) == []
+
+
+def test_boann_series_step_blocks_with_edges():
+    """One-minute blocks written with an edge of 1 s: the 59 s left between two edges were too few
+    with initial_tstep 60, and the run took up to 5 % less rain."""
+    need_cpu_build()
+    v = [12.0, 80.0, 35.0, 60.0, 5.0, 90.0, 20.0, 0.0]
+    for block, dt0 in ((60.0, 60), (30.0, 30), (10.0, 10)):
+        knots = [(0.0, v[0])]
+        for i in range(1, len(v)):
+            knots += [(block * i, v[i - 1]), (block * i + 1.0, v[i])]
+        knots.append((1800.0, 0.0))
+        for engine in FV:
+            st, _m = _stats(engine, 1800.0, {"r": "c\n" + _series(knots)},
+                            ["rainfall r", "initial_tstep {}".format(dt0)])
+            took, exact, _size = st["series_m3"]["rain"]
+            assert abs(took - exact) < 0.006 * exact, (engine, block, took, exact)
+
+
+def test_boann_series_step_blocks_close_together():
+    """Two knots at one time are a step however close the next one is. The kernels start no solver
+    step in the last 1 ms before a batch's end: blocks of 10 ms lost 3 %, blocks under 1 ms all."""
+    need_cpu_build()
+    for engine in FV + ("subfv",):
+        for G in (0.01, 0.0008):
+            n = int(round(0.4 / G))
+            knots = [(round((i + j) * G, 6), 0.02 + 0.05 * (i % 2)) for i in range(n) for j in (0, 1)]
+            knots += [(knots[-1][0], 0.0), (0.6, 0.0)]
+            st = _flume(engine, knots, 0.6, massint=0.07)
+            want = _integral(knots, 0.6) * 0.02
+            assert abs(st["injected_m3"] - want) < 1e-4 * want, (engine, G, st["injected_m3"], want)
+            assert abs(st["mass_error_m3"]) < 1e-7, (engine, G, st["mass_error_m3"])
+
+
+def test_boann_series_step_time_passed_over():
+    """The time left unrun before an event, the water due in it and the word that names the event:
+    judged by the run's share alone, a surge of a second in a day's run could lose any part unseen."""
+    need_cpu_build()
+    for engine in FV:
+        st = _flume(engine, [(0.0, 0.05), (9.0, 0.05)], 1.5, massint=0.03)
+        want = 0.05 * 0.02 * st["sim_time_s"]
+        assert st["skipped_s"] > 0.002 and st["skipped_at"] == ["massint"], (engine, st)
+        lost = want - st["injected_m3"]
+        assert abs(st["skipped_m3"] - lost) < 1e-3 * lost + 1e-8, (engine, st["skipped_m3"], lost)
+        assert abs(st["skipped_share"] * want - lost) < 0.05 * lost, (engine, st["skipped_share"])
+        assert "massint" in _warned(st, "passed over")[0], engine
+    # sub-grid FV ends a solver step on every event: nothing is passed over
+    st = _flume("subfv", [(0.0, 0.05), (9.0, 0.05)], 1.5, massint=0.03)
+    assert st["skipped_s"] < 1e-5 and not _warned(st, "passed over"), st["skipped_s"]
+    assert abs(st["injected_m3"] - 0.05 * 0.02 * 1.5) < 1e-8, st["injected_m3"]
+    # the other two events
+    breach = {"version": 1, "cells": [[3, 3, -0.01], [3, 4, 0.01]], "start_s": 0.03, "update_s": 0.03,
+              "formation_s": 1.0, "invert_start_m": 0.0, "invert_final_m": -0.05, "side_slope_h": 0.0,
+              "bottom_width_final_m": 0.04, "crest_m": 0.0}
+    for word, name, text, extra in (
+            ("lossint", "r", "c\n" + _series([(0, 90.0), (9, 90.0)]),
+             ["rainfall r", "losses scs", "cn 80", "lossint 0.03"]),
+            ("update_s", "br.json", json.dumps(breach), ["breachfile br.json"])):
+        for engine in FV:
+            st = _flume(engine, [(0.0, 0.05), (9.0, 0.05)], 1.0, extra, more={name: text})
+            assert st["skipped_at"][0] == word, (engine, word, st["skipped_at"])
+    long = {"skipped_s": 0.02, "sim_time_s": 86400.0, "skipped_m3": 0.5, "injected_m3": 30.0,
+            "skipped_at": ["saveint", "massint"]}
+    assert "saveint and massint" in _warned(dict(long, skipped_share=0.016), "passed over")[0]
+    assert not _warned(dict(long, skipped_share=0.0005), "passed over")
+
+
+def test_boann_series_step_coarse_reading_is_said():
+    need_cpu_build()
+    rain = [(60.0 * i, 120.0 if 10 <= i < 20 else 0.0) for i in range(41)]
+    files = {"r": "c\n" + _series(rain)}
+    for engine in FV:
+        for dt0 in (60, 10):
+            st, _m = _stats(engine, 2400.0, files, ["rainfall r", "initial_tstep {}".format(dt0)])
+            took, exact, _size = st["series_m3"]["rain"]
+            assert abs(exact - _integral(rain, 2400.0) / 3.6e6 * 6400.0) < 1e-9 * exact
+            assert abs(took - st["injected_m3"]) < 1e-6 * took
+            got = _warned(st, "series hold")
+            assert len(got) == (1 if dt0 == 60 else 0), (engine, dt0, got)
+            assert dt0 == 10 or took < 0.97 * exact, (engine, took, exact)
+    # water put in and taken out again: judged by what moved, not by the difference
+    knots = [(0.0, 0.2), (500.0, 0.2), (500.0, -0.2), (1000.0, -0.2), (1000.0, 0.0), (1200.0, 0.0)]
+    files = {"b": "P 35 35 QVAR q\n", "s": "c\nq\n" + _series(knots)}
+    for engine in FV + ("subfv",):
+        st, _m = _stats(engine, 1200.0, files, ["bcifile b", "bdyfile s"], h0=1.0)
+        took, exact, size = st["series_m3"]["inflow"]
+        assert abs(exact) < 1e-6 and abs(size - 2000.0) < 1e-6 and abs(took) < 1.0, (engine, took)
+        assert not _warned(st, "series hold"), engine
+    # one sign only: every solver counts what it took
+    files["s"] = "c\nq\n" + _series([(0.0, 0.2), (1200.0, 0.2)])
+    for engine in FV + ("subfv",):
+        st, _m = _stats(engine, 1200.0, files, ["bcifile b", "bdyfile s"], h0=1.0)
+        took, exact, size = st["series_m3"]["inflow"]
+        assert abs(took - st["injected_m3"]) < 1e-6 * took, (engine, took, st["injected_m3"])
+        assert abs(exact - 2.0 * st["sim_time_s"]) < 1e-6 and size == exact, (engine, exact, size)
+        assert not _warned(st, "series hold"), (engine, took)
+    # a water-level edge's water is counted with the inflow: no comparison
+    files["b"] += "E 0 80 HFIX 1.2\n"
+    st, _m = _stats("fv1", 1200.0, files, ["bcifile b", "bdyfile s"], h0=1.0)
+    assert "inflow" not in st["series_m3"] and not _warned(st, "series hold")
+
+
+def test_boann_series_step_nit_batches():
+    """Rain every second: the kept step length made a batch of nearly every step."""
+    need_cpu_build()
+    rain = "c\n" + _series([(a, 30.0 + a % 2) for a in range(1801)])
+    # the same times named in hours: a rounding error apart, one knot to the kernels
+    flow = "c\nq\n" + _series([(a / 3600.0, 0.01 * (a % 2)) for a in range(1801)], "hours")
+    files = {"r": rain, "b": "P 35 35 QVAR q\n", "s": flow}
+    for step in (60.0, 7.0):
+        st, m = _stats("nit", 1800.0, files, ["rainfall r", "bcifile b", "bdyfile s", "saveint 250"],
+                       massint=step)
+        due = np.arange(1, int(1800 // step) + 1) * step
+        assert st["steps"] == 1800 and st["batches"] <= 1.2 * len(due) + 10, (step, st["batches"])
+        assert np.array_equal(m[:len(due), 0], due), (step, m[:, 0])
+
+
+def test_boann_series_step_nit_samples():
+    """A batch of NIT's may be far longer than sampleint: the products were sampled every 256 s
+    whatever it was, and a flow line's peak read half. The engine's own files do not move."""
+    need_cpu_build()
+    flow = "c\nq\n" + _series([(0, 0.0), (400, 3.0), (900, 0.5), (1800, 0.0)])
+    for rain in ([(a, 30.0 + a % 2) for a in range(1801)], [(60 * a, 7.0 * (a % 9)) for a in range(31)]):
+        files = {"r": "c\n" + _series(rain), "b": "P 35 35 QVAR q\n", "s": flow, "p": "a, 45, 35\n"}
+        d = tempfile.mkdtemp(prefix="ser_")
+        try:
+            st = {}
+            for w in ("plain", "products"):
+                os.mkdir(os.path.join(d, w))
+                p = _box(os.path.join(d, w), 1800.0, files, ["rainfall r", "bcifile b", "bdyfile s",
+                         "pointfile p", "sampleint 10", "crs EPSG:26914"], massint=300.0)
+                st[w] = RUN["nit"](p) if w == "plain" else cli.run(
+                    p, solver="nit", backend="cpu", quiet=True, products="csv")
+            dt = max(r[1] for r in _mass(os.path.join(d, "products")))
+            got = st["products"]
+            assert got["sample_gap_max_s"] <= 10.0 + 2.0 * dt, (got["sample_gap_max_s"], dt)
+            assert got["samples"] >= 1800.0 / (10.0 + 2.0 * dt), got["samples"]
+            assert got["steps"] == st["plain"]["steps"] and st["plain"]["batches"] < 60, st["plain"]
+            for n in ("run.mass", "run.max", "run.inittm"):
+                assert filecmp.cmp(os.path.join(d, "plain", "res", n),
+                                   os.path.join(d, "products", "res", n), shallow=False), n
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_series_step_subfv_lands_on_a_gate_step():
     """Off the mass rows too, which its solver steps end on anyway."""
     need_cpu_build()
@@ -334,7 +546,7 @@ def test_boann_series_step_restart():
                     f.write("c\n{}\n".format(name) + _series(
                         [(0, 1.0), (1200, 1.0), (1200, 4.0), (2400, 4.0)]))
                 res[w] = os.path.join(p, "results")
-                cli.run(par, solver=solver, backend="cpu", quiet=True, products="none")
+                whole = cli.run(par, solver=solver, backend="cpu", quiet=True, products="none")
             ck = os.path.join(res["b"], "run.restart.npz")
             t = bytes(np.load(ck)["meta"]).decode()
             assert '"t": 1200.0' in t, (solver, t)
@@ -345,8 +557,10 @@ def test_boann_series_step_restart():
                 if resumed:
                     for n in (n for n in names if not n.endswith(".wd")):
                         os.remove(os.path.join(res["b"], n))
-                    cli.run(par, solver=solver, backend="cpu", quiet=True, products="none",
-                            restart_from=keep)
+                    st = cli.run(par, solver=solver, backend="cpu", quiet=True, products="none",
+                                 restart_from=keep)
+                    for key in ("series_m3", "skipped_s", "skipped_m3"):
+                        assert st.get(key) == whole.get(key), (solver, key, st[key], whole[key])
                 for n in names:
                     assert filecmp.cmp(os.path.join(res["a"], n), os.path.join(res["b"], n),
                                        shallow=False), (solver, resumed, n)

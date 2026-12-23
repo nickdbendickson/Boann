@@ -704,15 +704,17 @@ class Model:
         up = np.repeat(np.repeat(ratio, r, axis=0), r, axis=1)[:self.d.nyf, :self.d.nxf]
         return dep * up
 
-    def batch(self, t, t_end, nsteps):
+    def batch(self, t, t_end, nsteps, more=False):
+        """nsteps steps from t, none past t_end. more: go on with the batch before, its totals too."""
         a = self.a
         cst = a["cst"]
         C = nb.C
         cst[C["T"]] = t
         cst[C["TEND"]] = t_end
-        for k in ("VIN", "VOUT", "VRAIN", "VCLIP", "STEPS", "RAIND"):
-            cst[C[k]] = 0.0
-        cst[C["MINDT"]] = 1e30
+        if not more:
+            for k in ("VIN", "VOUT", "VRAIN", "VCLIP", "STEPS", "RAIND"):
+                cst[C[k]] = 0.0
+            cst[C["MINDT"]] = 1e30
         self.b.run_batch(self.p, nsteps)
         # look the state words up again: with OpenCL copies on demand the lookup is what reads
         # them back from the GPU (the array held from before the batch is the host's old copy,
@@ -935,7 +937,18 @@ def _run(d, bk, progress, cancel, say):
                             if lo is not None else None},
                     logs=logs, tracker=trk)
 
-        knots = np.concatenate([np.zeros(0)] + [np.asarray(ts, float) for ts, _v in d.series])
+        # the times a step ends on inside a batch, once each (the kernels' own tolerance)
+        eps = float(a["cst"][nb.C["EPS"]])
+        knots = np.unique(np.concatenate([np.zeros(0)] + [np.asarray(ts, float)
+                                                          for ts, _v in d.series]))
+        knots = knots[np.diff(knots, prepend=-math.inf) > eps]
+
+        def aim(t0, t1, dt):
+            """Steps from t0 that stop short of t1 or end on it: 80 % of the way at steps of dt,
+            and as many as the knots on the way, for every one of them ends a step."""
+            return max(int(0.8 * (t1 - t0) / max(dt, 1e-6)),
+                       int(np.diff(np.searchsorted(knots, [t0 + eps, t1], "right"))[0]))
+
         while t < sim - 1e-9:
             if cancel and cancel():
                 raise Cancelled("cancelled")
@@ -957,12 +970,22 @@ def _run(d, bk, progress, cancel, say):
                     fc = m.set_rain_factor(f) if m.loss else None
                     loss_plan.update(t_next=t_next, fc=fc)
                 t_event = min(t_event, loss_plan["t_next"])
-            # aim short (80 % of the way at the larger of the last and the mean step) and top
-            # up, so the row lands on the first step end past massint
-            want = int(0.8 * (min(t_event, next_mass) - t) / max(mean_dt, st["last_dt"], 1e-6))
-            n = max(1, min(BATCH_STEPS, want))
-            out = m.batch(t, t_event, n)
-            st["batches"] += 1
+            # aim short, at the larger of the last and the mean step, and top up, so the row lands
+            # on the first step end past massint
+            dt = max(mean_dt, st["last_dt"])
+            n = max(1, min(BATCH_STEPS, aim(t, min(t_event, next_mass), dt)))
+            # a batch may be far longer than sampleint: it halts for each product sample due on its
+            # way and goes on, its totals running, so the engine's own files stay as without one
+            out, done = {"t": t, "steps": 0}, 0
+            while out["steps"] == done < n and math.isfinite(out["t"]):
+                if done and trk.due(out["t"]):
+                    track(out["t"])
+                k = n - done
+                if trk is not None:
+                    k = max(1, min(k, aim(out["t"], trk.next_t, dt)))
+                out = m.batch(out["t"], t_event, k, more=done > 0)
+                done += k
+                st["batches"] += 1
             if out["steps"]:
                 for k in ("vin", "vout", "vrain", "clip"):
                     tot[k] += out[k]
@@ -983,7 +1006,8 @@ def _run(d, bk, progress, cancel, say):
                 # estimate, or the next batch runs past the rows due after it
                 mean_dt = max((out["t"] - t) / out["steps"],
                               max(mean_dt, st["last_dt"]) if out["t"] >= t_event - 1e-9 or
-                              np.any(np.abs(knots - out["t"]) <= 1e-6) else 0.0)
+                              np.diff(np.searchsorted(knots, [out["t"] - 1e-6, out["t"] + 1e-6]))
+                              [0] > 0 else 0.0)
                 st["min_dt"] = out["min_dt"] if st["min_dt"] is None else min(st["min_dt"],
                                                                               out["min_dt"])
                 st["last_dt"] = out["last_dt"]
