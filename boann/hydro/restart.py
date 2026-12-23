@@ -173,6 +173,12 @@ class Checkpoints(object):
                                    "file): resume with the case, solver and Boann version that "
                                    "wrote it, or run the case from the start".format(
                                        p, k.replace("_", " "), self.meta[k], meta.get(k)))
+        start = self.files.get("startfile")
+        if start and os.path.realpath(start["path"]) == os.path.realpath(os.path.join(
+                os.path.dirname(self.root), os.path.basename(start["path"]))) and \
+                meta["snapshots"].get(os.path.basename(start["path"])) == start["sha256"]:
+            # started from a snapshot in its own results folder, which the run wrote over
+            self.meta["inputs"]["startfile"] = meta["inputs"].get("startfile")
         self._same_inputs(p, meta["inputs"])
         for k, v in self.meta["options"].items():
             if meta["options"].get(k) != v:

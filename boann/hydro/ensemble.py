@@ -42,7 +42,7 @@ import re
 
 import numpy as np
 
-from . import deckwords, outputs
+from . import deckwords, outputs, roughness
 from .hazard import arr_classes
 from .deckio import read_par, read_bdy, _read_asc, _write_asc
 
@@ -335,6 +335,16 @@ def write_member(case, member, folder, leave=(), base=None):
                 out = os.path.join(folder, "member.n.asc")
                 _write_asc(out, np.where(g == nd, nd, g * ns), xll, yll, dx, fmt="%.6f")
                 ln[1] = out
+            elif ln[0].lower() == "ndepth":
+                y1, n1, y2, n2 = (float(v) for v in str(ln[1]).replace(",", " ").split())
+                ln[1] = "{!r} {!r} {!r} {!r}".format(y1, n1 * ns, y2, n2 * ns)
+            elif ln[0].lower() == "ndepthfile":
+                out = os.path.join(folder, "member.ndepth.txt")
+                with open(out + ".new", "w", encoding="utf-8") as f:
+                    for c, (y1, n1, y2, n2) in sorted(roughness.read_table(ln[1]).items()):
+                        f.write("{} {!r} {!r} {!r} {!r}\n".format(c, y1, n1 * ns, y2, n2 * ns))
+                os.replace(out + ".new", out)
+                ln[1] = out
         if "fpfric" not in now and "manningfile" not in now:
             lines.append(["fpfric", repr(0.05 * ns)])
     if qs != 1.0:
@@ -395,6 +405,28 @@ def write_member(case, member, folder, leave=(), base=None):
         for k, v in lines:
             f.write("{} {}\n".format(k, v) if v not in (None, True) else "{}\n".format(k))
     return path
+
+
+def _member_warnings(folder):
+    """The warnings of a member's run.json: members run quiet, so no one sees them there. Not the
+    one on the coordinate system, which the ensemble's own maps take from the case."""
+    try:
+        with open(os.path.join(folder, "results", "run_run.json"), encoding="utf-8") as f:
+            found = json.load(f).get("warnings") or []
+    except (OSError, ValueError):
+        return []
+    return [str(w) for w in found if not str(w).startswith("no coordinate system")]
+
+
+def _in_common(said):
+    """One line for each kind of warning in said, the members' lists: how many members gave it, and
+    the first one's words. Warnings that differ only in their figures are of one kind."""
+    kinds = {}
+    for k, ws in enumerate(said):
+        for w in ws:
+            kinds.setdefault(re.sub(r"[-+]?\d[\d.e+-]*", "#", w), {}).setdefault(k, w)
+    return ["{} of {} members warn: {}".format(len(by), len(said), by[min(by)])
+            for by in kinds.values()]
 
 
 def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None,
@@ -459,12 +491,13 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     MASS_TOL = 0.05
     peaks, arrs, info, grid, hz = [], [], [], None, []
     valid = None
-    dropped = []
+    dropped, said = [], []
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
         p = write_member(case, m, folder, leave, base)
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
+        said.append([w for w in _member_warnings(folder) if w not in warned])
         # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that
         # produced nothing, or a corrupt grid) must be dropped like any other unusable member, not
         # crash the whole ensemble on the read below. cli.run returns normally in that case.
@@ -524,6 +557,9 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             dv = outputs.read_grid(dvp)[0] if os.path.isfile(dvp) else None
             hz.append(arr_classes(mx, outputs.read_grid(vp)[0], dv))
         arrs.append(np.where(np.isfinite(ar) & (ar >= 0), ar, np.inf))
+    for w in _in_common(said):
+        warned.append(w)
+        say("warning: " + w)
     if not peaks:
         raise EnsembleError("every member diverged (non-finite or large mass error); no maps "
                             "written. Narrow the parameter ranges or check the case")

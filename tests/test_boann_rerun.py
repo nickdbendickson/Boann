@@ -15,7 +15,7 @@ import types
 
 import numpy as np
 
-from boann.hydro import cli, deckwords, ensemble, outputs, reservoir, restart
+from boann.hydro import cli, deckwords, ensemble, outputs, reservoir, restart, roughness
 from boann.hydro.cases import valley_deck
 from boann.hydro.deckio import EngineError, read_par
 from common import need_cpu_build, same_files
@@ -621,7 +621,137 @@ def test_boann_rerun_a_sampleint_longer_than_the_run_is_the_default():
             # the default itself is longer than a run of half a minute
             _a, sampling, _n, w = maps("d", ["saveint 0"], s, sim=30.0)
             assert sampling["samples"] > 2, sampling           # one, at t = 0, before
-            assert not w, w
+            # fv rightly says that 10 s steps read the flood's first 30 s low
+            assert not [x for x in w if s == "acc" or "initial_tstep" not in x], w
         for w in ("saveint", "massint", "restartint"):      # there inf asks for something
             assert not deckwords.unread({"sim_time": "600", w: "inf"}), w
+    _in_dir(go)
+
+
+# -- faults the review of 14.16.4 found ----------------------------------------------------------
+def test_boann_rerun_a_flood_between_two_mass_rows_is_no_volume_error():
+    """The log holds the inflow at a row's instant: with one row after the flood, a rounding error
+    was a billion per cent of no water. The engine's own count of the water is the measure."""
+    need_cpu_build()
+
+    def go(d):
+        for s in ("fv", "fvq", "subfv", "dg2", "acc"):
+            p = _deck(d, ["massint 0", "saveint 0"], solver=s, sim_s=900.0)
+            with open(os.path.join(d, "run.bdy")) as f:
+                name = [ln.split()[0] for ln in f.read().split("\n")[1:] if ln.strip()][0]
+            with open(os.path.join(d, "run.bdy"), "w") as f:
+                f.write("a short flood\n{}\n4 seconds\n0 0\n60 60\n0 120\n0 900\n".format(name))
+            st, js = _run(p, s, products="csv")
+            assert st["injected_m3"] > 0.0, s
+            mb = js["mass_balance"]
+            assert abs(mb["cumulative_error_pct_mass_log"] - mb["error_pct"]) < 0.05, (s, mb)
+            assert not [w for w in js["warnings"] if "over 1%" in w], (s, js["warnings"])
+            with open(os.path.join(d, "results", "run_mass.csv")) as f:
+                last = float(f.read().split()[-1].split(",")[-1])
+            assert abs(last - mb["cumulative_error_pct_mass_log"]) < 1e-4, (s, last)
+        # and a peak on a row, taken for its whole interval, hides no error
+        m = np.zeros((1, 12))
+        m[0, [0, 5, 6, 10]] = 300.0, 100.0, 50.0, -100.0
+        assert abs(outputs._mass_series(m, 0.0, 1000.0)["pct"][-1] + 10.0) < 1e-9
+    _in_dir(go)
+
+
+def test_boann_rerun_nscale_scales_the_curves_of_n_with_depth():
+    def go(d):
+        case = _deck(os.path.join(d, "c"), ["ndepth 0.1 0.10 1.0 0.04", "nclassfile cls.asc",
+                                            "ndepthfile tab.txt"])
+        shutil.copy(os.path.join(d, "c", "run.dem.asc"), os.path.join(d, "c", "cls.asc"))
+        with open(os.path.join(d, "c", "tab.txt"), "w") as f:
+            f.write("class y1 n1 y2 n2\n3, 0.1, 0.2, 1.0, 0.05   # wood\n1 0.2 0.08 2.0 0.03\n")
+        out = os.path.join(d, "m")
+        par = read_par(ensemble.write_member(case, {"name": "m", "nscale": "2"}, out))
+        assert [float(v) for v in par["ndepth"].split()] == [0.1, 0.2, 1.0, 0.08]
+        assert roughness.read_table(par["ndepthfile"]) == {1: (0.2, 0.16, 2.0, 0.06),
+                                                           3: (0.1, 0.4, 1.0, 0.1)}
+        par = read_par(ensemble.write_member(case, {"name": "m"}, out))
+        assert par["ndepthfile"] == os.path.join(d, "c", "tab.txt")
+    _in_dir(go)
+
+
+def test_boann_rerun_the_ensemble_says_what_its_members_warn_of():
+    said = [["a series was read 2.1% off", "x"], [], ["a series was read -30% off"]]
+    assert ensemble._in_common(said) == ["2 of 3 members warn: a series was read 2.1% off",
+                                         "1 of 3 members warn: x"]
+    need_cpu_build()
+
+    def go(d):
+        p = _deck(os.path.join(d, "c"), ["rainfall r.rain", "initial_tstep 60"], drop=["startfile"])
+        with open(os.path.join(d, "c", "r.rain"), "w") as f:
+            f.write("rain\n6 seconds\n0 0\n0 70\n300 72\n300 80\n0 82\n0 600\n")
+        js = ensemble.run(p, solver="fv", backend="cpu", quiet=True, out_dir=os.path.join(d, "e"),
+                          vary=("nscale=0.9,1.1",))
+        own = [ensemble._member_warnings(os.path.dirname(m["case"])) for m in js["members"]]
+        assert all(own), own
+        assert [w for w in js["warnings"] if w.startswith("2 of 2 members warn: ")], js["warnings"]
+        js = ensemble.run(_deck(os.path.join(d, "c")), backend="cpu", quiet=True,
+                          out_dir=os.path.join(d, "e2"), vary=("nscale=0.9,1.1",))
+        assert not [w for w in js["warnings"] if "members warn" in w], js["warnings"]
+    _in_dir(go)
+
+
+def test_boann_rerun_run_on_without_rain_resumes():
+    need_cpu_build()
+
+    def go(d):
+        extra = ["losses greenampt", "ga_ks 10", "ga_psi 100", "ga_dtheta 0.2", "runon",
+                 "restartint 200", "saveint 0"]
+        for s in ("acc", "fv", "fv2", "dg2", "nit"):
+            p = _deck(d, extra, solver=s)
+            _run(p, s)
+            whole = _peak(p)
+            ck = _cancelled(p, s)
+            _run(p, s, restart_from=ck)
+            assert _peak(p) == whole, s
+    _in_dir(go)
+
+
+def test_boann_rerun_a_run_that_wrote_over_its_start_file_resumes():
+    need_cpu_build()
+
+    def go(d):
+        _run(_deck(d, ["saveint 100"]))
+        lines = ["saveint 100", "restartint 150", "startfile results/run-0002.wd"]
+        old = os.path.join(d, "results", "run-0002.wd")
+        shutil.copy(old, os.path.join(d, "keep.wd"))
+        p = _deck(d, lines)
+        _run(p)
+        whole = _peak(p)
+        shutil.copy(os.path.join(d, "keep.wd"), old)
+        ck = _cancelled(p, after=2)             # past 200 s: run-0002.wd is this run's own now
+        with open(old) as f, open(os.path.join(d, "keep.wd")) as g:
+            assert f.read() != g.read()
+        ck = _cancelled(p, start=lambda: _run(p, restart_from=ck))
+        _run(p, restart_from=ck)                # and from a restart file of the resumed run
+        assert _peak(p) == whole
+        with open(old, "a") as f:               # someone else's change is still refused
+            f.write("\n")
+        _stops(lambda: _run(p, restart_from=ck), cli.CliError, "startfile", "has changed")
+    _in_dir(go)
+
+
+def test_boann_rerun_a_pass_leaves_no_points_file():
+    need_cpu_build()
+
+    def go(d):
+        p = _grid_tailwater(d)
+        _run(p)
+        assert not os.path.exists(os.path.join(d, "results", "run_points.csv"))
+        _st, js = _run(p, products="csv")
+        assert "run_points.csv" in _names(js)
+    _in_dir(go)
+
+
+def test_boann_rerun_a_first_step_of_nothing_stops():
+    need_cpu_build()
+
+    def go(d):
+        for s in ("acc", "accq", "fv", "subfv", "nit"):
+            for v in ("0", "-1", "nan", "ten"):
+                _stops(lambda: _run(_deck(d, ["initial_tstep " + v], solver=s), s), cli.CliError,
+                       "initial_tstep", "over 0")
     _in_dir(go)

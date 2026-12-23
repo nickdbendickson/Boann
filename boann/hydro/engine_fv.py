@@ -582,7 +582,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                 # the interval's factors as they were, so the resumed run is the uninterrupted one
                 lo.restore(rs["losses"]["state"])
                 loss_tot.update(rs["losses"]["tot"])
-                eng.set_rain_factor(lo.factor)
+                if eng.loss:
+                    eng.set_rain_factor(lo.factor)
             mass_f.seek(0)
             mass_f.truncate()
             mass_f.write(logs.get("mass", ""))

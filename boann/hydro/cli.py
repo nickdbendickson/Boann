@@ -387,6 +387,8 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
             peaks.append(res_summary["reservoir_peak_m3s"])
             if abs(peaks[-1] - peaks[-2]) <= res_summary["reservoir_tol"] * max(peaks[-2], 1e-9):
                 break
+        if len(peaks) > 1 and "csv" not in outputs.products_wanted(deckio_par(par_path), products):
+            os.remove(pts)                      # a pass's, and no product of this run
         res_summary["reservoir_pass_peaks_m3s"] = peaks
         res_summary["reservoir_passes"] = len(peaks)
         if not quiet:

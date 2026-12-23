@@ -677,8 +677,7 @@ WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3")
 def water_budget_m3(stats):
     """The water a run held, in m3: the denominator of every "per cent of the water" gate Boann
     applies to a statistics dict (the clipped-water warning, the run.json mass balance, the
-    ensemble member-drop test). It is NOT the denominator of the ">1% volume-error" manifest
-    warning, which reads mass_pct from the .mass log rather than this budget.
+    ensemble member-drop test, and the ">1% volume error" one, whose error is the .mass log's).
 
     rain_m3 is deliberately NOT added. Every engine that can take rain already folds it into
     injected_m3 -- acc9 and accq add tot["rain"] to it by name, fv and fvq add out["vrain"] to
@@ -714,10 +713,12 @@ def read_mass(path):
     return np.asarray(rows, np.float64).reshape(-1, 12)
 
 
-def _mass_series(m, initial_volume=None):
+def _mass_series(m, initial_volume=None, water=None):
     """Running totals of a read_mass array: a dict of per-row arrays plus the cumulative volume
     error as a per cent of the water the run has held (initial volume + inflow + rain). Shared by
-    mass_csv (which also writes the CSV) and mass_balance_pct (which only wants the final figure)."""
+    mass_csv (which also writes the CSV) and mass_balance_pct (which only wants the final figure).
+    water: that water at the end as the engine counted it (water_budget_m3). The log holds only the
+    inflow at each row's instant, so a flood between two rows was no water at all."""
     t = m[:, 0]
     vol = m[:, 5]
     qin, qout, verr = m[:, 6], m[:, 8], m[:, 10]
@@ -737,13 +738,15 @@ def _mass_series(m, initial_volume=None):
     # so it cannot quieten a real error.
     v0 = float(initial_volume) if initial_volume is not None else (
         max(0.0, float(vol[0] - verr[0] - (vin[0] + vrain[0] - vout[0]))) if len(vol) else 0.0)
-    held = np.maximum(v0 + vin + vrain, 1e-9)
+    held = np.maximum(np.maximum(v0 + vin + vrain, np.maximum.accumulate(vol)), 1e-9)
+    if water and len(held):
+        held[-1] = water
     pct = 100.0 * cum / held
     return {"t": t, "vol": vol, "qin": qin, "qout": qout, "verr": verr, "vrain": vrain,
             "vin": vin, "vout": vout, "rain": rain, "cum": cum, "pct": pct}
 
 
-def mass_balance_pct(mass_path, initial_volume=None):
+def mass_balance_pct(mass_path, initial_volume=None, water=None):
     """Final cumulative volume error (per cent) of a .mass log -- the same figure mass_csv's last
     row reports -- without writing a CSV, or None when the log holds no usable samples. Lets a run
     check its water balance even when CSV output was not requested (Boann 14.13.2): the balance of
@@ -752,15 +755,15 @@ def mass_balance_pct(mass_path, initial_volume=None):
     m = read_mass(mass_path)
     if not len(m):
         return None
-    return float(_mass_series(m, initial_volume)["pct"][-1])
+    return float(_mass_series(m, initial_volume, water)["pct"][-1])
 
 
-def mass_csv(mass_path, csv_path, initial_volume=None):
+def mass_csv(mass_path, csv_path, initial_volume=None, water=None):
     """Write the .mass file as CSV with headers, running totals and the cumulative volume error
     as a per cent of the water the run has held (initial volume + inflow + rain). Returns
     the final cumulative error in per cent (None for an empty file)."""
     m = read_mass(mass_path)
-    s = _mass_series(m, initial_volume)
+    s = _mass_series(m, initial_volume, water)
     t = s["t"]
     with open(csv_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(MASS_CSV_HEADER + "\n")
@@ -1336,9 +1339,10 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         # bad balance is flagged even under --outputs none/asc. It used to be read only while
         # writing the CSV, which hid a diverged run (large or non-finite error) that wrote a
         # .mass log but returned no mass_error_m3 statistic (e.g. an external solver).
-        mass_pct = mass_balance_pct(root + ".mass", v0)
+        water = None if solver == "external" else water_budget_m3(stats)
+        mass_pct = mass_balance_pct(root + ".mass", v0, water)
         if "csv" in want:
-            mass_csv(root + ".mass", root + "_mass.csv", v0)
+            mass_csv(root + ".mass", root + "_mass.csv", v0, water)
             written.append(root + "_mass.csv")
     if mass_pct is None:
         held = water_budget_m3(stats)

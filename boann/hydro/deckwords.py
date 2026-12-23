@@ -263,6 +263,10 @@ def refusal(par):
         if v is not None and not v >= 0.0:
             return "the deck's {} is {}: give an interval in seconds, or 0 for {}".format(
                 w, par[w], ZERO[w])
+    v = _seconds(par, "initial_tstep")
+    if v is not None and not v > 0.0:
+        return "the deck's initial_tstep is {}: give a time step in seconds, over 0".format(
+            par["initial_tstep"])
     return None
 
 

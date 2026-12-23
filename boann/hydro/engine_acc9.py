@@ -731,7 +731,8 @@ def _run(d, bk, progress, cancel, say):
                 # the interval's factors as they were, so the resumed run is the uninterrupted one
                 lo.restore(rs["losses"]["state"])
                 loss_plan.update(rs["losses"]["plan"])
-                eng.set_rain_factor(lo.factor)
+                if eng.loss:
+                    eng.set_rain_factor(lo.factor)
             mass_rows[:] = [tuple(r) for r in rs["mass_rows"]]
             gauge_rows[:] = [list(r) for r in rs["gauge_rows"]]
             culvert_rows[:] = rs["culvert_rows"]

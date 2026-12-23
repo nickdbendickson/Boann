@@ -909,7 +909,7 @@ def _run(d, bk, progress, cancel, say):
                 # the interval's factors as they were, so the resumed run is the uninterrupted one
                 lo.restore(rs["losses"]["state"])
                 loss_plan["t_next"] = rs["losses"]["t_next"]
-                loss_plan["fc"] = m.set_rain_factor(lo.factor)
+                loss_plan["fc"] = m.set_rain_factor(lo.factor) if m.loss else None
             last.update(rs["last"])
             mass_f.seek(0)
             mass_f.truncate()

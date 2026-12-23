@@ -195,7 +195,14 @@ programs' output, logging and GPU switches pass in silence. To keep a line the c
 without a quadtree), a word given twice (the last line counts), and a deck run with
 `--solver external`. `boann ensemble` stops on a `--vary` or `--dist` key Boann does not read and on
 a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, `qscale` or a `res_` key, and `ensemble.json`'s `warnings` name the deck's unused words, the
-members file's other columns, and an ensemble whose members all came out the same.
+members file's other columns, an ensemble whose members all came out the same, and what the members' own
+`run.json` files warn of (one line for each kind, with the number of members).
+
+**Outflow of the FV family on very small cells.** FV1, FV2, DG2, `fvq` and `subfv` add up the outflow over
+an open edge in steps of 1e-4 m3/s per cell face. On cells of 1 to 5 cm that is as much as a face
+passes: `outflow_m3`, the `.mass` outflow and the volume error can then be 1 to 90 % off, with a
+warning, while depths and speeds are right. ACC on
+the CPU does not have this limit; on a GPU it adds the outflow up in the same steps.
 
 **0 for an interval.** An interval in the deck is in seconds of simulated time. A negative one, or
 one that is not a number, stops the run. `sampleint` and `ncint` longer than the run, or `inf`, count as 0;
@@ -309,7 +316,8 @@ The engine's own grids, `<resroot>.max` and `<resroot>.inittm` among them, are a
 
 `boann ensemble CASE --vary nscale=0.8,1,1.2 --vary qscale=0.75,1,1.25 --solver fv` runs every
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
-case file. `nscale` multiplies every Manning n (fpfric and the manningfile grid), `qscale` every
+case file. `nscale` multiplies every Manning n (fpfric, the manningfile grid, and the n of `ndepth` and the
+ndepthfile table), `qscale` every
 QVAR inflow series; any other key replaces that case key. The case's input files are
 read as the case names them. A file a member's own value names is read from the member's folder
 `<out>/<name>/` when you put it there, else from the case's folder (a TOML case's is the folder of the
