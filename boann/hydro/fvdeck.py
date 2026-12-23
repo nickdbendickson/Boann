@@ -33,6 +33,8 @@ Cancelled = bl.Cancelled
 NODATA = bl.NODATA
 # the FV family's Courant number when the deck names none (their kernels cap it lower still)
 CFL_DEFAULT = 0.6
+EVEN = 2.5e-7              # a batch has reached its end when this share of it is left (float32)
+UNRUN = 2.0e-3             # s: time this short before a batch's end is taken as run (kernels: 1 ms)
 EVENT_MIN = 0.003          # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
@@ -232,7 +234,7 @@ class Deck:
     def _event_interval(key, v):
         """Stop on an interval too short to step to: the kernels leave the last 2 ms before an event
         unrun, so with an event every 2 ms the time passed and no water moved. Longer intervals
-        on a fine grid lose a share of the time: skipped_s, which run.json warns of."""
+        on a fine grid lose a share of the time and the water: Tally, which run.json warns of."""
         if 0.0 < v < EVENT_MIN:
             raise EngineError("the .par file's '{}' is {:g} s: the shock-capturing solvers and "
                               "sub-grid FV cannot step to events that close and need {:g} s or more".format(
@@ -266,17 +268,26 @@ def step_knots(series, late=False, gap=0.0):
     knots there become two, the value before it and the value after, a hair apart in time: the
     first just earlier, so the solver step that starts there reads the value after. late (sub-grid
     FV, which reads its inflow at the solver step's end): both just later, so the solver step that
-    ends there still reads the value before. A series with no such step is returned as it is. Two knots less
-    than gap (initial_tstep) apart, a step written over a second, are both step times too: a solver
-    step across them would read one side's value for all of it."""
+    ends there still reads the value before. A series with no such step is returned as it is.
+    A lone step written over a moment (0 to 60 mm/h between 1800 and 1801 s), two knots less than
+    gap (initial_tstep) apart with none near them, has both its knots as step times too: a solver
+    step across them would read one side's value for all of it. The edges of a series of blocks
+    count too: each a tenth of its block or less, the block gap or 10 s long or more. The knots of a
+    series that is fine throughout (a gauge's record) are none: the solver steps over them, as over
+    any ramp."""
     out, times = [], []
     for name, ts, vs in series:
         t64, v = np.asarray(ts, np.float64), np.asarray(vs, np.float64)
         t = t64.astype(np.float32)
         first = np.flatnonzero(np.concatenate([[True], t[1:] != t[:-1]]))
         last = np.concatenate([first[1:], [t.size]]) - 1
-        for b, a in zip(last[:-1], first[1:]):
-            if t64[a] - t64[b] < gap and v[a] != v[b]:
+        apart = np.concatenate([[math.inf], t64[first[1:]] - t64[last[:-1]], [math.inf]])
+        near = np.minimum(apart[:-2], apart[2:])      # each pair's distance to the next knot
+        apart = apart[1:-1]                           # a block is the jump and the time to the next
+        for k in np.flatnonzero((apart < gap) & (near + apart >= np.maximum(
+                10.0 * apart, min(gap, 10.0)) * (1.0 - 1e-6))):
+            b, a = last[k], first[k + 1]
+            if v[a] != v[b]:
                 times += [x for x in (float(t64[b]), float(t64[a])) if x > 0.0]
         if not any(np.any(v[a:b + 1] != v[a]) for a, b in zip(first, last) if b > a):
             out.append((name, ts, vs))
@@ -299,6 +310,67 @@ def next_step(times, t):
     """The first sudden step (step_knots) after t, inf for none."""
     k = int(np.searchsorted(times, t + bc9.side_tol(t), "right"))
     return float(times[k]) if k < len(times) else math.inf
+
+
+def set_batch(p, dt0, t, t_event, nsteps, clip, land=False):
+    """Set a batch's times in the kernel parameters p and return its steps. A solver step that is
+    to land on a step time (land) leaves nothing: the kernels start no solver step in the last
+    1 ms before the batch's end, so the 2 ms or less still to go is one solver step of that length
+    in a batch with its end further on."""
+    p.t0, p.t_end, p.dt0 = t, t_event - t, dt0
+    p.clip_end = int(bool(clip))
+    if not land or t_event - t > UNRUN:
+        return nsteps
+    p.t_end, p.dt0, p.clip_end = t_event - t + 1.0, t_event - t, 0
+    return 1
+
+
+class Tally:
+    """What a run on the FV family took of its inflow and rain series against what they hold, and
+    the time the kernels passed over, with the water that was due in it."""
+
+    def __init__(self):
+        self.vin = self.rain = self.rate = self.moved = 0.0        # m3, m, m3/s, m3
+        self.skipped, self.skipped_m3, self.at = 0.0, 0.0, {}
+
+    def took(self, out):
+        """A batch that made steps."""
+        self.vin += out["vin"]
+        self.rain += out.get("raind", 0.0)
+        self.moved += abs(out["vin"]) + out.get("vrain", 0.0)
+        self.rate = abs(out["qin"]) + out.get("vrain", 0.0) / out["t_local"]
+
+    def passed(self, rest, t_event, **events):
+        """rest s before t_event were left unrun; events: the times of what may have ended there."""
+        self.skipped += rest
+        self.skipped_m3 += rest * self.rate
+        for word, at in events.items():
+            if at is not None and at <= t_event:
+                self.at[word] = self.at.get(word, 0.0) + rest
+                break
+
+    def stats(self, d, t, area=0.0):
+        """The run's stats at its end time t; area: the ground a metre of rain falls on (m2).
+        series_m3: {name: [taken, the series' exact integral, the same without regard to sign]}."""
+        out = {"skipped_s": self.skipped, "skipped_m3": self.skipped_m3,
+               "skipped_share": self.skipped_m3 / self.moved if self.moved > 0.0 else 0.0,
+               "skipped_at": sorted(self.at, key=self.at.get, reverse=True), "series_m3": {}}
+        if d.series and not wl_faces(d):            # water-level edges are in vin too
+            n = np.bincount([k for _r, _c, k in d.src_cells], minlength=len(d.series))
+            # the water put in and the water taken out, by their exact integrals
+            put, took = (sum(float(c) * losses.rain_depth(ts, sign * np.asarray(vs), 0.0, t)
+                             for c, (_n, ts, vs) in zip(n, d.series)) for sign in (1.0, -1.0))
+            out["series_m3"]["inflow"] = [self.vin, put - took, put + took]
+        if d.rain is not None and area > 0.0:
+            depth = losses.rain_depth(d.rain[0], d.rain[1], 0.0, t)
+            out["series_m3"]["rain"] = [self.rain * area, depth * area, depth * area]
+        return out
+
+    def state(self):
+        return dict(vars(self))
+
+    def restore(self, saved):
+        vars(self).update(saved)
 
 
 def wl_faces(d):

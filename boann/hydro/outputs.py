@@ -455,6 +455,17 @@ def _nc_atts(atts):
     return out
 
 
+def _crc(f, left):
+    """The checksum of the next `left` bytes of the file f."""
+    crc = 0
+    while left:
+        b = f.read(min(left, 1 << 20))
+        if not b:
+            break
+        crc, left = zlib.crc32(b, crc), left - len(b)
+    return crc
+
+
 class NetcdfFrames(object):
     """A CF-1.8 NetCDF (classic format, 64-bit offsets) on the grid (ny, nx) written as the run
     goes: ``add(t, {name: grid})`` appends a time frame of every frame variable, ``close(fixed)``
@@ -601,7 +612,7 @@ class NetcdfFrames(object):
             with open(self.path, "rb") as f:
                 was = f.read(len(head))
                 f.seek(self.rec_start)
-                has = [self._read_sum(f) for _ in range(n)] if held >= n else []
+                has = [_crc(f, self.recsize) for _ in range(n)] if held >= n else []
             plain = [re.sub(rb"[-0-9T:]{19}Z created", b"", b[8:]) for b in (was, head)]
             if len(was) == len(head) and plain[0] != plain[1]:
                 why = "is not laid out as this run's (another grid, coordinate system or version)"
@@ -631,15 +642,11 @@ class NetcdfFrames(object):
         self.nrec += 1
         self.sums.append(crc)
 
-    def _read_sum(self, f):
-        """The checksum of the frame f stands at."""
-        crc, left = 0, self.recsize
-        while left:
-            b = f.read(min(left, 1 << 20))
-            if not b:
-                break
-            crc, left = zlib.crc32(b, crc), left - len(b)
-        return crc
+    def tail(self):
+        """[place, bytes, checksum] of the last frame written, by which a later session knows the
+        file for its own run's (own_unfinished_nc); None before the first frame."""
+        n = len(self.sums)
+        return [self.rec_start + (n - 1) * self.recsize, self.recsize, self.sums[-1]] if n else None
 
     def close(self, fixed=None):
         self._create()                  # a run without a frame still gets its file
@@ -670,8 +677,9 @@ WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3")
 def water_budget_m3(stats):
     """The water a run held, in m3: the denominator of every "per cent of the water" gate Boann
     applies to a statistics dict (the clipped-water warning, the run.json mass balance, the
-    ensemble member-drop test). It is NOT the denominator of the ">1% volume-error" manifest
-    warning, which reads mass_pct from the .mass log rather than this budget.
+    ensemble member-drop test, and the ">1% volume error" one of a built-in solver). Water that
+    left at an edge or a point level counts: injected_m3 is not less for it. An abstraction (a negative
+    QVAR) is booked as less inflow.
 
     rain_m3 is deliberately NOT added. Every engine that can take rain already folds it into
     injected_m3 -- acc9 and accq add tot["rain"] to it by name, fv and fvq add out["vrain"] to
@@ -707,10 +715,13 @@ def read_mass(path):
     return np.asarray(rows, np.float64).reshape(-1, 12)
 
 
-def _mass_series(m, initial_volume=None):
+def _mass_series(m, initial_volume=None, total=None):
     """Running totals of a read_mass array: a dict of per-row arrays plus the cumulative volume
     error as a per cent of the water the run has held (initial volume + inflow + rain). Shared by
-    mass_csv (which also writes the CSV) and mass_balance_pct (which only wants the final figure)."""
+    mass_csv (which also writes the CSV) and mass_balance_pct (which only wants the final figure).
+    total: (volume error, water held) of the whole run as the engine counted them, in m3: then every
+    row's error is a per cent of that water. The log cannot tell the water: it holds the inflow at
+    each row's instant, so a flood between two rows was none; and its errors are rounded to 0.1 l."""
     t = m[:, 0]
     vol = m[:, 5]
     qin, qout, verr = m[:, 6], m[:, 8], m[:, 10]
@@ -731,12 +742,14 @@ def _mass_series(m, initial_volume=None):
     v0 = float(initial_volume) if initial_volume is not None else (
         max(0.0, float(vol[0] - verr[0] - (vin[0] + vrain[0] - vout[0]))) if len(vol) else 0.0)
     held = np.maximum(v0 + vin + vrain, 1e-9)
+    if total and len(cum):
+        cum[-1], held = total[0], np.full(len(cum), total[1])
     pct = 100.0 * cum / held
     return {"t": t, "vol": vol, "qin": qin, "qout": qout, "verr": verr, "vrain": vrain,
             "vin": vin, "vout": vout, "rain": rain, "cum": cum, "pct": pct}
 
 
-def mass_balance_pct(mass_path, initial_volume=None):
+def mass_balance_pct(mass_path, initial_volume=None, total=None):
     """Final cumulative volume error (per cent) of a .mass log -- the same figure mass_csv's last
     row reports -- without writing a CSV, or None when the log holds no usable samples. Lets a run
     check its water balance even when CSV output was not requested (Boann 14.13.2): the balance of
@@ -745,15 +758,15 @@ def mass_balance_pct(mass_path, initial_volume=None):
     m = read_mass(mass_path)
     if not len(m):
         return None
-    return float(_mass_series(m, initial_volume)["pct"][-1])
+    return float(_mass_series(m, initial_volume, total)["pct"][-1])
 
 
-def mass_csv(mass_path, csv_path, initial_volume=None):
+def mass_csv(mass_path, csv_path, initial_volume=None, total=None):
     """Write the .mass file as CSV with headers, running totals and the cumulative volume error
     as a per cent of the water the run has held (initial volume + inflow + rain). Returns
     the final cumulative error in per cent (None for an empty file)."""
     m = read_mass(mass_path)
-    s = _mass_series(m, initial_volume)
+    s = _mass_series(m, initial_volume, total)
     t = s["t"]
     with open(csv_path, "w", encoding="utf-8", newline="\n") as f:
         f.write(MASS_CSV_HEADER + "\n")
@@ -976,16 +989,73 @@ def left_over(root, earlier):
     return {n for n, was in (earlier or {}).items() if now.get(n) == was}
 
 
+def snapshot_ranges(names):
+    """Depth snapshots as text, those with numbers in a row as one entry."""
+    number, rows = (lambda n: int(n[:-3].rpartition("-")[2])), []
+    for n in sorted(names, key=number):
+        if rows and number(n) == number(rows[-1][-1]) + 1:
+            rows[-1].append(n)
+        else:
+            rows.append([n])
+    return ", ".join(r[0] if len(r) == 1 else "{} to {} ({} snapshots)".format(
+        r[0], r[-1], len(r)) for r in rows)
+
+
 def left_over_warning(names):
-    """The warning on files of an earlier run (left_over), its depth snapshots as one entry."""
-    wd = sorted(n for n in names if n.endswith(".wd"))
+    """The warning on files of an earlier run (left_over)."""
+    wd = [n for n in names if n.endswith(".wd")]
     said = sorted(n for n in names if not n.endswith(".wd"))
     if wd:
-        said.append(wd[0] if len(wd) == 1 else "{} to {} ({} snapshots)".format(
-            wd[0], wd[-1], len(wd)))
+        said.append(snapshot_ranges(wd))
     return ("the results folder holds output file(s) this run did not write ({}): they are left "
             "over from an earlier run and are not this result -- clear the folder before a run, "
             "or give the run a resroot of its own".format(", ".join(said)))
+
+
+def own_unfinished_nc(path, tail):
+    """True for a NetCDF with no time step counted that holds the frame of tail (NetcdfFrames.tail):
+    that run's own, not finished. One of an engine without frames counts none either."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8)[4:] != b"\0\0\0\0":
+                return False
+            f.seek(tail[0])
+            return _crc(f, tail[1]) == tail[2]
+    except OSError:
+        return False
+
+
+def _same_runs_files(run_json, run_sha, crs, names):
+    """{path: the time it begins at, None for a whole one} of those files among names that run_json,
+    the record of a finished run, lists: the same run's (run_sha, restart.Checkpoints.stats), as it
+    wrote them, in this coordinate system (a .prj is not part of run_sha). A resume with fewer
+    products leaves them as they are."""
+    try:
+        with open(run_json, encoding="utf-8") as f:
+            was = json.load(f)
+        if was.get("run_sha256") != run_sha:
+            return {}
+        same_crs = all(was["crs"][k] == v for k, v in crs.as_dict().items() if k != "source")
+        out = {}
+        for e in was["outputs"]:
+            p = os.path.join(os.path.dirname(run_json), re.split(r"[\\/]", e["path"])[-1])
+            if os.path.basename(p) in names and (same_crs or p.endswith(".csv")) and \
+                    sha256(p) == e["sha256"]:
+                out[p] = e.get("begins_s")
+        return out
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _begins_warnings(begins):
+    """The warnings on an earlier session's files that miss the time before its restart. begins:
+    {path: s}, from run.json (tracker.py warns of this session's own)."""
+    return ["output file(s) an earlier session of this run wrote ({}) hold no samples from before "
+            "{:g} s, where it was resumed: the run before it was not asked for them. Arrivals before "
+            "read as that time, durations are too short, earlier frames and rows are missing. Run the "
+            "case from the start for whole ones".format(", ".join(sorted(
+                os.path.basename(p) for p in begins if begins[p] == t)), t)
+            for t in sorted(set(begins.values()))]
 
 
 def _file_entry(path, key=None):
@@ -993,6 +1063,20 @@ def _file_entry(path, key=None):
     if key:
         e = dict({"key": key}, **e)
     return e
+
+
+def inner_files(key, path):
+    """{name: path} of the files the input file at path, of deck word key, names in turn, there or
+    not."""
+    if key not in INNER_FILES:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            spec = json.load(f)
+    except ValueError:
+        return {}                       # its reader stops the run
+    return {n: os.path.join(os.path.dirname(path), spec[n]) for n in INNER_FILES[key]
+            if isinstance(spec.get(n), str) and spec[n]} if isinstance(spec, dict) else {}
 
 
 def input_files(par_path, par, done=()):
@@ -1015,17 +1099,9 @@ def input_files(par_path, par, done=()):
         if not os.path.isfile(p):
             continue
         add(p, k)
-        if k in INNER_FILES:
-            try:
-                with open(p, encoding="utf-8") as f:
-                    spec = json.load(f)
-            except ValueError:
-                spec = None             # its reader stops the run
-            for name in INNER_FILES[k] if isinstance(spec, dict) else ():
-                q = spec.get(name)
-                q = os.path.join(os.path.dirname(p), q) if isinstance(q, str) and q else ""
-                if os.path.isfile(q):
-                    add(q, k + " " + name)
+        for name, q in inner_files(k, p).items():
+            if os.path.isfile(q):
+                add(q, k + " " + name)
     prj = None if par.get("crs") not in (None, True, "") else _dem_prj(par, base)
     if prj:
         add(prj, "prj")
@@ -1050,11 +1126,24 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
         w.append("{:.3g} m3 of negative depth was clipped ({:.2f}% of the water)".format(
             clip, 100.0 * clip / held))
     w.extend(stats.get("resume_warnings") or ())     # tracker.py: products that miss the first run
+    w.extend(stats.get("snapshot_warnings") or ())   # restart.py: snapshots gone or another run's
     skipped, sim = stats.get("skipped_s") or 0.0, stats.get("sim_time_s") or 0.0
-    if skipped > 0.001 * sim > 0:
-        w.append("{:.3g} s of the simulated time ({:.1f}%) was passed over, with its inflow and "
-                 "rain: up to 2 ms before each saveint, massint or lossint event. Use longer "
-                 "intervals".format(skipped, 100.0 * skipped / sim))
+    share = stats.get("skipped_share") or 0.0          # of the water: a surge is short in a long run
+    if skipped > 0.001 * sim > 0 or share > 0.001:
+        w.append("{:.3g} s of the simulated time ({:.2g}%) was passed over, with {:.3g} m3 of inflow "
+                 "and rain ({:.2g}% of the run's): the solver leaves up to 2 ms unrun before each "
+                 "event, here of {}. Use longer intervals".format(
+                     skipped, 100.0 * skipped / sim if sim > 0 else 0.0,
+                     stats.get("skipped_m3") or 0.0, 100.0 * share,
+                     " and ".join(stats.get("skipped_at") or ()) or "its intervals"))
+    # the FV solvers' inflow and rain against their series' exact integrals (fvdeck.Tally)
+    for what, (took, exact, size) in (stats.get("series_m3") or {}).items():
+        if abs(took - exact) > max(0.01 * size, 1e-4 * held):
+            w.append("the run took {:.4g} m3 of {} where the deck's series hold {:.4g} m3 ({:+.1f}%): "
+                     "this solver reads a series once a time step, at the step's {}. Use a smaller "
+                     "initial_tstep, and write a sudden change as two entries at one time".format(
+                         took, what, exact, 100.0 * (took - exact) / size,
+                         "end" if stats.get("scheme") == "subfv" else "start"))
     if not crs:
         w.append("no coordinate system: set crs in the case (e.g. crs EPSG:26914) or put a .prj "
                  "beside the DEM; outputs carry map coordinates only")
@@ -1253,9 +1342,13 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         # bad balance is flagged even under --outputs none/asc. It used to be read only while
         # writing the CSV, which hid a diverged run (large or non-finite error) that wrote a
         # .mass log but returned no mass_error_m3 statistic (e.g. an external solver).
-        mass_pct = mass_balance_pct(root + ".mass", v0)
+        held = water_budget_m3(stats)
+        total = None
+        if solver != "external" and held > 0 and stats.get("mass_error_m3") is not None:
+            total = float(stats["mass_error_m3"]), held
+        mass_pct = mass_balance_pct(root + ".mass", v0, total)
         if "csv" in want:
-            mass_csv(root + ".mass", root + "_mass.csv", v0)
+            mass_csv(root + ".mass", root + "_mass.csv", v0, total)
             written.append(root + "_mass.csv")
     if mass_pct is None:
         held = water_budget_m3(stats)
@@ -1290,6 +1383,20 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
     inputs = stats.get("inputs_sha256") or input_files(par_path, par)
     if stats.get("case_deck"):
         inputs = inputs + input_files(stats["case_deck"], read_par(stats["case_deck"]), inputs)
+    left = left_over(root, earlier)                 # again: the products are written now
+    # an input kept there (a startfile snapshot) is no surprise
+    left -= {os.path.basename(e["path"]) for e in inputs
+             if os.path.realpath(os.path.dirname(e["path"])) ==
+             os.path.realpath(os.path.dirname(os.path.abspath(root)))}
+    if solver == "external":                        # cli.run has named the engine files
+        left -= {os.path.basename(root) + ext for ext in EXTERNAL_RESULT_EXTS}
+    same = {}
+    if left and stats.get("resumed_from") and stats.get("run_sha256"):  # it may have finished before
+        same = _same_runs_files(root + "_run.json", stats["run_sha256"], crs, left)
+        left -= {os.path.basename(p) for p in same}
+        written += [p for p in same if p not in written]
+    late = {p: t for p, t in same.items() if t is not None}
+    begins = dict(stats.get("outputs_begin_s") or {}, **late)
     run = {
         "boann_version": stats.get("boann_version"),
         "solver": solver or stats.get("solver"),
@@ -1302,6 +1409,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         "crs": crs.as_dict(),
         "units": {"z": stats.get("z_units"), "xy": stats.get("xy_units")},
         "case": os.path.abspath(par_path),
+        "run_sha256": stats.get("run_sha256"),      # one run, however often resumed (restart.py)
         "settings": {k: (v if v is not True else True) for k, v in sorted(par.items())},
         "inputs": inputs,
         "mass_balance": {
@@ -1314,8 +1422,10 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
                           if held > 0 and stats.get("mass_error_m3") is not None else None),
             "cumulative_error_pct_mass_log": mass_pct,
         },
-        "warnings": manifest_warnings(stats, mass_pct, crs, tif="tif" in want,
-                                      geojson="geojson" in want),
+        "warnings": manifest_warnings(
+            stats, mass_pct, crs, tif="tif" in want or any(p.endswith(".tif") for p in same),
+            geojson="geojson" in want or any(p.endswith(".geojson") for p in same)) +
+        _begins_warnings(late),
     }
     # Boann 14.16.0: the deck's words this run did not use (deckwords.py)
     run["warnings"] = list(run["warnings"]) + deckwords.unread(par, solver or stats.get("solver"))
@@ -1326,13 +1436,6 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         run["warnings"] = list(run["warnings"]) + [
             "the deck's restartint is of no use here: a run whose reservoir has tailwater \"grid\" "
             "is made in several passes and cannot go on from a restart file"]
-    left = left_over(root, earlier)                 # again: the products are written now
-    # an input kept there (a startfile snapshot) is no surprise
-    left -= {os.path.basename(e["path"]) for e in run["inputs"]
-             if os.path.realpath(os.path.dirname(e["path"])) ==
-             os.path.realpath(os.path.dirname(os.path.abspath(root)))}
-    if solver == "external":                        # cli.run has named the engine files
-        left -= {os.path.basename(root) + ext for ext in EXTERNAL_RESULT_EXTS}
     if left:
         run["warnings"] = list(run["warnings"]) + [left_over_warning(left)]
     if stats.get("losses"):
@@ -1357,7 +1460,9 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
                                            ".mxe", ".mass", ".discharge", ".bed", ".pool",
                                            ".coarse.max", ".coarse.inittm", ".infil", ".swe")
                     if made(ext)]
-    run["outputs"] = [_file_entry(p) for p in engine_files + written]
+    # begins_s: a product that misses the time before (a later session warns of it from here)
+    run["outputs"] = [dict(_file_entry(p), **({"begins_s": begins[p]} if p in begins else {}))
+                      for p in engine_files + written]
     out = root + "_run.json"
     with open(out, "w", encoding="utf-8") as f:
         json.dump(run, f, indent=1, default=str)

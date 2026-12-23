@@ -355,25 +355,41 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                                                   table_now=False)
     except reservoir.ReservoirError as e:
         raise CliError(str(e))
-    # the results already there, for left_over_warning; a resumed run goes on in its own
+    # the results already there, for left_over_warning. A resumed run takes its own out of them
+    # (restart.Checkpoints.stats, outputs.post_run); a plugin's Boann cannot tell, but for its grids
     root = result_root(par_path)
     earlier = outputs.run_files(root)
-    if resumed:                                 # but for a plugin's grids: it may not resume
-        exts = outputs.EXTERNAL_RESULT_EXTS if key == "external" else ()
-        earlier = {n: s for n, s in earlier.items() if n[len(os.path.basename(root)):] in exts}
+    if resumed and key == "external":
+        earlier = {n: s for n, s in earlier.items()
+                   if n[len(os.path.basename(root)):] in outputs.EXTERNAL_RESULT_EXTS}
     if res_summary and res_summary["reservoir_tailwater"] == "grid":
         # Boann 13.5.0 (#695): the grid's level drowns the breach (tailwater "grid"). Each pass
         # runs the deck (points only), reads the level at the tailwater point and routes the
         # pool again against it; the table of the last routing is the one written
         peaks = [res_summary["reservoir_peak_m3s"]]
         tw_prev = None
+        # the passes write their results over each other's, so the start file must be none of them
+        start, was = deckio_par(par_path).get("startfile"), None
+        if start not in (None, True, "") and res_summary["reservoir_passes_max"] > 1:
+            start = os.path.join(os.path.dirname(os.path.abspath(par_path)), start)
+            own = ("the start file {} is a result file of this run, which is made in several passes: the "
+                   "first {} over it, and the next would start from other water. Start from a copy "
+                   "under another name")
+            if restart.writes_over(start, root, deckio_par(par_path), key)[1] or (
+                    os.path.exists(root + ".max") and os.path.exists(start) and
+                    os.path.samefile(start, root + ".max")):
+                raise CliError(own.format(start, "would write"))
+            was = outputs.sha256(start) if os.path.isfile(start) else None
         for k in range(res_summary["reservoir_passes_max"] - 1):
             from . import outputs as _o
             _o.ACTIVE = ("csv",)
             try:
-                mod.run_par(par_path, backend=backend, log=None)
+                mod.run_par(par_path, **dict(
+                    {w: v for w, v in kw.items() if w != "progress"}, log=None))
             finally:
                 _o.ACTIVE = None
+            if was and outputs.sha256(start) != was:        # by a way not foreseen above
+                raise CliError(own.format(start, "wrote"))
             pts = result_root(par_path) + "_points.csv"
             try:
                 tw = reservoir.read_tailwater(pts)
@@ -385,6 +401,12 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
             peaks.append(res_summary["reservoir_peak_m3s"])
             if abs(peaks[-1] - peaks[-2]) <= res_summary["reservoir_tol"] * max(peaks[-2], 1e-9):
                 break
+        if len(peaks) > 1 and "csv" not in outputs.products_wanted(deckio_par(par_path), products):
+            old = outputs.left_over(root, earlier)          # the passes' own are no product of this run
+            for n in (os.path.basename(root) + x for x in ("_points.csv", "_flowlines.csv")):
+                p = os.path.join(os.path.dirname(root), n)
+                if n not in old and os.path.isfile(p):
+                    os.remove(p)
         res_summary["reservoir_pass_peaks_m3s"] = peaks
         res_summary["reservoir_passes"] = len(peaks)
         if not quiet:
@@ -401,6 +423,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     if restart_from:
         restart.RESUME = os.path.abspath(restart_from)
     restart.CASE = par_in if res_summary else None
+    restart.SAY = None if quiet else out
     try:
         stats = mod.run_par(par_path, **kw)
     except restart.RestartError as e:
@@ -408,7 +431,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     finally:
         outputs.ACTIVE = None
         outputs.EARLIER = {}
-        restart.RESUME = restart.CASE = None
+        restart.RESUME = restart.CASE = restart.SAY = None
         if profile:
             if was is None:
                 os.environ.pop(backends.PROFILE_ENV, None)

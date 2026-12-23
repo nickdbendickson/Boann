@@ -465,11 +465,10 @@ class Engine:
             out.append(tuple(v))
         return out
 
-    def batch(self, t, t_event, nsteps, clip):
+    def batch(self, t, t_event, nsteps, clip, land=False):
         st = self.a["st"]
         p = self.p
-        p.t0, p.t_end = t, t_event - t
-        p.clip_end = int(bool(clip))
+        nsteps = mfe.set_batch(p, self.d.dt0, t, t_event, nsteps, clip, land)
         wm = st[S_WMAX]
         st[:] = 0
         st[S_WMAX] = wm
@@ -550,7 +549,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     mean_dt = d.dt0
     next_mass = massint
     snap_k = 0
-    skipped = 0.0
+    tally = mfe.Tally()
     next_snap = 0.0 if 0.0 < saveint <= sim else None
     vol0 = eng.volume()
     vin = vout = clip = vrain = 0.0
@@ -635,10 +634,11 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                 t_event = min(t_event, loss_tot["t_next"])
             t_step = mfe.next_step(eng.steps, t)
             t_event = min(t_event, t_step)
-            cut = t_step - t_event <= d.dt0      # end on a series' sudden step (engine_fv._run)
+            cut = land = t_step - t_event <= d.dt0      # end on a series' sudden step (engine_fv._run)
             want = int(math.ceil((t_event - t) / max(mean_dt, 1e-3))) + 1
             n = max(1, min(BATCH_STEPS, want))
-            out = eng.batch(t, t_event, n, cut)
+            tail = land and t_event - t <= mfe.UNRUN        # what the last batch left before it
+            out = eng.batch(t, t_event, n, cut, land)
             batches += 1
             if out["steps"]:
                 vin += out["vin"] + out["vrain"]
@@ -653,22 +653,26 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                     loss_tot["melt"] += mel * dx * dx
                 clip += out["clip"]
                 steps += out["steps"]
+                tally.took(out)
                 min_dt = min(min_dt, out["min_dt"])
                 last_dt = out["dt"]
                 qin, qout = out["qin"], out["qout"]
-                mean_dt = out["t_local"] / out["steps"]
+                if not tail:
+                    mean_dt = out["t_local"] / out["steps"]
                 if br is not None:
                     br.note_in(out["vin"])
-            if not out["steps"] and out["t_local"] < (t_event - t) - 2e-3:
-                raise EngineError("Boann (quadtree FV1) made no progress at t = {:.1f} s".format(t))
             rest = (t_event - t) - out["t_local"]
-            if 0.0 < rest <= 2e-3:              # left unrun by the kernels
-                skipped += rest
-            if cut and rest <= 2e-3:
+            if 0.0 < rest <= mfe.UNRUN and not land:
+                tally.passed(rest, t_event, massint=next_mass, saveint=next_snap,
+                             lossint=None if lo is None else loss_tot["t_next"],
+                             update_s=None if br is None else br.next_u)
+            if cut and rest <= (mfe.EVEN * (t_event - t) if land else mfe.UNRUN):
                 t = t_event
             else:
+                if not out["steps"] and rest > (0.0 if land else mfe.UNRUN):
+                    raise EngineError("Boann (quadtree FV1) made no progress at t = {:.1f} s".format(t))
                 t += out["t_local"]
-                if (t_event - t) <= 2e-3:
+                if (t_event - t) <= 2e-3 and not land:
                     t = max(t, t_event)
             if t >= next_mass - 1e-6:
                 write_mass(t)
@@ -726,7 +730,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     vol = eng.volume()
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
-             "scheme": "fvq", "steps": steps, "batches": batches, "sim_time_s": t, "skipped_s": skipped,
+             "scheme": "fvq", "steps": steps, "batches": batches, "sim_time_s": t,
              "wall_s": round(wall, 2), "cells": nx * ny, "leaf_cells": nc,
              # Boann 14.14.1: see engine_fv.py -- post_run must not have to infer this.
              "injected_m3": vin, "outflow_m3": vout, "initial_volume_m3": vol0,
@@ -739,6 +743,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                           "redraws": eng.redraws,
                           "mean_active_share": round(eng.active_tiles / max(1, eng.redraws)
                                                      / max(1, eng.nt), 4)}}
+    stats.update(tally.stats(d, t, eng.gross_area))
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if lo is not None:
         bl._write_asc(root + ".infil", np.where(valid, lo.lost, NODATA), xll, yll, dx,
