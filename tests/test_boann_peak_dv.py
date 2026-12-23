@@ -106,6 +106,12 @@ def test_boann_peak_dv_is_the_concurrent_value_on_every_solver():
         shutil.rmtree(d, True)
 
 
+def _but_outflow(mass):
+    """A .mass log without its outflow column: subfv's held 0 or one step's rate at random rows
+    until 14.16.4, and the mean since the last row from then on."""
+    return [ln.split()[:8] + ln.split()[9:] for ln in mass.splitlines()]
+
+
 def test_boann_peak_dv_leaves_existing_results_identical_to_main():
     """The same decks, one core, on this tree and on origin/main: every result file that
     existed before .maxDV matches byte for byte. Skips when git or origin/main is missing
@@ -155,6 +161,8 @@ print("old-ok")
                         continue
                     a = _bytes(os.path.join(old_dest, solver), ext)
                     b = _bytes(folder, ext)
+                    if ext == "mass" and solver == "subfv":
+                        a, b = _but_outflow(a), _but_outflow(b)
                     assert a == b, "{} run.{} differs from origin/main".format(solver, ext)
                 assert os.path.isfile(os.path.join(folder, "results", "run.maxDV")), solver
     finally:
