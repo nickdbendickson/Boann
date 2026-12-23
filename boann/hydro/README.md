@@ -588,6 +588,11 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   volume adds without rounding, and keeps the rest, less than one parcel (under 0.03 mm of rain on 100 m of
   water), for its next step: still pools up to 300 m deep, and one with runoff and losses, hold all the rain
   booked to 1 part in 10^5. The float64 CPU engines did not have this and add rain as before.
+  *Not cured in the finite-volume solvers.* FV1 and FV2 compute in float32 on every backend, the CPU
+  included, and still lose a light rain on deep water, with no warning, as in 14.19.1: 300 mm in a day
+  raised the 90 m reservoir above by 0 m. With FV1 on 10 m cells, 2 and 5 mm/h on 20 m of water, and 20 mm/h
+  on 70 m, were lost whole; on 5 m of water 2 mm/h came out a third too much. For rain on a reservoir use
+  ACC or NIT, and compare the volume the grid gained with the rain booked.
   *NIT in float32* also keeps its clock to the time the steps add up to: it rounded each constant step the
   same way and ran up to 1.6 % fast or slow over days, and an inflow's volume with it (now under 0.001 %
   over 72 h). And it lands on snapshots and a `sim_time` float32 cannot hold exactly, 600.1 s say, where
