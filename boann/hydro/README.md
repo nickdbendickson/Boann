@@ -530,11 +530,16 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   wet cells (up to 5.7 m; 3 to 5 % of them before) and NIT's by up to 1 m (4.5 m before), and ACC reads
   0.6 m above its own cfl 0.1 run on average. All of these peaks are far too high (12 to 14 m where FV1
   reads 5.8 m). With n 0.06 no cell moved by a metre. Use FV1 for a sudden dam break.
-  *Rain in float32* (ACC and its quadtree on a GPU, and the float32 CPU builds). At a constant step a
+  *Rain in float32* (ACC, its quadtree and NIT on a GPU, and the float32 CPU builds). At a constant step a
   cell rounds the same few micrometres of rain the same way each step: a 40 m pool lost or made 2 to 4 %
   of the rain, in 14.16.2 too, and with the step held it would have shown more often. Rain now falls in
   whole 2^-18 m (4 micrometres), rounded up and taken off the next step: 0.03 % there or less, and up to
-  0.15 % of what losses leave of it. The float64 CPU engine and NIT did not have this and add rain as before.
+  0.15 % of what losses leave of it. NIT keeps a volume per coarse cell and had it worse: 5 mm/h on 17 m of
+  water was lost whole at 5 m coarse cells and came out two thirds too much at 10 m, and on 40 m or more
+  it was lost whole. There each cell now takes its rain in parcels its volume adds without rounding, and
+  keeps the rest, less than one parcel (under 0.03 mm of rain on 100 m of water), for its next step:
+  still pools up to 300 m deep, and one with runoff and losses, hold all the rain booked to 1 part in
+  10^5. The float64 CPU engines did not have this and add rain as before.
   *Cost.* Up to 11 % more steps on the standard cases and one-hour dam breaks (a quarter fewer where the
   old run rang); up to 30 % more on dam breaks of a minute or two; and up to about 90 % more where events
   are closer together than the step, since each one stops it.

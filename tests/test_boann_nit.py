@@ -614,6 +614,84 @@ def test_nit_float32_build_stays_within_a_centimetre_of_float64():
     assert csi >= 0.99 and worst < 0.01, (csi, worst)
 
 
+def _rain_kept(z, start, dx, rate, sim, run, extra=()):
+    """(the share of the booked rain a closed deck holds at the end, booked rain m3, its share of what
+    fell, the stats) of a float32 run, 2 x 2 fine cells to a coarse one."""
+    d = tempfile.mkdtemp(prefix="nit_r32_")
+    try:
+        k = np.ones((2, 2))
+        s = run(_deck(d, np.kron(z, k), dx / 2.0, sim, start=np.kron(start, k), n=0.04, massint=600.0,
+                      rain="c\n2 seconds\n{0} 0\n{0} 1e6\n".format(rate), extra=("subgrid 2",) + extra))
+        log = np.loadtxt(os.path.join(d, "results", "run.mass"), skiprows=1, ndmin=2)
+    finally:
+        shutil.rmtree(d, True)
+    assert s["precision"] == "float32", s["precision"]
+    assert log[-1, 11] == round(s["rain_m3"], 4), (log[-1, 11], s["rain_m3"])     # Rain-Inf+Evap
+    held = s["final_volume_m3"] - s["start_volume_m3"]
+    fell = s.get("rain_gross_m3", s["rain_m3"]) / (rate / 3.6e6 * sim * z.size * dx * dx)
+    return held / s["rain_m3"], fell, s
+
+
+def _deep_rain_keeps_its_volume(run, sim=7200.0):
+    for depth, dx, rate in ((5.0, 5.0, 5.0), (17.3, 10.0, 5.0), (40.0, 5.0, 5.0), (40.0, 10.0, 1.0),
+                            (150.0, 20.0, 5.0)):
+        flat = np.zeros((6, 6))
+        kept, fell, s = _rain_kept(flat, flat + depth, dx, rate, sim, run)
+        assert abs(kept - 1.0) < 1e-3, (depth, dx, rate, kept, s["rain_m3"])
+        assert abs(fell - 1.0) < 0.01, (depth, dx, rate, fell)
+
+
+def test_nit_float32_rain_keeps_its_volume():
+    """15.0.0: the GPUs' arithmetic adds all the rain. At a constant step every cell of a deep pool
+    rounded the same few litres on its thousands of cubic metres the same way each step: 5 mm/h on 40 m of
+    water was lost whole (14.19.1 too), and on 17 m two thirds too much was made. On still pools up to 150 m
+    deep, and on one that takes the runoff of the ground round it, without and with losses, whose cells
+    each get a share."""
+    _need_cpu_build()
+    from test_boann_acc9 import _rain_pool
+
+    def run(par):
+        return _run(par, precision="f32")
+    _deep_rain_keeps_its_volume(run)
+    z, h = _rain_pool(22, 21)
+    for extra in ((), ("saveint 7",), ("losses scs", "cn 80"),
+                  ("losses greenampt", "ga_ks 1", "ga_psi 100", "ga_dtheta 0.2", "lossint 60")):
+        kept, fell, s = _rain_kept(z, h, 90.0, 20.0, 7200.0, run, extra)
+        assert abs(kept - 1.0) < 1e-5, (extra, kept, s["rain_m3"])
+        assert abs(fell - 1.0) < 1e-3, (extra, fell)
+        assert not extra[1:] or 0.1 < s["rain_m3"] / s["rain_gross_m3"] < 0.9, (extra, s["rain_m3"])
+
+
+def test_nit_float32_losses_give_each_cell_its_share():
+    """15.0.0: rain that falls in whole parcels keeps every cell's share of it. Still pools behind walls,
+    each its own depth and curve number, end as much deeper as in float64."""
+    _need_cpu_build()
+    depth = np.array([[2.0, 9.0, 31.0], [17.3, 40.0, 5.0]])
+    cn = np.array([[70.0, 80.0, 90.0], [85.0, 75.0, 95.0]])
+    z, h, c = np.full((7, 10), 60.0), np.zeros((7, 10)), np.full((7, 10), 80.0)
+    for (j, i), dep in np.ndenumerate(depth):
+        at = np.s_[1 + 3 * j:3 + 3 * j, 1 + 3 * i:3 + 3 * i]
+        z[at], h[at], c[at] = 0.0, dep, cn[j, i]
+    k, rise = np.ones((2, 2)), {}
+    d = tempfile.mkdtemp(prefix="nit_share_")
+    try:
+        for prec in (None, "f32"):
+            f = os.path.join(d, str(prec))
+            os.makedirs(f)
+            _asc(os.path.join(f, "cn.asc"), np.kron(c, k), 5.0)
+            _run(_deck(f, np.kron(z, k), 5.0, 14400.0, start=np.kron(h, k), n=0.04,
+                       rain="c\n2 seconds\n20 0\n20 1e6\n",
+                       extra=("subgrid 2", "losses scs", "cnfile cn.asc", "restartint 14000")),
+                 precision=prec)
+            with np.load(os.path.join(f, "results", "run.restart.npz")) as ck:
+                V = ck["a__V"].astype(float).reshape(z.shape)
+            rise[prec] = (V / 100.0 - h)[z == 0.0]
+    finally:
+        shutil.rmtree(d, True)
+    assert rise[None].max() > 3.0 * rise[None].min() > 0.005, rise[None]
+    assert np.abs(rise["f32"] - rise[None]).max() < 2e-5, (rise["f32"], rise[None])
+
+
 def test_nit_metal_gpu_stays_within_a_centimetre_of_the_cpu_build():
     from boann.hydro import backends as mfb
     ok, why = mfb.metal_available()
@@ -626,6 +704,7 @@ def test_nit_metal_gpu_stays_within_a_centimetre_of_the_cpu_build():
     print("  NIT Metal vs CPU float64: CSI {:.4f}, largest depth difference {:.4f} m".format(
         csi, worst))
     assert csi >= 0.99 and worst < 0.01, (csi, worst)
+    _deep_rain_keeps_its_volume(lambda p: en.run_par(p, backend="metal"), sim=1800.0)
 
 
 def test_nit_sinuosity_is_opt_in_and_the_barrier_scan_on():
@@ -908,9 +987,9 @@ def test_nit_no_step_passes_the_wave_limit():
     d = tempfile.mkdtemp(prefix="nit_lim_")
     keep, batch, seen = en.BATCH_STEPS, en.Model.batch, []
 
-    def one(self, *a):
+    def one(self, *a, **kw):
         wave, rate = (float(self.a["cst"][nb.C[k]]) for k in ("WSIG", "RATE"))
-        out = batch(self, *a)
+        out = batch(self, *a, **kw)
         if max(wave / 10.0, rate) > 0.0:
             seen.append(float(self.a["cst"][nb.C["LASTDT"]]) * max(wave / 10.0, rate))
         return out

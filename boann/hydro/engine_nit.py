@@ -506,7 +506,8 @@ class Model:
         a = self.a = bk.allocate(nb.layout(nyc, nxc, r, len(points) + n_cp, len(d.series),
                                            n_values + cblock.size + bblock.size + sblock.size,
                                            real=real,
-                                           loss=self.loss, nlev=d.conv_levels))
+                                           loss=self.loss, nlev=d.conv_levels,
+                                           rain=d.rain_index is not None))
         a["s"][:] = t.s.reshape(-1)
         if d.conv_levels:          # each face: its r sills, then its ladder (kernels_nit.metal)
             a["sx"][:] = np.concatenate([t.sx, t.cx], axis=-1).reshape(-1)
@@ -593,6 +594,8 @@ class Model:
         if d.slope_gate is not None:
             cst[C["GLO"]], cst[C["GHI"]] = d.slope_gate
         cst[C["FLOOR"]] = 1.0 if d.depth_floor else 0.0
+        # float32 rain: a power of two of some 2^-34 m on the cell, the spacing at a millimetre
+        cst[C["GRAIN"]] = 2.0 ** (math.floor(math.log2(dxc * dxc)) - 34)
         cst[C["MINDT"]] = 1e30
         # the start state: speeds for the first step, maxima and arrival at t = 0
         self._start_track()

@@ -94,6 +94,7 @@ typedef NIT_REAL nreal;
 #define C_W 32            // how far the discharges go in this step, as a share of the way still to go
 #define C_REST 33         // 1: this step is the rest of a full step, whose faces stand
 #define C_LEFT 34         // the time from the end of this step to the end of the whole full step
+#define C_GRAIN 35        // float32: the smallest parcel the rain falls in (m3), a power of two (nit_rain)
 #define C_WORDS 40
 
 // per-cell reduction slots (red), summed / maxed row by row
@@ -1096,6 +1097,21 @@ kernel void k_point_nit(MF_ARGS_NIT) {
     cst[C_VIN] = cst[C_VIN] + vin;
 }
 
+// The rain in float32 (Boann 15.0.0). A step's rain is a few litres on a cell that holds thousands of
+// cubic metres, and at a constant step the cell rounds the same sum the same way step after step: light
+// rain on deep water was lost whole, or made. So each cell takes its rain in whole parcels its volume
+// adds without rounding, and keeps what is left over, less than one parcel, for its next step (left:
+// src's second half). The parcel is a power of two, once or twice the spacing of float32 numbers at the
+// volume held, whatever the depth. float64 needs none of this.
+inline nreal nit_rain(device nreal* left, nreal rain, nreal held, nreal parcel) {
+    const nreal due = left[0] + rain;
+    const nreal top = fabs(held) + due;
+    while (parcel * (nreal)16777216.0 < top) parcel = parcel * (nreal)4.0;      // 2^24
+    const nreal falls = floor(due / parcel) * parcel;
+    left[0] = due - falls;
+    return falls;
+}
+
 // every cell: rainfall, the point level (the last level line on the cell), and the level from the
 // volume (a cell whose volume did not change keeps its level bit for bit)
 kernel void k_eta_nit(MF_ARGS_NIT) {
@@ -1118,10 +1134,11 @@ kernel void k_eta_nit(MF_ARGS_NIT) {
     if (cst[C_RAIN] > 0) {
         if (p.loss != 0u) {
             rain = cst[C_RAIN] * dt * dx * dx * nf[p.nx * p.ny + c];   // losses: the cell's share
-            Vn = Vn + rain;
         } else {
-            rain = cst[C_RAIN] * dt * dx * dx; Vn = Vn + rain;
+            rain = cst[C_RAIN] * dt * dx * dx;
         }
+        if (sizeof(nreal) == 4u) rain = nit_rain(src + p.nx * p.ny + c, rain, Vn, cst[C_GRAIN]);
+        Vn = Vn + rain;
     }
     nreal clip = (Vn < 0) ? -Vn : (nreal)0;      // clamp at 0 after the step's inflow and rain
     if (Vn < 0) Vn = 0;
