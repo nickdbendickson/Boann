@@ -28,7 +28,8 @@ from common import Skip
 
 HERE = os.path.dirname(os.path.abspath(mfb.__file__))
 COPIED = ("a9_max", "a9_min", "a9_inv73", "a9_series", "a9_crest_cap", "a9_stepping", "a9_begin",
-          "a9_end", "a9_speed",
+          "a9_end", "a9_speed", "a9_theta", "a9_limit", "a9_step", "a9_keep",
+          "a9_add", "a9_hat", "a9_level",
           # Boann 12.4.0: culvert links and bridges
           "a9_ctab", "a9_patch_eta", "a9_patch_water", "a9_culverts", "a9_bface", "a9_bridge")
 COPIED_BLOCKS = (("#ifndef MF_CPU", "#define A9_ROWS 1"),
@@ -175,6 +176,129 @@ def test_boann_accq_lake_stays_at_rest_across_level_jumps():
         raise AssertionError("the lake moved: peak speed {}".format(r["maxVc"].max()))
     if np.abs(z + r["wd1"] - 3.0).max() > 6e-4:
         raise AssertionError("the level moved by {}".format(np.abs(z + r["wd1"] - 3.0).max()))
+
+
+def test_boann_accq_deep_pool_does_not_ring():
+    """15.0.0: 2 cm waves on 5 m of still water over cells of every size, a snapshot a minute, stay
+    centimetres at theta 1 and 0.7 (they reached metres)."""
+    _need_cpu_build()
+    ny, nx = 32, 48
+    x, y = (np.arange(nx) + 0.5) / nx, (np.arange(ny) + 0.5) / ny
+    a = 0.02 * np.cos(np.pi * 10 * x)[None, :] * np.cos(np.pi * 6 * y)[:, None]
+    lev = np.zeros(qtmesh.tiles_of(ny, nx), int)
+    lev[:, 1:] = 1
+    for theta in ("theta 1", "theta 0.7"):
+        d = tempfile.mkdtemp(prefix="accqr_")
+        try:
+            par = _deck(d, np.zeros((ny, nx)), 5.0 + a, free="", sim=1200.0,
+                        extra=(theta, "saveint 60"))
+            eq.run_par(par, backend="cpu", log=_quiet, levels=qtmesh.balance(lev))
+            r = _results(d)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        if not r["max"].max() < 5.2:
+            raise AssertionError("{}: peak depth {}".format(theta, r["max"].max()))
+
+
+def _with_points(par, bci, bdy):
+    """The deck with these point boundaries and their series."""
+    d = os.path.dirname(par)
+    for name, text in (("run.bci", bci), ("run.bdy", bdy)):
+        with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+            f.write(text)
+    with open(par, "a", encoding="utf-8") as f:
+        f.write("bdyfile run.bdy\n")
+    return par
+
+
+def test_boann_accq_interleaved_events_do_not_pump_a_deep_pool():
+    """15.0.0: an inflow into a deep pool over cells of three sizes, a snapshot a minute and series
+    knots every 10 s from 3 s or every 20 s from 7 s, which interleave: the pool rises by the inflow
+    (13 cm) and no more, with the dry-tile skip on or off, bit for bit: the tiles are drawn again only
+    between two full steps. And 2 cm waves beside a pit whose level swings the wave limit stay
+    centimetres."""
+    _need_cpu_build()
+    from test_boann_acc9 import _swing_deck
+    ny, nx, dx, sim = 64, 96, 20.0, 1800.0
+    z = np.full((ny, nx), 24.0)
+    z[16:48, :64] = 10.0
+    z[:, 64:] = 10.0 + 0.02 * np.arange(32)       # a dry reach the inflow of its own floods
+    z[:, 64] = 24.0
+    h = np.where((z == 10.0) & (np.arange(nx) < 64), 10.0, 0.0)
+    lev = np.zeros(qtmesh.tiles_of(ny, nx), int)
+    lev[:, 2:4] = (1, 2)
+    lev = qtmesh.balance(lev)
+    bci = "P 410 670 QVAR in\nP 1910 670 QVAR in\n"
+    redraw, late = eq.Engine.redraw, []
+
+    def watched(self):
+        if float(self.bk.arrays["st"][ab.S_PART]) > 0.0:
+            raise AssertionError("tiles drawn again inside a full step")
+        late.append(self.k_left)
+        return redraw(self)
+    for first, every in ((3.0, 10.0), (7.0, 20.0)):
+        t = [0.0] + list(np.arange(first, sim + every, every))
+        bdy = "x\nin\n{} seconds\n".format(len(t)) + "".join(
+            "{:g} {:g}\n".format(3.0 + 3e-4 * (i % 2), x) for i, x in enumerate(t))
+        got = []
+        for skip in ("1", "0"):
+            d = tempfile.mkdtemp(prefix="accqe_")
+            try:
+                par = _with_points(_deck(d, z, h, free="", sim=sim, dx=dx, extra=(
+                    "theta 1", "saveint 60", "qt_dryskip " + skip)), bci, bdy)
+                eq.Engine.redraw = watched
+                s = eq.run_par(par, backend="cpu", log=_quiet, levels=lev)
+                got.append(_results(d)["max"])
+            finally:
+                eq.Engine.redraw = redraw
+                shutil.rmtree(d, ignore_errors=True)
+            top = float((got[-1] + z)[16:48, :64].max())
+            if not top < 20.3:
+                raise AssertionError((first, skip, top))
+            if not abs(s["mass_error_m3"]) < 1e-9 * h.sum() * dx * dx:
+                raise AssertionError(s)
+        if not np.array_equal(got[0], got[1]):
+            raise AssertionError("the dry-tile skip moved a result")
+    if len(late) < 20:
+        raise AssertionError("the skip hardly ran: {} redraws".format(len(late)))
+    for swing in (0.6, 4.0):
+        z, h, bci, bdy = _swing_deck(60.0, swing, 3600.0)
+        d = tempfile.mkdtemp(prefix="accqs_")
+        try:
+            par = _with_points(_deck(d, z, h, free="", sim=3600.0, dx=10.0,
+                                     extra=("theta 1", "saveint 60")), bci, bdy)
+            eq.run_par(par, backend="cpu", log=_quiet,
+                       levels=np.zeros(qtmesh.tiles_of(*z.shape), int))
+            top = float(_results(d)["max"][:, :21].max())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        if not top < 5.1:
+            raise AssertionError((swing, top))
+
+
+def test_boann_accq_dense_events_do_not_damp_a_resolved_wave():
+    """15.0.0: a long wave on a rising pool over cells of two sizes keeps its height with a rain knot
+    every 2 s, closer together than the step, as it does without."""
+    _need_cpu_build()
+    from test_boann_acc9 import _seiche_deck, _wave_left
+    got = []
+    for every in (0, 2):
+        z, h, rain, sim, period, height = _seiche_deck(every, 12, 32, 16, 64)
+        lev = np.zeros(qtmesh.tiles_of(*z.shape), int)
+        lev[:, 1] = 1
+        d = tempfile.mkdtemp(prefix="accqd_")
+        try:
+            par = _deck(d, z, h, free="", sim=float(sim), dx=90.0,
+                        extra=("theta 1", "saveint {}".format(round(period / 8)), "fpfric 0.0001",
+                               "rainfall run.rain"))
+            with open(os.path.join(d, "run.rain"), "w", encoding="utf-8") as f:
+                f.write(rain)
+            eq.run_par(par, backend="cpu", log=_quiet, levels=qtmesh.balance(lev))
+            got.append(_wave_left(os.path.join(d, "res"), height, 9))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    if not (got[0] > 0.8 and abs(got[1] - got[0]) < 0.05):
+        raise AssertionError(got)
 
 
 def test_boann_accq_volume_balances_on_four_levels():
@@ -417,6 +541,22 @@ def accq_gpu_vs_cpu(backend):
     if abs(sb["mass_error_m3"]) > 1e-4 * max(sb["injected_m3"], 1.0):
         raise AssertionError("volume error {}".format(sb["mass_error_m3"]))
     return worst, sa["steps"], sb["steps"]
+
+
+def test_boann_accq_float32_rain_keeps_its_volume():
+    """15.0.0: the quadtree ACC too adds all the rain in float32 (test_boann_acc9.py has the why)."""
+    _need_cpu_build()
+    from test_boann_acc9 import _rain_pool
+    z, h = _rain_pool(32, 32)
+    for extra, most in (((), 5e-4), (("losses scs", "cn 80"), 4e-3)):
+        d = tempfile.mkdtemp(prefix="accqr_")
+        try:
+            par = _deck(d, z, h, dx=90.0, sim=7200.0, rain=20.0, extra=("saveint 7",) + extra)
+            s = eq.run_par(par, backend="cpu32", log=_quiet)
+            assert abs(s["mass_error_m3"]) < most * s["rain_m3"], (
+                extra, s["mass_error_m3"], s["rain_m3"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def test_boann_accq_float32_build_matches_float64():

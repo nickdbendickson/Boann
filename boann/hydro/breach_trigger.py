@@ -210,7 +210,7 @@ class LevelTrigger:
         if math.isfinite(level) and level >= self.level:
             if self.since is None:
                 self.since = t
-            if t - self.since >= self.duration - 1e-9:
+            if t - self.since >= self.duration - 1e-9 * max(1.0, t):     # the run loops' tolerance
                 self.fired_at = t
                 return True
         else:

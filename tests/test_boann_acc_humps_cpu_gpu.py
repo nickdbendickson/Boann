@@ -2,23 +2,19 @@
 tools/validation/benchmarks/cases/humps_dambreak): why the float64 CPU engine and the float32
 GPU kernels (OpenCL, Metal) give different peak-depth grids on it, and what is held.
 
-The 2026-12-13 PC runs found ACC on this deck 0.111 m RMSE (largest 0.55 m) apart between the CPU
-and OpenCL, with every other solver and deck identical. It is not a kernel defect:
+Up to Boann 14.19.1 the two were 0.11 m RMSE (0.59 m at most) apart at theta 1, the Runner's ACC
+default, on every GPU and in the float32 C++ build of the same kernels alike: the scheme rang behind
+the front, and the ringing amplified round-off. Moving ONE cell of the float64 run by 1e-12 m gave
+0.07 to 0.12 m RMSE. Most of that ringing came from the changing time step. Since 15.0.0 the step is
+held (kernels_acc9.metal a9_step), and on the 2250-cell copy here
+- theta 1: 1e-12 m in one cell moves the peak depth by 0.4 to 9 mm RMSE by cell (13 cm at most)
+  and 1e-6 m by 15 mm; float32 is within 24 mm (13 cm at most) of float64. Better, not cured: the scheme has no
+  advection term and still overshoots behind such a front;
+- theta 0.7 (de Almeida et al. 2012): 1e-12 m moves nothing and float32 is within 4 mm (2 cm at most).
 
-- OpenCL on an Intel Arc is bit for bit the float32 C++ build of the same kernel source
-  (cpu_kernels_acc9_f32.cpp), so the GPU path adds nothing but float32 arithmetic.
-- At theta 1 (the Runner's ACC default: no weighting of the neighbouring discharges) the scheme
-  rings on the wet-dry front over the humps, and the ringing amplifies round-off: moving ONE cell
-  of the float64 run by 1e-12 m (a picometre, a thousand times below float32 round-off) gives the
-  same 0.11 m RMSE. The peak-depth grid of this deck is ill-conditioned at theta 1, not wrong.
-- With the weighting on (theta 0.7, de Almeida et al. 2012) the same deck is well conditioned and
-  float32 is within 1 mm RMSE (6 mm largest) of float64, and 1e-12 m moves nothing (the benchmark
-deck; the 2250-cell copy here: 1.3 mm and 14 mm).
-
-So the tests hold a tight float32-versus-float64 band where the problem is well conditioned, and
-for the Runner's theta 1 only what survives the amplification (volume, wet extent, a loose
-bound), and they pin the ill-conditioning itself so nobody tightens the theta 1 band on a CI that
-cannot hold it. Every test skips where its compiler or device is missing."""
+OpenCL gives the float32 C++ build's grids bit for bit (PoCL here; an Intel Arc up to 14.19.1).
+So the tests hold a tight float32-versus-float64 band at theta 0.7, a wider one at theta 1, and that
+round-off stays small. Every test skips where its compiler or device is missing."""
 import base64
 import os
 import shutil
@@ -124,7 +120,7 @@ def _volume_closed(stats):
 
 def test_acc_humps_well_conditioned_float32_matches_float64():
     """theta 0.7: float32 (the CPU build of the GPU kernels) is within 1 cm RMSE and 5 cm of
-    float64 on the peak depth (measured: 1.3 mm and 14 mm)."""
+    float64 on the peak depth (measured: 3.4 mm and 19 mm)."""
     need_cpu_build()
     h = Humps()
     try:
@@ -153,17 +149,19 @@ def test_acc_humps_well_conditioned_opencl_matches_float64():
         h.close()
 
 
-def test_acc_humps_theta1_amplifies_round_off():
-    """theta 1 (the Runner's default): a 1e-12 m change in one cell of the float64 run moves the
-    peak depth by 0.07 to 0.11 m RMSE, as much as float32 does. That ill-conditioning, not a
-    CPU/GPU difference, is why the theta 1 CPU and GPU grids differ here (0.11 m RMSE, 0.55 m
-    largest, measured). The same change at theta 0.7 moves nothing."""
+def test_acc_humps_theta1_keeps_round_off_small():
+    """A 1e-12 m change in one cell of the float64 run moves the peak depth by under 2 cm RMSE at
+    theta 1, the Runner's default (measured with 40 cells and sizes: 0.4 to 9 mm, 0.13 m at most in a
+    cell; 0.07 to 0.10 m up to 14.19.1, whose changing step set the front ringing), and by nothing at
+    theta 0.7."""
     need_cpu_build()
     h = Humps()
     try:
         a, _ = h.run("cpu", "f64")
-        p, _ = h.run("cpu", "bump", bump=1e-12)
-        assert _rmse(a, p) > 0.02, ("theta 1 no longer amplifies round-off", _rmse(a, p))
+        for k, bump in enumerate((1e-12, -1e-12)):
+            p, _ = h.run("cpu", "bump{}".format(k), bump=bump)
+            assert _rmse(a, p) < 0.02, ("theta 1 amplifies round-off again", bump, _rmse(a, p))
+            assert np.abs(a - p).max() < 0.25, (bump, np.abs(a - p).max())
         a7, _ = h.run("cpu", "f64_7", theta=0.7)
         p7, _ = h.run("cpu", "bump_7", theta=0.7, bump=1e-12)
         assert _rmse(a7, p7) < 1e-3, _rmse(a7, p7)
@@ -171,29 +169,31 @@ def test_acc_humps_theta1_amplifies_round_off():
         h.close()
 
 
-def test_acc_humps_theta1_float32_keeps_what_survives_amplification():
-    """theta 1: float32 and float64 keep the water (volume to 1e-6), the wet extent (under 3 % of
-    the cells wet in either differ, measured 0.2 %) and a peak-depth RMSE of the same order as
-    the amplification itself (under 0.3 m; measured 0.11 m, and 1e-12 m alone gives 0.07 to 0.11 m). Not
-    tighter: no float32 build, compiler or GPU can hold a grid this ill-conditioned."""
+def _theta1_band(a, b):
+    """What float32 and float64 share at theta 1 (measured: 0.024 m RMSE, 0.13 m at most, 0.05 % of
+    the wet cells; 0.11 m, 0.59 m and 0.2 % up to 14.19.1)."""
+    assert _rmse(a, b) < 0.08, _rmse(a, b)
+    assert np.abs(a - b).max() < 0.5, np.abs(a - b).max()
+    assert _wet_mismatch(a, b) < 0.01, _wet_mismatch(a, b)
+    assert abs(a.mean() - b.mean()) < 0.01 * a.mean(), (a.mean(), b.mean())
+
+
+def test_acc_humps_theta1_float32_matches_float64():
+    """theta 1: float32 and float64 keep the water (volume to 1e-6) and agree within the band above."""
     need_cpu_build()
     h = Humps()
     try:
         a, sa = h.run("cpu", "f64")
         b, sb = h.run("cpu32", "f32")
-        assert _rmse(a, b) < 0.3, _rmse(a, b)
-        assert np.abs(a - b).max() < 1.5, np.abs(a - b).max()
-        assert _wet_mismatch(a, b) < 0.03, _wet_mismatch(a, b)
-        assert abs(a.mean() - b.mean()) < 0.02 * a.mean()
+        _theta1_band(a, b)
         assert _volume_closed(sa) < 1e-9 and _volume_closed(sb) < 1e-6, (sa, sb)
     finally:
         h.close()
 
 
-def test_acc_humps_theta1_opencl_keeps_what_survives_amplification():
-    """The same bounds for OpenCL against float64, and against the float32 CPU build (which on an
-    Intel Arc it equals bit for bit; another GPU may fuse multiply-adds differently, so only the
-    same bounds are held)."""
+def test_acc_humps_theta1_opencl_matches_float64():
+    """The same band for OpenCL against float64, and against the float32 CPU build (another GPU may
+    fuse multiply-adds differently, so no equality is held)."""
     need_cpu_build()
     _opencl_device()
     h = Humps()
@@ -202,9 +202,7 @@ def test_acc_humps_theta1_opencl_keeps_what_survives_amplification():
         c, _ = h.run("cpu32", "f32")
         g, sg = h.run("opencl", "gpu")
         for ref in (a, c):
-            assert _rmse(ref, g) < 0.3, _rmse(ref, g)
-            assert np.abs(ref - g).max() < 1.5, np.abs(ref - g).max()
-            assert _wet_mismatch(ref, g) < 0.03, _wet_mismatch(ref, g)
+            _theta1_band(ref, g)
         assert _volume_closed(sg) < 1e-6, sg
     finally:
         h.close()

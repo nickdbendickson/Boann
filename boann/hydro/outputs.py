@@ -672,6 +672,7 @@ class NetcdfFrames(object):
 # start_volume_m3 is the NIT engine's name for initial_volume_m3; an engine reports one or the
 # other, never both, so summing both is safe.
 WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3")
+RAIN_ERROR = 0.05        # a volume error over this share of the rain is named (manifest_warnings)
 
 
 def water_budget_m3(stats):
@@ -1119,6 +1120,22 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     elif mass_pct is not None and abs(mass_pct) > 1.0:
         w.append("cumulative volume error {:.2f}% is over 1%".format(mass_pct))
     held = water_budget_m3(stats)
+    # against the rain too (15.0.0): a day's rain lost whole on a deep reservoir is a small part of all
+    # the water it holds, and its level is then what the run got wrong. An error under 0.01 % of the
+    # water, 2 mm on 20 m, is not named; where the rain is most of the water, the warning above does it.
+    # With losses the share is of all the rain that fell: the little they leave is no measure of a
+    # solver's ordinary error, and where they leave under 0.01 % of the water none of it is the rain's
+    net = float(stats.get("rain_m3") or 0.0)
+    rain = max(net, float(stats.get("rain_gross_m3") or 0.0))
+    err = float(stats.get("mass_error_m3") or 0.0) if 1e-4 * held < net < 0.5 * held else 0.0
+    if abs(err) > max(RAIN_ERROR * rain, 1e-4 * held):
+        w.append("the grid holds {:.4g} m3 {} than the run's inflow, outflow and rain account for, {:.0f}% of "
+                 "the {:.4g} m3 of rain that fell: levels and depths can be too {}".format(
+                     abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / rain, rain,
+                     "low" if err < 0.0 else "high"))
+        if stats.get("scheme") in ("fv", "fv2", "dg2", "fvq"):
+            w[-1] += (". The finite-volume solvers compute in float32 and round a light rain away, or up, "
+                      "most of all on deep water: use acc or nit for rain on a reservoir")
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")
