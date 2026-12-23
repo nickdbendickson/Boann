@@ -142,6 +142,20 @@ inline float mf_vel(float hq, float hh) {
     return (hh > MF_HVEL) ? hq / hh : 0.0f;
 }
 
+// h + d with what the rounding leaves over kept for the cell's next sum (Boann 16.0.0; ACC's a9_add). left:
+// vmax's third grid, allocated when it rains; a run without rain keeps the plain sums below bit for bit. A
+// step adds a few micrometres of rain to metres of water, and at a constant step a cell rounds the same sum
+// the same way each time, so rain was lost whole, or made. d carries all the step puts into the cell: the
+// rain, the flow through its faces and its sources. What is left over is at most half the spacing of float32
+// numbers at the depth, and exact (the two-sum of Knuth 1969).
+inline float mf_add(device float* left, float h, float d) {
+    float y = left[0] + d;
+    float sum = h + y;
+    float b = sum - h;
+    left[0] = (h - (sum - b)) + (y - b);
+    return sum;
+}
+
 inline float mf_mm(float a, float b) {          // minmod
     return (a * b <= 0.0f) ? 0.0f : ((fabs(a) < fabs(b)) ? a : b);
 }
@@ -1040,10 +1054,12 @@ kernel void k_cont_fvq(MF_ARGS_FVQ) {
                                  - qt_side(fmr, cface, flen, n0, n1, len)));
         float h0 = h[i];
         float hn;
-        if (p.rain == 2u) {
-            // rainfall losses: the leaf's share of the rain; the plain expression below is kept
-            // as it was so a run without losses is computed exactly as before
-            hn = h0 + dh + src[i] * dt / (len * len) + sf[S_RAIN] * dt * n2[p.nc + i];
+        if (p.rain != 0u) {
+            // the rain, with losses the leaf's share of it; the plain expression below is kept as
+            // it was so a run without rain is computed exactly as before
+            float rd = sf[S_RAIN] * dt;
+            rd = p.rain == 2u ? rd * n2[p.nc + i] : rd;
+            hn = mf_add(vmax + 2u * p.nc + i, h0, dh + src[i] * dt / (len * len) + rd);
         } else {
             hn = h0 + dh + src[i] * dt / (len * len) + sf[S_RAIN] * dt;
         }
@@ -1058,6 +1074,9 @@ kernel void k_cont_fvq(MF_ARGS_FVQ) {
         }
         if (hn <= 0.0f) {
             clip = -hn * len * len;
+            if (p.rain != 0u) {
+                vmax[2u * p.nc + i] = 0.0f;        // an empty cell has nothing left over
+            }
             hn = 0.0f;
             hun = 0.0f;
             hvn = 0.0f;

@@ -595,23 +595,36 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   one `lossint` is a few micrometres, and on 150 m of water 10 and 15 mm of it came to 0, on 70 m 44 mm
   to 17 (ACC). Each cell is now owed what has not landed, and gets it with the next interval's: 1 to
   12.5 mm/h on 5 to 300 m come back to 0.02 mm in ACC, `accq` and NIT, and FV1 no longer loses it on deep water.
-  *Not cured in the finite-volume solvers.* FV1, FV2, DG2 and `fvq` compute in float32 on every backend, the
-  CPU included, and still lose rain on deep water, or make it, as in 14.19.1, and not only a light one. What a
-  flat closed pool gained of half an hour's rain, on cells of 10, 30 and 90 m (FV2 and `fvq` as FV1):
+  *The finite-volume solvers (Boann 16.0.0).* FV1, FV2, DG2 and `fvq` compute in float32 on every backend, the
+  CPU included, and up to 15.0.0 lost rain on deep water, or made it, and not only a light one. What a flat
+  closed pool gained of half an hour's rain then, on cells of 10, 30 and 90 m (FV2 and `fvq` as FV1):
 
-  | Rain | FV1 | DG2 |
-  |---|---|---|
-  | 2 mm/h on 5 m of water | 134, 89, 104 % | 180, 120, 100 % |
-  | 5 mm/h on 20 m | 0, 143, 95 % | 0, 192, 128 % |
-  | 20 mm/h on 70 m | 0, 0, 89 % | 0, 0, 120 % |
-  | 100 mm/h on 70 m | 160, 107, 107 % | 0, 72, 96 % |
-  | 100 mm/h on 90 m | 181, 121, 101 % | 0, 82, 109 % |
+  | Rain | FV1, 15.0.0 | DG2, 15.0.0 | all four, 16.0.0 |
+  |---|---|---|---|
+  | 2 mm/h on 5 m of water | 134, 89, 104 % | 180, 120, 100 % | 100.0 % |
+  | 5 mm/h on 20 m | 0, 143, 95 % | 0, 192, 128 % | 100.0 % |
+  | 20 mm/h on 70 m | 0, 0, 89 % | 0, 0, 120 % | 100.0 % |
+  | 100 mm/h on 70 m | 160, 107, 107 % | 0, 72, 96 % | 100.0 % |
+  | 100 mm/h on 90 m | 181, 121, 101 % | 0, 82, 109 % | 100.0 % |
 
-  Of 300 mm in a day the 90 m deep reservoir rose 0 m on 30 m cells in FV1 and DG2; on 90 m cells 0 m in DG2 and
-  0.48 m in FV1, FV2 and `fvq`. For rain on a reservoir use ACC or NIT, which gained all of it in every
-  case here. `run.json` and the console now warn where the volume error is over 5 % of the rain (and over
-  0.01 % of all the water: 9 mm on 90 m). They cannot where the pool is a small part of a grid whose other
-  cells keep their rain.
+  Of 300 mm in a day the 90 m deep reservoir rose 0 m on 30 m cells in FV1 and DG2; it now rises 0.300 m in all
+  four, on 30 and 90 m cells, and a breach waiting on `trigger_level_m` fires. In a run where rain falls each
+  cell keeps what rounding leaves over of its depth and adds it at the next step (`mf_add`; `mf_add_rk` through
+  FV2's and DG2's two stages): rain, its share under `losses`, the flow between cells and inflows alike. On
+  still pools 0 to 300 m deep, cells of 2 to 90 m and 1 to 200 mm/h for up to half an hour, with and without losses
+  and run-on, the CPU build and OpenCL were off by no more than half the spacing of float32 numbers a cell
+  (4 micrometres at 70 m), which a cell still keeps when the run ends, and 0.1 % of the rain. The runoff of a pool's
+  banks, of which FV1 lost up to 94 %, and an inflow while it rains are kept too. On ordinary rain decks peak
+  depths move by under 1 mm and speeds by up to 0.001 m/s. It takes one more number a cell in FV1 and `fvq`, two
+  in FV2 and DG2 (2 to 9 % of the grids' memory), and no run time that could be measured. Restart files hold them.
+  *Without rain* these four compute as before, bit for bit, and so *still lose a small inflow, or thin runoff,
+  into deep water*. FV1 kept, of an hour's inflow at one cell of a closed lake of 3.2 km2 (90 m cells): of
+  0.1 m3/s 5 % at 20 m and none at 70 m; of 1 m3/s 95 % at 20 m, 2 % at 70 m and 1 % at 150 m; of 10 m3/s 101, 105
+  and 72 %. FV2 kept 62 % of 1 m3/s at 20 m and 2 % of 10 m3/s at 150 m. The `.mass` file shows the volume error;
+  nothing else warns unless it is over 1 % of the water. Use ACC for these.
+  `run.json` and the console warn where the volume error is over 5 % of the rain (and over 0.01 % of all the
+  water: 9 mm on 90 m), in any solver. They cannot where the pool is a small part of a grid whose other cells
+  keep their rain.
   *NIT in float32* also keeps its clock to the time the steps add up to: it rounded each constant step the
   same way and ran up to 1.6 % fast or slow over days, and an inflow's volume with it (now under 0.001 %
   over 72 h). And it lands on snapshots and a `sim_time` float32 cannot hold exactly, 600.1 s say, where
@@ -886,8 +899,9 @@ the area to float32 rounding and is FV1's volume bit for bit; on the 200 m kinem
 1 % DG2 drains 0.952 / 0.928 of the rain against FV1's 0.955 / 0.930 and the exact kinematic plane's
 0.964 / 0.942, its peak depths within 2 mm of FV1's; a zero rain writes the same files as none; a
 rain run with losses resumes from a restart bit for bit; the losses and return-flow tests pass on
-DG2. A deck without rain runs as before on FV1, FV2 and DG2 (byte-identical to 14.7.0). FV2 and
-sub-grid FV still stop with a message on a rain deck.
+DG2. Since 16.0.0 rain on deep water is kept (see "Rain and inflow in float32"). A deck without rain
+runs as before on FV1, FV2 and DG2 (byte-identical to 14.7.0). FV2 and sub-grid FV still stop with a
+message on a rain deck.
 
 ## Ice cover, depth-varying n and DG2 eddy viscosity (Boann 14.6.0)
 

@@ -60,7 +60,8 @@ from . import qtmesh
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing on a quadtree (HLLC finite volume, block quadtree)"
-VERSION = "0.8.1"     # 0.8.1 (Boann 14.14.1): reports runon_subgrid (see engine_accq 1.4.1) and initial_volume_m3, so post_run never has to infer the starting volume from the first .mass row; no computed result moves. 0.8.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 0.7.0 (Boann 14.0.0): the uniform FV1's FREE edge (results move at FREE edges). 0.6.0 (Boann 13.9.0): bridges. 0.5.0 (Boann 13.8.0): rainfall losses. 0.4.0 (Boann 13.7.0): dry-tile skip. 0.3.0 (Boann 13.6.0): in-terrain breach. 0.2.0 (Boann 12.4.0): culvert links. 0.1.0 (Boann 12.1.0): first quadtree FV1 (CPU, Metal, OpenCL)
+VERSION = "0.9.0"    # 0.9.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.
+# was: VERSION = "0.8.1"     # 0.8.1 (Boann 14.14.1): reports runon_subgrid (see engine_accq 1.4.1) and initial_volume_m3, so post_run never has to infer the starting volume from the first .mass row; no computed result moves. 0.8.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 0.7.0 (Boann 14.0.0): the uniform FV1's FREE edge (results move at FREE edges). 0.6.0 (Boann 13.9.0): bridges. 0.5.0 (Boann 13.8.0): rainfall losses. 0.4.0 (Boann 13.7.0): dry-tile skip. 0.3.0 (Boann 13.6.0): in-terrain breach. 0.2.0 (Boann 12.4.0): culvert links. 0.1.0 (Boann 12.1.0): first quadtree FV1 (CPU, Metal, OpenCL)
 G = bl.G
 DRY_M = bl.DRY_M
 NODATA = bl.NODATA
@@ -249,7 +250,8 @@ class Engine:
         a = self.a = backend.allocate(be.fvq_buffer_layout(
             nc, nf, m.cface.size, len(d.src_cells), len(self.series), n_values,
             n_culv_src=len(cpack[0]) if cpack else 0,
-            n_cblock=csize + bblock.size, nt=self.nt, loss=self.loss))
+            n_cblock=csize + bblock.size, nt=self.nt, loss=self.loss,
+            rain=mfe.rains(d)))
         if bblock.size:
             a["ser_q"][n_values + csize:n_values + csize + bblock.size] = bblock
         a["z"][:] = m.z - self.zref
@@ -320,7 +322,7 @@ class Engine:
         p.n_src, p.n_series = len(d.src_cells), len(d.series)
         p.dx, p.dt0, p.alpha, p.g = d.dx, d.dt0, d.cfl, G
         p.dry, p.arr_depth = DRY_M, d.arr_depth
-        p.rain = int(d.rain is not None)
+        p.rain = int(mfe.rains(d))
         p.n_culv = len(self.culverts)
         if bblock.size:
             p.n_bface, p.bbase = bblock.size // brg.BLOCK, n_values + csize
@@ -328,7 +330,7 @@ class Engine:
         self.area = (m.size.astype(np.float64) * d.dx) ** 2
         self.rain_area = float(self.area.sum())
         self.gross_area = self.rain_area
-        if self.loss:
+        if self.loss and p.rain:
             p.rain = 2                    # rain x each leaf's share (kernels_fvq.metal)
         self.scheme = "fvq"
 
@@ -711,7 +713,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         f = m.to_fine(np.asarray(v, np.float64), fill)
         return np.where(coarse & ~wet, fill, f)
     vmax = spread(a["vmax"][:nc], 0.0)
-    dv = spread(a["vmax"][nc:], 0.0)
+    dv = spread(a["vmax"][nc:2 * nc], 0.0)
     arrival = spread(a["arr"], NODATA)
     arrival = np.where(coarse & (hmax <= d.arr_depth), NODATA, arrival)
     tmax = spread(a["tmax"], NODATA)

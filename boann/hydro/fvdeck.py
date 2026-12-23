@@ -442,6 +442,12 @@ def refuse_levels(deck, engine):
             "does not support yet. Use Boann ACC, FV1, FV2 or DG2.".format(engine))
 
 
+def rains(deck):
+    """Whether any rain (or melt) falls in the run. Where none does, a series of zeros say, the kernels run
+    as without a rain file, so the results are the same (Boann 16.0.0; Params.rain 0)."""
+    return deck.rain is not None and any(float(v) > 0.0 for v in deck.rain[1])
+
+
 def refuse_rain(deck, engine):
     """Sub-grid FV and the quadtree solvers do not add rainfall yet (ACC, NIT, FV1, FV2 and DG2 do):
     stop rather than silently drop it."""

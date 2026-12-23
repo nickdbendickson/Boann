@@ -133,7 +133,7 @@ def _wl_counts(ny, nx, n_src, n_wl):
 
 
 def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                     loss=False, ndep=False):
+                     loss=False, ndep=False, rain=False):
     """[(name, dtype, count)] in the order of kernels_fv.metal's buffer indices 0..27.
     fxs / fys are the normal momentum flux + bed term seen by the face's + side cell (Boann 8.9.0,
     Xia et al. 2017 surface reconstruction: fxhu / fyhv carry the - side's), one float per face;
@@ -142,7 +142,8 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
     water-level faces in s_cell (plus one header word), one float each at the end of src, and the
     culvert block (n_cblock floats) after the series values in ser_q. loss (FV1 rainfall losses,
     Params.rain = 2): n2 carries a second grid, each cell's share of the rain (losses.py). ndep
-    (Boann 14.6.0): five more grids, the depth-varying n curves (roughness.kernel_grids)."""
+    (Boann 14.6.0): five more grids, the depth-varying n curves (roughness.kernel_grids). rain
+    (Boann 16.0.0): vmax carries a third grid, what rounding left over of each depth (mf_add)."""
     cells = ny * nx
     ndep_cells = 5 * cells if ndep else 0
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
@@ -153,7 +154,7 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
     f, u = np.float32, np.uint32
     return [("z", f, cells), ("n2", f, cells * (2 if loss else 1) + ndep_cells), ("h", f, cells),
             ("hu", f, cells), ("hv", f, cells), ("src", f, nsrcb), ("hmax", f, cells), ("tmax", f, cells),
-            ("arr", f, cells), ("vmax", f, 2 * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:) peak depth x speed
+            ("arr", f, cells), ("vmax", f, (3 if rain else 2) * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:2 cells) peak depth x speed; then the leftovers (rain)
             ("s_cell", u, n_src), ("s_series", u, n_src), ("ser_off", u, n_series + 1),
             ("ser_t", f, n_values), ("ser_q", f, n_values + n_cblock), ("cursor", u, n_series),
             ("st", u, S_WORDS), ("fxh", f, xf), ("fxhu", f, xf), ("fxhv", f, xf),
@@ -163,7 +164,7 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
 
 
 def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                      split=False, loss=False):
+                      split=False, loss=False, rain=False):
     """[(name, dtype, count)] in the order of kernels_fv2.metal's buffer indices 0..29: the FV1
     layout without its tile buffers (0..23), the previous-step state h0/hu0/hv0 and the
     stage-start depth hs, then tseed/ton. Params is bound at 30 (30 buffers + Params = 31 slots,
@@ -174,10 +175,13 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     (bridges, breaklines and structures, Boann 14.10.0): hs carries one more float per x face then
     per y face past the cells, the + side's normal momentum surplus at a capped bridge or
     structure face (kernels_fv2.metal mf_fsplit). loss (rainfall losses, Boann 14.10.0): n2
-    carries FV1's second grid, each cell's share of the rain (Params.rain 2)."""
+    carries FV1's second grid, each cell's share of the rain (Params.rain 2). rain (Boann 16.0.0):
+    vmax carries a third and a fourth grid, what rounding left over of the depth in h and of the
+    one in h0 (mf_add_rk)."""
     cells = ny * nx
     f, u = np.float32, np.uint32
-    base = [b for b in fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl,
+    base = [("vmax", f, (4 if rain else 2) * cells) if b[0] == "vmax" else b
+            for b in fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl,
                                         n_culv_src=n_culv_src, n_cblock=n_cblock, loss=loss)
             if b[0] not in ("tseed", "ton", "fxs", "fys")]
     nhs = cells + (ny * (nx + 1) + (ny + 1) * nx if split else 0)
@@ -186,7 +190,7 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
 
 
 def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                      loss=False, ndep=False):
+                      loss=False, ndep=False, rain=False):
     """[(name, dtype, count)] in the order of kernels_dg2.metal's buffer indices 0..29. The three
     conserved variables (Uh, Uhu, Uhv) and their previous-step RK2 copy (Uh0, Uhu0, Uhv0) are stored
     packed, three modal coefficients per cell (3*cells floats): [3 i + 0] element average, [3 i + 1]
@@ -199,7 +203,8 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     in ser_q; without them the layout is the one before. loss (Boann 14.8.0, rainfall losses,
     Params.rain = 2): n2 carries a second grid, each cell's share of the rain, as FV1's. ndep
     (Boann 14.6.0): five more grids after those, the depth-varying n curves
-    (roughness.kernel_grids)."""
+    (roughness.kernel_grids). rain (Boann 16.0.0): vmax carries FV2's two grids of leftovers, of
+    the averages in Uh and Uh0."""
     cells = ny * nx
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
     if n_culv_src:
@@ -211,7 +216,7 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     return [("z", f, cells), ("n2", f, cells * n2_grids), ("Uh", f, 3 * cells),
             ("Uhu", f, 3 * cells),
             ("Uhv", f, 3 * cells), ("src", f, nsrcb), ("hmax", f, cells), ("tmax", f, cells),
-            ("arr", f, cells), ("vmax", f, 2 * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:) peak depth x speed
+            ("arr", f, cells), ("vmax", f, (4 if rain else 2) * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:2 cells) peak depth x speed; then the leftovers (rain)
             ("s_cell", u, n_src), ("s_series", u, n_src), ("ser_off", u, n_series + 1),
             ("ser_t", f, n_values), ("ser_q", f, n_values + n_cblock), ("cursor", u, n_series),
             ("st", u, S_WORDS), ("fxh", f, xf), ("fxhu", f, xf), ("fxhv", f, xf),
@@ -346,12 +351,13 @@ class FvqParams(ctypes.Structure):
 
 
 def fvq_buffer_layout(nc, nf, nside, n_src, n_series, n_values, n_culv_src=0, n_cblock=0,
-                      nt=1, loss=False):
+                      nt=1, loss=False, rain=False):
     """[(name, dtype, count)] in the order of kernels_fvq.metal's buffer indices 0..29 (Params
     at 30, Metal's last buffer slot). Dry-tile skip (Boann 13.7.0): tsk = 2 nt + nc words, the
     tiles' run and held-water flags, then each cell's tile (tsk_cells). Cells nc, faces nf,
     cell-side list entries nside. loss: n2 carries a second list, each leaf's rainfall factor
-    (Params.rain 2). Culverts (Boann 12.4.0): n_culv_src
+    (Params.rain 2). rain (Boann 16.0.0): vmax carries a third list, what rounding left over of
+    each depth (mf_add). Culverts (Boann 12.4.0): n_culv_src
     entries after the point sources and one header word in s_cell, one float each after the
     cells in src; their block (n_cblock floats) after the series values in ser_q."""
     f, u = np.float32, np.uint32
@@ -359,7 +365,7 @@ def fvq_buffer_layout(nc, nf, nside, n_src, n_series, n_values, n_culv_src=0, n_
     return [("z", f, nc), ("n2", f, nc * (2 if loss else 1)), ("h", f, nc), ("hu", f, nc),
             ("hv", f, nc),
             ("src", f, nc + n_culv_src), ("hmax", f, nc), ("tmax", f, nc), ("arr", f, nc),
-            ("vmax", f, 2 * nc), ("cs", f, nc), ("s_cell", u, n_src + n_ce),
+            ("vmax", f, (3 if rain else 2) * nc), ("cs", f, nc), ("s_cell", u, n_src + n_ce),
             ("s_series", u, n_src), ("ser_off", u, n_series + 1), ("ser_t", f, n_values),
             ("ser_q", f, n_values + n_cblock),
             ("cursor", u, n_series), ("st", u, S_WORDS), ("fh", f, nf), ("fml", f, nf),

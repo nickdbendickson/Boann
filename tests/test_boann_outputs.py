@@ -280,9 +280,9 @@ def test_boann_a_volume_error_is_held_against_the_rain_too():
         return [w for w in o.manifest_warnings(st, 100.0 * err / (start + rain), None) if "of rain" in w]
     lost = named(-720.0, 720.0, 1296000.0)
     assert len(lost) == 1 and "720 m3 less" in lost[0] and "100% of the 720 m3" in lost[0], lost
-    assert "too low" in lost[0] and "use acc or nit" in lost[0], lost
+    assert "too low" in lost[0], lost
     made = named(300.0, 720.0, 1296000.0, scheme="nit")
-    assert len(made) == 1 and "more" in made[0] and "too high" in made[0] and "acc or nit" not in made[0], made
+    assert len(made) == 1 and "more" in made[0] and "too high" in made[0], made
     assert not named(-30.0, 720.0, 100000.0)                 # 4 % of the rain
     assert not named(-100.0, 720.0, 1296000.0)               # 0.008 % of the water
     assert not named(-0.8, 0.0, 1000.0) and not named(-60.0, 720.0, 0.0)
@@ -294,9 +294,10 @@ def test_boann_a_volume_error_is_held_against_the_rain_too():
     assert not o.manifest_warnings({"initial_volume_m3": 5.0, "injected_m3": 0.0}, 0.0, "EPSG:26914")
 
 
-def test_boann_run_json_names_a_storm_a_solver_lost():
-    """15.0.0: a run says so in run.json where the grid did not gain its rain: 20 mm/h for half an hour on a
-    pool 70 m deep, lost whole by the finite-volume solvers' float32; ACC gains it all and says nothing."""
+def test_boann_run_json_names_no_storm_every_solver_keeps():
+    """20 mm/h for half an hour on a pool 70 m deep: every solver gains it all (16.0.0; the finite-volume ones
+    lost it whole in 15.0.0, and run.json said so), and run.json has nothing to say. That it speaks where rain
+    is lost is the test above."""
     _need_cpu_build()
     from boann.hydro import cli
     for solver in ("fv", "fv2", "dg2", "fvq", "acc"):
@@ -317,7 +318,7 @@ def test_boann_run_json_names_a_storm_a_solver_lost():
             with open(os.path.join(tmp, "results", "run_run.json")) as f:
                 said = [w for w in json.load(f)["warnings"] if "of rain" in w]
             off = abs(s["mass_error_m3"]) / s["rain_m3"]
-            assert bool(said) == (off > 0.05) == (solver != "acc"), (solver, off, said)
+            assert not said and off < 0.005, (solver, off, said)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

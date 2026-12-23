@@ -214,6 +214,33 @@ inline float mf_vel(float hq, float hh) {
     return (hh > MF_HVEL) ? hq / hh : 0.0f;
 }
 
+// h + d with what the rounding leaves over kept for the cell's next sum (Boann 16.0.0; ACC's a9_add). left:
+// vmax's third grid, allocated when it rains; a run without rain keeps the plain sums below bit for bit. A
+// step adds a few micrometres of rain to metres of water, and at a constant step a cell rounds the same sum
+// the same way each time, so rain was lost whole, or made. d carries all the step puts into the cell: the
+// rain, the flow through its faces and its sources. What is left over is at most half the spacing of float32
+// numbers at the depth, and exact (the two-sum of Knuth 1969).
+inline float mf_add(device float* left, float h, float d) {
+    float y = left[0] + d;
+    float sum = h + y;
+    float b = sum - h;
+    left[0] = (h - (sum - b)) + (y - b);
+    return sum;
+}
+
+// the same through an SSP-RK2 step, U^{n+1} = 1/2 U^n + 1/2 (U* + dt L(U*)): each stage's depth is off the
+// true one by what its rounding left over (e^n and e*), so the blend is h^n + 1/2 ((h* - h^n) + d + e^n + e*).
+// left: vmax's third grid (e of the state in h) and, cells further on, its fourth (e^n, kept at the predictor).
+inline float mf_add_rk(device float* left, uint cells, uint stage, float hn, float hs, float d) {
+    if (stage == 0u) {
+        left[cells] = left[0];
+        return mf_add(left, hs, d);
+    }
+    float y = 0.5f * (((hs - hn) + d) + (left[cells] + left[0]));
+    left[0] = 0.0f;
+    return mf_add(left, hn, y);
+}
+
 inline float mf_minmod(float a, float b) {
     if (a > 0.0f && b > 0.0f) { return fmin(a, b); }
     if (a < 0.0f && b < 0.0f) { return fmax(a, b); }
@@ -1908,6 +1935,7 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
     // corrector then moved water at many times the steady speed and the sheet settled 35-90 % too
     // shallow. A steady uniform sheet is a fixed point of each stage.
     float sh0 = h0 + dh0 + srcterm, shu0 = hu0 + dhu0, shv0 = hv0 + dhv0;
+    float hR = 0.0f;                 // with rain: this stage's average depth, its rounding kept (mf_add_rk)
     if (p.rain != 0u) {
         // rainfall (Boann 14.8.0): a rate constant over the cell, so it projects onto the element
         // average only (its slope moments are 0), like a point source or a culvert outlet; added at
@@ -1915,6 +1943,7 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
         // Without rain sh0 stays the expression above, so a deck without rain runs as before.
         float rd = p.rain == 2u ? sf[S_RAIN] * dt * n2[nx * ny + i] : sf[S_RAIN] * dt;
         sh0 = h0 + dh0 + srcterm + rd;
+        hR = mf_add_rk(vmax + 2u * mf_cells(p) + i, mf_cells(p), stage, Uh0[j], h0, dh0 + srcterm + rd);
     }
     float shx = hx + dhx, shux = ux + dhux, shvx = vx + dhvx;
     float shy = hy + dhy, shuy = uy + dhuy, shvy = vy + dhvy;
@@ -1959,11 +1988,11 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
     }
     float nhu0, nhv0, nhx, nhux, nhvx, nhy, nhuy, nhvy;
     if (stage == 0u) {
-        nh0 = sh0;  nhu0 = shu0;  nhv0 = shv0;
+        nh0 = p.rain != 0u ? hR : sh0;  nhu0 = shu0;  nhv0 = shv0;
         nhx = shx;  nhux = shux;  nhvx = shvx;
         nhy = shy;  nhuy = shuy;  nhvy = shvy;
     } else {
-        nh0  = 0.5f * (Uh0[j]       + sh0);
+        nh0  = p.rain != 0u ? hR : 0.5f * (Uh0[j] + sh0);
         nhu0 = 0.5f * (Uhu0[j]      + shu0);
         nhv0 = 0.5f * (Uhv0[j]      + shv0);
         nhx  = 0.5f * (Uh0[j + 1u]  + shx);
@@ -1984,6 +2013,9 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
 
     if (nh0 <= 0.0f) {               // positivity: a dry element average is first order and still
         clip = -nh0 * dx * dx;
+        if (p.rain != 0u) {
+            vmax[2u * mf_cells(p) + i] = 0.0f;     // an empty cell has nothing left over
+        }
         nh0 = 0.0f;
         nhu0 = 0.0f; nhv0 = 0.0f;
         nhx = 0.0f; nhux = 0.0f; nhvx = 0.0f;

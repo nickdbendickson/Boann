@@ -1133,9 +1133,6 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                  "the {:.4g} m3 of rain that fell: levels and depths can be too {}".format(
                      abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / rain, rain,
                      "low" if err < 0.0 else "high"))
-        if stats.get("scheme") in ("fv", "fv2", "dg2", "fvq"):
-            w[-1] += (". The finite-volume solvers compute in float32 and round a light rain away, or up, "
-                      "most of all on deep water: use acc or nit for rain on a reservoir")
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")

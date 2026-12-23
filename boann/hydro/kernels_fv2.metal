@@ -190,6 +190,33 @@ inline float mf_vel(float hq, float hh) {
     return (hh > MF_HVEL) ? hq / hh : 0.0f;
 }
 
+// h + d with what the rounding leaves over kept for the cell's next sum (Boann 16.0.0; ACC's a9_add). left:
+// vmax's third grid, allocated when it rains; a run without rain keeps the plain sums below bit for bit. A
+// step adds a few micrometres of rain to metres of water, and at a constant step a cell rounds the same sum
+// the same way each time, so rain was lost whole, or made. d carries all the step puts into the cell: the
+// rain, the flow through its faces and its sources. What is left over is at most half the spacing of float32
+// numbers at the depth, and exact (the two-sum of Knuth 1969).
+inline float mf_add(device float* left, float h, float d) {
+    float y = left[0] + d;
+    float sum = h + y;
+    float b = sum - h;
+    left[0] = (h - (sum - b)) + (y - b);
+    return sum;
+}
+
+// the same through an SSP-RK2 step, U^{n+1} = 1/2 U^n + 1/2 (U* + dt L(U*)): each stage's depth is off the
+// true one by what its rounding left over (e^n and e*), so the blend is h^n + 1/2 ((h* - h^n) + d + e^n + e*).
+// left: vmax's third grid (e of the state in h) and, cells further on, its fourth (e^n, kept at the predictor).
+inline float mf_add_rk(device float* left, uint cells, uint stage, float hn, float hs, float d) {
+    if (stage == 0u) {
+        left[cells] = left[0];
+        return mf_add(left, hs, d);
+    }
+    float y = 0.5f * (((hs - hn) + d) + (left[cells] + left[0]));
+    left[0] = 0.0f;
+    return mf_add(left, hn, y);
+}
+
 // minmod of two slopes: 0 if they disagree in sign, else the one of smaller magnitude. TVD.
 inline float mf_minmod(float a, float b) {
     if (a > 0.0f && b > 0.0f) {
@@ -1649,10 +1676,13 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
         huSt *= f;
         hvSt *= f;
     }
+    float hR = 0.0f;                 // with rain: this stage's depth, its rounding kept (mf_add_rk)
     if (p.rain != 0u) {
         // rainfall on every valid cell, wet or dry (FV1's; p.rain 2: the cell's share, losses.py)
         float rd = sf[S_RAIN] * dt;
-        hSt += p.rain == 2u ? rd * n2[mf_cells(p) + i] : rd;
+        rd = p.rain == 2u ? rd * n2[mf_cells(p) + i] : rd;
+        hSt += rd;
+        hR = mf_add_rk(vmax + 2u * mf_cells(p) + i, mf_cells(p), stage, h0[i], h0c, dh + srcterm + rd);
     }
     if (hSt > MF_HVEL) {
         float un = mf_vel(huSt, hSt);
@@ -1692,11 +1722,11 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
     }
     float huL, hvL;
     if (stage == 0u) {               // predictor: U* = F(U^n + dt L(U^n) + source)
-        hL = hSt;
+        hL = p.rain != 0u ? hR : hSt;
         huL = huSt;
         hvL = hvSt;
     } else {                         // corrector: U^{n+1} = 1/2 U^n + 1/2 F(U* + dt L(U*) + source)
-        hL = 0.5f * (h0[i] + hSt);
+        hL = p.rain != 0u ? hR : 0.5f * (h0[i] + hSt);
         huL = 0.5f * (hu0[i] + huSt);
         hvL = 0.5f * (hv0[i] + hvSt);
         if (hSt <= MF_HVEL && hL > MF_HVEL) {   // overdrawn stage: retard the blend instead
@@ -1714,6 +1744,9 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
 
     if (hL <= 0.0f) {
         clip = -hL * dx * dx;
+        if (p.rain != 0u) {
+            vmax[2u * mf_cells(p) + i] = 0.0f;     // an empty cell has nothing left over
+        }
         hL = 0.0f;
         huL = 0.0f;
         hvL = 0.0f;
