@@ -551,7 +551,8 @@ def _parser():
                         "subli is a deprecated alias of nit")
     r.add_argument("--backend", "-b", default=os.environ.get("DAMSAFETY_MF_BACKEND") or None,
                    choices=("auto", "metal", "cpu", "opencl"),
-                   help="auto (Apple GPU when there is one, else the CPU build), metal, cpu, or opencl")
+                   help="auto (an Apple GPU, or on Windows an Intel Arc, when there is one, "
+                        "else the CPU build), metal, cpu, or opencl")
     r.add_argument("--no-limiter", action="store_true",
                    help="dg2 only: the raw, unlimited scheme (same as 'nolimitslopes' in the .par)")
     r.add_argument("--progress", "-v", action="store_true", help="print the simulated time")

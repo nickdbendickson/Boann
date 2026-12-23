@@ -42,7 +42,8 @@ from . import deckwords
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC (local inertial)"
-VERSION = "14.6.0"   # 14.6.0: ice cover (ice.py) and depth-varying n (roughness.py, k_ndep), off by default; 14.3.0: face structures (weirs, roads, gates; pumps on the culvert link; structure.py); 13.3.0: run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 13.0.0: friction on the new discharge (thin-sheet pulses); 11.2.0: rainfall losses (losses.py; off by default); 11.1.0: breaklines (crest faces); 11.0.0: bridge cap on the upstream energy level; 10.8.0: bridges
+VERSION = "14.7.0"    # 14.7.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py), off by default: without it every result is bit for bit as before.
+# was: VERSION = "14.6.0"   # 14.6.0: ice cover (ice.py) and depth-varying n (roughness.py, k_ndep), off by default; 14.3.0: face structures (weirs, roads, gates; pumps on the culvert link; structure.py); 13.3.0: run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 13.0.0: friction on the new discharge (thin-sheet pulses); 11.2.0: rainfall losses (losses.py; off by default); 11.1.0: breaklines (crest faces); 11.0.0: bridge cap on the upstream energy level; 10.8.0: bridges
 
 G = 9.81                 # spec constant g
 H_DRY = 1.0e-3
@@ -578,8 +579,11 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     bk = ab.make(backend, log=say)
     try:
         return _run(d, bk, progress, cancel, say)
+    except ab.be.AutoGPUError as e:
+        say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
+    return run_par(par_path, progress, cancel, log, "cpu")
 
 
 def _run(d, bk, progress, cancel, say):

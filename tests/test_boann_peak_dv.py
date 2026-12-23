@@ -108,7 +108,7 @@ def test_boann_peak_dv_is_the_concurrent_value_on_every_solver():
 
 def _but_outflow(mass):
     """A .mass log without its outflow column: subfv's held 0 or one step's rate at random rows
-    until 14.16.4, and the mean since the last row from then on."""
+    until 14.19.1, and the mean since the last row from then on."""
     return [ln.split()[:8] + ln.split()[9:] for ln in mass.splitlines()]
 
 

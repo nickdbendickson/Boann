@@ -263,7 +263,7 @@ def enforce_si(par, par_dir):
     ~3.28x). A case with no coordinate system and metre (or undeclared) grid units passes untouched.
     Raises EngineError. Boann 14.11.4.
 
-    A deck that still names a reservoirfile is refused here too (Boann 14.16.3): the engines do not
+    A deck that still names a reservoirfile is refused here too (Boann 14.19.1): the engines do not
     route a reservoir, and ran it without its dam break and without a word. The deck reservoir.prepare
     derives has no such line."""
     if par.get("reservoirfile") not in (None, True, ""):

@@ -17,8 +17,8 @@ from boann.hydro import backends as mfb
 HERE = os.path.dirname(os.path.abspath(mfb.__file__))
 
 # functions each solver copies identically from kernels_fv.metal
-FV2_FUNCS = ("mf_crest", "mf_crest_cap")
-DG2_FUNCS = ("mf_crest", "mf_crest_cap", "mf_srm", "mf_srm_bed")
+FV2_FUNCS = ("mf_crest", "mf_crest_cap", "mf_crest_push")
+DG2_FUNCS = ("mf_crest", "mf_crest_cap", "mf_crest_push", "mf_srm", "mf_srm_bed")
 # #define / struct lines each solver copies identically
 FV2_LINES = ("#define MF_CREST_C", "#define MF_CREST_M")
 DG2_LINES = ("#define MF_CREST_C", "#define MF_CREST_M", "#define MF_SRM_D0", "#define MF_SRM_D1",

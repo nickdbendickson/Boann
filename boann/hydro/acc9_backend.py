@@ -9,7 +9,8 @@ ACC9_GPU_SPEC  float32: the Metal and OpenCL kernels, and their C++ build
                (cpu_kernels_acc9_f32.cpp) so the GPU's arithmetic can be checked without a GPU.
 
 make(which) picks: "cpu" -> float64 CPU; "metal" / "opencl" -> float32 GPU; "cpu32" -> the
-float32 CPU build; "auto" -> Metal on a Mac that has it, else the float64 CPU build.
+float32 CPU build; "auto" -> Metal on a Mac that has it, an Intel Arc on Windows (float32;
+backends.auto_arc; not the quadtree), else the float64 CPU build.
 """
 import ctypes
 import os
@@ -225,6 +226,9 @@ def make(which="auto", log=None, quadtree=False):
             except be.BackendError as e:
                 if log:
                     log("Metal not used ({}); the CPU build runs instead.".format(e))
+        arc = be.auto_arc(s32, log)
+        if arc is not None:
+            return Backend(arc, s32, np.float32)
         which = "cpu"
     if which == "cpu":
         return Backend(be.CpuBackend(s64, log), s64, np.float64)

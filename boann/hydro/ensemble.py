@@ -220,7 +220,7 @@ def _ensemble_wrote(p, folder):
 def _own_file(member, k, v, folder, base):
     """The file a member's own value v of deck word k names: the user's in the member's folder, else
     the one in the case's folder. What the ensemble or an earlier run left in the member's folder is
-    never taken: the same command would start from another state the second time (Boann 14.16.3)."""
+    never taken: the same command would start from another state the second time (Boann 14.19.1)."""
     mine, case = _abs(os.path.abspath(folder), v), _abs(base, v)
     if os.path.isabs(v) or not os.path.isfile(mine):
         return case

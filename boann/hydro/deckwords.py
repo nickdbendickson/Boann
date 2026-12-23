@@ -32,8 +32,8 @@ import re
 # every word some Boann solver or tool reads from a deck, or answers with a message of its own
 READ = frozenset("""
 1dfriction advection arrival_bands arrival_depths bcifile bdyfile breachfile breakline_heights
-breakline_width breaklinedem breaklinefile bridge_rules bridgefile cfl cn cnfile crs
-culvert_blockage culvert_blockage_method culvert_blockage_trigger culvert_coupling culvert_drawcap
+breakline_weir_c breakline_width breaklinedem breaklinefile bridge_rules bridgefile cfl cn cnfile
+crs culvert_blockage culvert_blockage_method culvert_blockage_trigger culvert_coupling culvert_drawcap
 culvert_eqcap culvert_patch_depth culvert_relax culvert_sense culvertfile demfile depthoff dirroot
 extent_depths facerule flowlines fpfric frozen frozen_cap frozen_capfile frozen_until ga_dtheta
 ga_dthetafile ga_f0 ga_ks ga_ksfile ga_psi ga_psifile ga_recover_h gaugefile ice_n ice_sg

@@ -13,7 +13,7 @@ boann.hydro.engine_fv case.par` gets the same stop.
 
 ## Reservoirs
 
-An engine's `run_par` does not route a `reservoirfile`: since Boann 14.16.3 it raises `EngineError` on a
+An engine's `run_par` does not route a `reservoirfile`: since Boann 14.19.1 it raises `EngineError` on a
 deck that names one, where it used to run without the dam break. Call `boann.hydro.cli.run`, or
 `boann.hydro.reservoir.prepare(par_path)`, which writes the derived deck and returns its path and a
 summary, and give `run_par` that path. `prepare` routes the pool once; a tailwater of `"grid"` needs the
@@ -22,7 +22,9 @@ passes `cli.run` makes.
 ## Solvers and backends
 
 Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
-`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it).
+`metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it). `auto` takes a Metal GPU on a
+Mac; on Windows an Intel Arc for `acc`, `fv`, `fv2`, `dg2` and `subfv` (Boann 14.19.0); else the CPU.
+An embedder that needs the float64 ACC on every computer passes `cpu`.
 
 **Optional external solver** (`--solver external` / `plugin` / `optional`): this package does not
 ship third-party binaries. To bind one (including a LISFLOOD / `NDBREACH_LISFLOOD` installation),

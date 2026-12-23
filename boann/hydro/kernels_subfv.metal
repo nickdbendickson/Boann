@@ -329,7 +329,7 @@ inline float mf_series_ro(uint k, float tm, device const uint* ser_off,
 // crest: at most critical broad-crested flow C H_k^1.5 over each sub-edge, drowned past M H_k,
 // summed; mass and both momentum fluxes scaled by one ratio. Never raises or turns a flux.
 inline F3 mf_crest_cap_sub(F3 fl, float etaL, float etaR, device const float* zf, uint R,
-                           float wsub) {
+                           float wsub, float wc) {
     float eu = fmax(etaL, etaR), ed = fmin(etaL, etaR);
     float sg = etaL > etaR ? 1.0f : -1.0f;
     if (fl.A * sg <= 0.0f) {
@@ -340,7 +340,7 @@ inline F3 mf_crest_cap_sub(F3 fl, float etaL, float etaR, device const float* zf
         float zc = zf[k];
         if (!(eu > zc)) continue;
         float H = eu - zc, Hd = ed - zc;
-        float wk = MF_CREST_C * H * sqrt(H);
+        float wk = (wc < 0.0f ? -wc : MF_CREST_C) * H * sqrt(H);   // wc < 0: the line's own C
         if (Hd > MF_CREST_M * H) {
             float s = Hd / H;
             wk = wk * fmin(1.0f, s * sqrt(1.0f - s) / (MF_CREST_M * sqrt(1.0f - MF_CREST_M)));
@@ -356,6 +356,20 @@ inline F3 mf_crest_cap_sub(F3 fl, float etaL, float etaR, device const float* zf
         fl.Ft *= r;
     }
     return fl;
+}
+
+// FV1's mf_crest_push over the sub-edges: 0 unless the line has its own C (wc < 0) and the cap bound
+inline float mf_crest_push_sub(float q0, float q, float eu, device const float* zf, uint R,
+                               float wsub, float wc, float g) {
+    if (!(wc < 0.0f) || !(fabs(q0) > fabs(q))) {
+        return 0.0f;
+    }
+    float s = 0.0f;
+    for (uint k = 0; k < R; ++k) {
+        float H = fmax(eu - zf[k], 0.0f);
+        s += 0.5f * g * H * H;
+    }
+    return (1.0f - fabs(q) / fabs(q0)) * s * wsub;
 }
 
 // a capped face: its mass flux, the - and + sides' jet momentum (no pressure) and the tangential
@@ -568,8 +582,11 @@ inline float mf_face_entry(thread F3* fp, uint fi, uint axis, uint L, uint Rc, u
             fnR = o.mR + g * I1R;
             f.Ft = o.Ft;
         } else {                               // a breakline crest: the broad-crest cap
-            f = mf_crest_cap_sub(f, etaL, etaR, zf, R, wsub);
+            float q0 = f.A;
+            f = mf_crest_cap_sub(f, etaL, etaR, zf, R, wsub, ser_q[zo + 3u]);
             fnR = f.Fn;
+            float pu = mf_crest_push_sub(q0, f.A, fmax(etaL, etaR), zf, R, wsub, ser_q[zo + 3u], g);
+            if (f.A > 0.0f) f.Fn += pu; else fnR += pu;
         }
     }
     if (p.n_bface != 0u && (bits & (axis == 0u ? MF_OK_BX : MF_OK_BY)) != 0u) {

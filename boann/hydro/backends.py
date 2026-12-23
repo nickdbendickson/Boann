@@ -25,12 +25,19 @@ result changes with it on or off.
 DAMSAFETY_MF_TG=WxH (Metal only, for speed tests) sets the threadgroup size of every kernel in
 place of the default execution width x up to 8 rows. The grids do not change with it; the
 outflow and clipped totals are summed per SIMD group before rounding, so they can move by a
-rounding unit."""
+rounding unit.
+
+DAMSAFETY_MF_METAL_MEM (Metal only; Boann 14.18.0) says where the grids live: shared (the default)
+is one copy the host and the GPU both use; private keeps them in the GPU's own memory, with a host
+copy moved on demand; auto is private on a GPU with its own memory (an AMD card in an Intel Mac),
+shared elsewhere. On such a card shared grids stay in the computer's memory and every kernel
+reads and writes them across the PCIe bus. The kernels and their order are the same."""
 import ctypes
 import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +91,11 @@ DG2_KERNELS = ("k_stage_p_dg2", "k_begin_dg2", "k_ndep_dg2", "k_save_dg2", "k_li
 
 class BackendError(RuntimeError):
     pass
+
+
+class AutoGPUError(BackendError):
+    """The Intel Arc that 'auto' picked cannot hold this run's grids. Raised before a run writes
+    anything; the engines answer it by starting again on the CPU build."""
 
 
 class Params(ctypes.Structure):
@@ -1174,6 +1186,8 @@ class _MTLSize(ctypes.Structure):
 
 
 _MTL_STORAGE_SHARED = 0
+_MTL_STORAGE_PRIVATE = 2 << 4        # MTLResourceStorageModePrivate
+METAL_MEM_ENV = "DAMSAFETY_MF_METAL_MEM"
 _MTL_CB_COMPLETED = 4
 _MTL_CB_ERROR = 5
 
@@ -1257,6 +1271,14 @@ def metal_available():
         return False, "Metal could not be loaded ({})".format(e)
 
 
+def metal_mem_wanted():
+    """'shared', 'private' or 'auto' from DAMSAFETY_MF_METAL_MEM; BackendError on anything else."""
+    v = os.environ.get(METAL_MEM_ENV, "").strip().lower() or "shared"
+    if v not in ("shared", "private", "auto"):
+        raise BackendError("{} must be shared, private or auto (got {!r})".format(METAL_MEM_ENV, v))
+    return v
+
+
 class MetalBackend:
     kind = "metal"
 
@@ -1276,9 +1298,17 @@ class MetalBackend:
             if not self.dev:
                 raise BackendError("this Mac reports no Metal GPU")
             self.device = o.text(o(self.dev, "name"))
+            # a Mac that cannot say (before macOS 10.15) counts as unified: shared, as before
+            self.unified = (not o(self.dev, "respondsToSelector:", o.sel("hasUnifiedMemory"),
+                                  restype=ctypes.c_bool, argtypes=[ctypes.c_void_p])
+                            or bool(o(self.dev, "hasUnifiedMemory", restype=ctypes.c_bool)))
+            mem = metal_mem_wanted()
+            self.private = mem == "private" or (mem == "auto" and not self.unified)
             self.queue = o(self.dev, "newCommandQueue")
             with open(spec.kernel_source, encoding="utf-8") as f:
                 src = f.read()
+            # the buffers no kernel writes (device const in the argument list): never read back
+            self.read_only = {int(i) for i in re.findall(r"device const \w+\* *\w+ B\((\d+)\)", src)}
             opts = o(o(o.cls("MTLCompileOptions"), "alloc"), "init")
             # IEEE math (no fast-math), so the GPU follows the CPU build closely
             if o(opts, "respondsToSelector:", o.sel("setMathMode:"), restype=ctypes.c_bool,
@@ -1319,38 +1349,100 @@ class MetalBackend:
                     self.tg[name] = _MTLSize(tw, max(1, min(tg_env[1], mx // tw)), 1)
         finally:
             o.lib.objc_autoreleasePoolPop(pool)
-        self.buffers = []
+        self.buffers = []           # what the kernels see
+        self.staging = []           # private grids: the host's side of each, else empty
+        self.copied_bytes = 0
         self.arrays = {}
         self.cells_run = 0
         self.prof = Profile(self)
         self._gpu_clock = None      # whether command buffers report GPUStartTime (asked once)
         if log:
-            log("Metal GPU: {}".format(self.device))
+            log("Metal GPU: {}{}".format(self.device, ", grids in the GPU's own memory"
+                                         if self.private else ""))
             if tg_env:
                 log("Threadgroup size from DAMSAFETY_MF_TG: {}".format(
                     ", ".join(sorted({"{}x{}".format(t.width, t.height)
                                       for t in self.tg.values()}))))
 
+    def _release_buffers(self):
+        for b in self.buffers + self.staging:
+            self.o.release(b)
+        self.buffers = []
+        self.staging = []
+
+    def _new_buffer(self, name, nbytes, mode):
+        buf = self.o(self.dev, "newBufferWithLength:options:", nbytes, mode,
+                     argtypes=[ctypes.c_ulong, ctypes.c_ulong])
+        if not buf:
+            raise BackendError("the GPU could not allocate {} ({:,} bytes)".format(name, nbytes))
+        return buf
+
     def allocate(self, layout):
         o = self.o
-        for b in self.buffers:
-            o.release(b)
-        self.buffers = []
+        self._release_buffers()
         self.arrays = {}
+        host = {}
+        self._names = [name for name, _dtype, _count in layout]
+        self._nbytes = []
         for name, dtype, count in layout:
             nbytes = max(int(count), 1) * np.dtype(dtype).itemsize
-            buf = o(self.dev, "newBufferWithLength:options:", nbytes, _MTL_STORAGE_SHARED,
-                    argtypes=[ctypes.c_ulong, ctypes.c_ulong])
-            if not buf:
-                raise BackendError("the GPU could not allocate {} ({:,} bytes)".format(
-                    name, nbytes))
-            ptr = o(buf, "contents")
-            raw = (ctypes.c_char * nbytes).from_address(ptr)
+            size = -(-nbytes // 4) * 4          # a copy between buffers moves whole 4-byte words
+            buf = self._new_buffer(name, size, _MTL_STORAGE_SHARED)
+            (self.staging if self.private else self.buffers).append(buf)
+            raw = (ctypes.c_char * nbytes).from_address(o(buf, "contents"))
             a = np.frombuffer(raw, dtype=dtype)
             a[:] = 0
-            self.buffers.append(buf)
-            self.arrays[name] = a
+            host[name] = a
+            self._nbytes.append(size)
+            if self.private:
+                self.buffers.append(self._new_buffer(name, size, _MTL_STORAGE_PRIVATE))
+        if self.private:
+            # copies on demand, as the OpenCL backend's on a card with its own memory: a grid the
+            # host looks up is read back if the GPU wrote it since, and goes up before the next batch
+            from .opencl_backend import HostArrays
+            self._writable = {n for k, n in enumerate(self._names) if k not in self.read_only}
+            self._always = {n for n in ("st", "ton") if n in host}
+            self._stale = set()
+            self._touched = set(self._names)
+            self._host = host
+            self.arrays = HostArrays(self, host)
+        else:
+            self.arrays = host
         return self.arrays
+
+    def _blit(self, names, up):
+        """One committed command buffer copying these grids host -> GPU (up) or GPU -> host. The
+        command buffer is autoreleased: use it inside the caller's pool."""
+        o = self.o
+        cb = o(self.queue, "commandBuffer")
+        enc = o(cb, "blitCommandEncoder")
+        for k, name in enumerate(self._names):
+            if name not in names:
+                continue
+            src, dst = self.staging[k], self.buffers[k]
+            if not up:
+                src, dst = dst, src
+            o(enc, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", src, 0, dst, 0,
+              self._nbytes[k], restype=None,
+              argtypes=[ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+                        ctypes.c_ulong])
+            self.copied_bytes += self._nbytes[k]
+        o(enc, "endEncoding", restype=None)
+        o(cb, "commit", restype=None)
+        return cb
+
+    def _host_wants(self, name):
+        """Private grids: the engine looks grid `name` up (HostArrays)."""
+        if name in self._stale:
+            pool = self.o.lib.objc_autoreleasePoolPush()
+            try:
+                cb = self._blit((name,), up=False)
+                self.o(cb, "waitUntilCompleted", restype=None)
+                self._check(cb)
+            finally:
+                self.o.lib.objc_autoreleasePoolPop(pool)
+            self._stale.discard(name)
+        self._touched.add(name)
 
     def profile(self):
         return self.prof.report()
@@ -1425,6 +1517,10 @@ class MetalBackend:
             # in the same order; command buffers of one queue run in the order committed)
             nsplit = min(nsteps, PROFILE_SPLIT_STEPS) if prof.full else 0
             t0 = time.perf_counter()
+            copies = []
+            if self.private:                # what the host touched, and the state words, go up
+                copies.append(self._blit(self._touched | self._always, up=True))
+                self._touched = set()
             split = []
             for s in range(nsplit):
                 for name, grid in step(s):
@@ -1434,9 +1530,16 @@ class MetalBackend:
             if nsteps > nsplit or not split:
                 main = self._commit_list(params, [e for s in range(nsplit, nsteps)
                                                   for e in step(s)])
+            last = main if main else split[-1][2]
+            if self.private:                # only the state words and tile flags come back now
+                last = self._blit(self._always, up=False)
+                copies.append(last)
+                self._stale = self._writable - self._always
             t2 = time.perf_counter()
-            o(main if main else split[-1][2], "waitUntilCompleted", restype=None)
+            o(last, "waitUntilCompleted", restype=None)
             t3 = time.perf_counter()
+            for cb in copies:
+                self._check(cb)
             for _name, _grid, cb in split:
                 self._check(cb)
             if main:
@@ -1478,9 +1581,7 @@ class MetalBackend:
 
     def close(self):
         o = self.o
-        for b in self.buffers:
-            o.release(b)
-        self.buffers = []
+        self._release_buffers()
         for p in self.pso.values():
             o.release(p)
         self.pso = {}
@@ -1489,10 +1590,33 @@ class MetalBackend:
             setattr(self, obj, None)
 
 
+# the solvers 'auto' runs on an Intel Arc: the ones timed on it (the quadtree solvers, NIT and the
+# grid tools stay on the CPU build)
+AUTO_ARC = frozenset(("fv", "fv2", "dg2", "subfv", "acc9g"))
+
+
+def auto_arc(spec, log=None):
+    """The OpenCL backend when 'auto' should use it here: Windows, a solver in AUTO_ARC, and an
+    Intel Arc as the device OpenCL would use. Else None, and the CPU build runs."""
+    if sys.platform != "win32" or spec.name not in AUTO_ARC:
+        return None
+    from . import opencl_backend as ob
+    if not ob.arc_available()[0]:
+        return None
+    try:
+        bk = ob.OpenCLBackend(spec, log)
+    except (BackendError, OSError) as e:
+        if log:
+            log("Intel Arc not used ({}); the CPU build runs instead.".format(e))
+        return None
+    bk.auto = True
+    return bk
+
+
 def make_backend(which="auto", log=None, spec=FV_SPEC):
-    """'metal', 'cpu', 'opencl' or 'auto' (Metal when this Mac has it, else the CPU build; auto
-    never picks OpenCL, which is asked for by name). The DAMSAFETY_MF_BACKEND environment
-    variable overrides 'auto'."""
+    """'metal', 'cpu', 'opencl' or 'auto': Metal when this Mac has it, an Intel Arc on Windows
+    (auto_arc), else the CPU build. Any other OpenCL device is asked for by name. The
+    DAMSAFETY_MF_BACKEND environment variable overrides 'auto'."""
     which = (which or "auto").lower()
     if which == "auto":
         which = os.environ.get("DAMSAFETY_MF_BACKEND", "auto").lower()
@@ -1509,4 +1633,4 @@ def make_backend(which="auto", log=None, spec=FV_SPEC):
         except BackendError as e:
             if log:
                 log("Metal not used ({}); the CPU build runs instead.".format(e))
-    return CpuBackend(spec, log)
+    return auto_arc(spec, log) or CpuBackend(spec, log)
