@@ -555,7 +555,8 @@ class Engine:
         self.bk.run_batch(p, 1)
         p.mode = 0
 
-    set_series = e9.Engine.set_series
+    set_series, held_step, run_steps = (e9.Engine.set_series, e9.Engine.held_step,
+                                        e9.Engine.run_steps)
 
     def batch(self, t0, t_end, t_soft, nsteps):
         if not self.chunked:
@@ -610,18 +611,18 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     dx2 = d.dx * d.dx
     nvalid = int(d.valid.sum())
     snaps = d.snapshot_times()
-    ev = [bc9.event_times(d.bounds, d.rain, d.breach, d.sim_time), snaps, [d.sim_time]]
+    ev = dict(series=bc9.event_times(d.bounds, d.rain), snaps=snaps,
+              bed=d.breach.update_times(d.sim_time) if d.breach is not None else ())
     lo = d.losses
     if lo is not None:
-        ev.append(lo.times(d.sim_time))       # the factors change only at these times
+        ev["losses"] = lo.times(d.sim_time)       # the factors change only at these times
         say("losses: {} (factors every {:g} s, each coarse cell the mean of its fine cells'{}{})"
             .format(lo.method, lo.lossint, "; frozen " + lo.frozen if lo.frozen else "",
                     "; snowmelt" if lo.melt is not None else "")
             + ("; return flow" if lo.returns else ""))
-    events = np.unique(np.concatenate([np.asarray(e, np.float64) for e in ev]))
-    events = events[(events > 0.0) & (events <= d.sim_time)]
-    snap_k = {round(float(t), 9): int(round(t / d.saveint)) for t in snaps}
-    bed_times = set(np.round(d.breach.update_times(d.sim_time), 9)) if d.breach else set()
+    events, on = e9.event_clock(ev, d.sim_time)
+    bed_times = set(on["bed"])
+    snap_k = {t: k + 1 for k, t in enumerate(on["snaps"])}
     pool = QtPoolLog(d.breach.pool_mask, m, d.dx) if (d.breach is not None and
                                                       d.breach.pool_mask.any()) else None
 
@@ -705,10 +706,8 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
             f = lo.plan(t, t_next)
             sumf = eng.set_rain_factor(f) if eng.loss else float(np.sum(f[d.valid]))
             loss_plan.update(t_next=t_next, sumf=sumf)
-        smax = float(bk.arrays["st"][ab.S_SMAX])
         stop = min(t_end, next_mass) if next_mass > t else t_end
-        step = float(bk.arrays["st"][ab.S_HOLD]) or (
-            min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 0.0)
+        step = eng.held_step()
         est = (stop - t) / step if step > 0.0 else 1.0
         nst = int(min(BATCH_STEPS, math.ceil(est) + 2))
         if not eng.busy():
@@ -734,11 +733,10 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
             lastdt, qin, qout = bt["lastdt"], bt["qin"], bt["qout"]
         t = t_new
         if landed:
-            key = round(t, 9)
-            if d.breach is not None and key in bed_times:
+            if d.breach is not None and t in bed_times:
                 apply_bed(t)
-            if key in snap_k and not d.depthoff:
-                dio._write_asc(e9._wd_name(root, snap_k[key]),
+            if t in snap_k and not d.depthoff:
+                dio._write_asc(e9._wd_name(root, snap_k[t]),
                                np.where(d.valid, eng.h_fine(), NODATA), d.xll, d.yll, d.dx)
         while t >= next_mass - 1e-9 * max(1.0, next_mass):
             write_row(t, qin, qout, lastdt)

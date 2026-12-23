@@ -509,7 +509,9 @@ class Losses:
 
     def next_time(self, t):
         """The first factor-update time after t (the thaw is one)."""
-        k = math.floor(t / self.lossint + 1e-9) + 1
+        # t a rounding of the clock before one is that one, or the next interval had no length, and
+        # its shares (all of the rain) held for the whole of the one after
+        k = math.floor((t + 1e-9 * max(1.0, t)) / self.lossint + 1e-9) + 1
         nt = k * self.lossint
         if t + 1e-9 * max(1.0, t) < self.thaw < nt:
             nt = self.thaw

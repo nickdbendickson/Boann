@@ -29,7 +29,7 @@ from common import Skip
 HERE = os.path.dirname(os.path.abspath(mfb.__file__))
 COPIED = ("a9_max", "a9_min", "a9_inv73", "a9_series", "a9_crest_cap", "a9_stepping", "a9_begin",
           "a9_end", "a9_speed", "a9_theta", "a9_limit", "a9_step", "a9_keep",
-          "a9_rain_step", "a9_rain_share", "a9_hat", "a9_level",
+          "a9_add", "a9_hat", "a9_level",
           # Boann 12.4.0: culvert links and bridges
           "a9_ctab", "a9_patch_eta", "a9_patch_water", "a9_culverts", "a9_bface", "a9_bridge")
 COPIED_BLOCKS = (("#ifndef MF_CPU", "#define A9_ROWS 1"),

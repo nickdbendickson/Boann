@@ -80,6 +80,22 @@ class _Series:
         return a, (b - a) / (t1 - t0) if t1 > t0 else 0.0
 
 
+def event_clock(kinds, sim):
+    """(events, {name: times}): the times in (0, sim] a step lands on, and each kind's own among them.
+    kinds: {name: times}. Two times closer than the run loop can tell apart (1e-9 of the time) are one
+    event, the earlier: 3 x 33.3 s is a rounding below 99.9 s, and a kind compared with the other's time
+    passed its own event by."""
+    kinds = {k: np.asarray(v, np.float64).ravel() for k, v in kinds.items()}
+    every = np.unique(np.concatenate([[0.0, float(sim)]] + list(kinds.values())))
+    at = every.copy()
+    for i in np.nonzero(np.diff(every) <= bc9.side_tol(1.0) * np.maximum(1.0, every[:-1]))[0] + 1:
+        if every[i] <= at[i - 1] + bc9.side_tol(at[i - 1]):
+            at[i] = at[i - 1]
+    own = {k: at[np.searchsorted(every, v)] for k, v in kinds.items()}
+    ev = np.unique(at)
+    return ev[(ev > 0.0) & (ev <= sim)], {k: v[v <= sim].tolist() for k, v in own.items()}
+
+
 class LevelRows:
     """The knots of the level series (level edges, point levels) about a batch (15.0.0; kernels_acc9.metal
     a9_hat): a full step that an event splits lies in two or more batches, and sees the level's mean
@@ -586,9 +602,52 @@ class Engine:
         if self.level_rows.size:
             self.level_rows.fill(ab_[self.lbase:self.lbase + self.level_rows.size], t0, t1)
 
-    def batch(self, t0, t_end, t_soft, nsteps):
+    def run_steps(self, t0, nsteps, due=None, sample=None):
+        """nsteps steps of the batch from t0. due(): the time of the next product sample (tracker.py),
+        and sample(t) takes it. The steps then run in as many launches as it takes to stop at the
+        first step end at or after each: the kernels' soft stop, and their state goes on as it is, so
+        every step, and every total of the batch, is the one without samples. A launch is as long as
+        the held step says, so a GPU gets about one a sample."""
+        p = self.p
+        if due is None:
+            self.bk.run_batch(p, nsteps)
+            return
+        soft, t, done = p.t_soft, 0.0, 0
+        try:
+            while True:
+                st = self.bk.arrays["st"]
+                k = nsteps - done
+                halt = self.real(due() - t0)
+                if float(halt) < due() - t0:            # float32: at the sample's time or past it
+                    halt = np.nextafter(halt, self.real(np.inf))
+                p.t_soft = min(soft, float(halt))
+                step = self.held_step()
+                if step > 0.0:
+                    rest = float(st[ab.S_PART])         # of a full step an event has split
+                    n = math.ceil((p.t_soft - t - rest) / step - 1.0e-3) + (rest > 0.0)
+                    k = min(k, max(n, 1))
+                self.bk.run_batch(p, k)
+                st = self.bk.arrays["st"]
+                was, t, done = done, float(st[ab.S_T]), int(round(float(st[ab.S_STEPS])))
+                if done >= nsteps or float(st[ab.S_LAST]) != 0.0 or t >= min(soft, p.t_end) or (
+                        done == was and t < p.t_soft):
+                    return
+                if t >= p.t_soft:
+                    sample(t0 + t)
+                    self.bk.arrays["st"][ab.S_DONE] = 0.0
+        finally:
+            p.t_soft = soft
+
+    def held_step(self):
+        """The full step the run holds, or would choose now; 0 with no water moving."""
+        d, st = self.d, self.bk.arrays["st"]
+        smax = float(st[ab.S_SMAX])
+        return float(st[ab.S_HOLD]) or (min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 0.0)
+
+    def batch(self, t0, t_end, t_soft, nsteps, due=None, sample=None):
         """Steps from t0 until t_end (landing on it) or until a step would start at or after
-        t_soft, at most nsteps. Returns (time reached, landed on t_end, batch totals)."""
+        t_soft, at most nsteps. Returns (time reached, landed on t_end, batch totals). due, sample:
+        run_steps."""
         p = self.p
         st = self.bk.arrays["st"]
         keep = {i: st[i] for i in ab.S_KEEP}
@@ -599,7 +658,7 @@ class Engine:
         p.t_end = t_end - t0
         p.t_soft = (t_soft - t0) if t_soft < t_end else (t_end - t0) * 2.0 + 1.0
         self.set_series(t0, t_end)
-        self.bk.run_batch(p, nsteps)
+        self.run_steps(t0, nsteps, due, sample)
         st = self.bk.arrays["st"]
         tr = float(st[ab.S_T])
         steps = int(round(float(st[ab.S_STEPS])))
@@ -663,20 +722,19 @@ def _run(d, bk, progress, cancel, say):
 
     # events a step lands on
     snaps = d.snapshot_times()
-    ev = [bc9.event_times(d.bounds, d.rain, d.breach, d.sim_time), snaps, [d.sim_time],
-          stc.opening_times(d.structures)]
+    ev = dict(series=bc9.event_times(d.bounds, d.rain), snaps=snaps,
+              openings=stc.opening_times(d.structures), gates=stc.sudden_times(d.structures),
+              bed=d.breach.update_times(d.sim_time) if d.breach is not None else ())
     lo = d.losses
     if lo is not None:
-        ev.append(lo.times(d.sim_time))       # the factors change only at these times
+        ev["losses"] = lo.times(d.sim_time)       # the factors change only at these times
         say("losses: {} (factors every {:g} s{}{}{})".format(
             lo.method, lo.lossint, "; run-on" if lo.runon else "",
             "; frozen " + lo.frozen if lo.frozen else "", "; snowmelt" if lo.melt is not None
             else "") + ("; return flow" if lo.returns else ""))
-    events = np.unique(np.concatenate([np.asarray(e, np.float64) for e in ev]))
-    events = events[(events > 0.0) & (events <= d.sim_time)]
-    bed_times = set(np.round(d.breach.update_times(d.sim_time), 9)) if d.breach else set()
-    gate_times = set(np.round(stc.sudden_times(d.structures), 9))
-    snap_k = {round(float(t), 9): int(round(t / d.saveint)) for t in snaps}
+    events, on = event_clock(ev, d.sim_time)
+    bed_times, gate_times = set(on["bed"]), set(on["gates"])
+    snap_k = {t: k + 1 for k, t in enumerate(on["snaps"])}
     pool = bc9.PoolLog(d.breach.pool_mask, d.dx) if (d.breach is not None and
                                                     d.breach.pool_mask.any()) else None
 
@@ -709,6 +767,8 @@ def _run(d, bk, progress, cancel, say):
         u, v = tracker.cell_velocity(qx, qy, h)
         trk.sample(t, h, u, v, faces=(qx, qy))
 
+    # the batch halts for each product sample due on its way (run_steps)
+    halts = dict(due=lambda: trk.next_t, sample=track) if trk is not None else {}
     if snaps.size and not d.depthoff:
         dio._write_asc(_wd_name(root, 0), np.where(d.valid, h_now(), NODATA), d.xll, d.yll, d.dx)
     v_start = volume()
@@ -770,7 +830,7 @@ def _run(d, bk, progress, cancel, say):
         lo.end_interval(h_now() if lo.wants_depth() else None)
 
     def checkpoint(t):
-        n_wd = 0 if d.depthoff or not snaps.size else 1 + sum(k <= round(t, 9) for k in snap_k)
+        n_wd = 0 if d.depthoff or not snaps.size else 1 + sum(k <= t for k in snap_k)
         ck.save(t, bk.arrays, {
             "snap_k": n_wd,
             "win": eng.win, "next_mass": next_mass, "qin": qin, "qout": qout, "lastdt": lastdt,
@@ -823,10 +883,8 @@ def _run(d, bk, progress, cancel, say):
             # (+2) holds every cell the batch can wet; the batch's steps are capped to that count
             # steps to the batch's end or the next mass row, whichever is first (a step past either
             # is a wasted launch on a GPU); a short guess only costs another batch
-            smax = float(bk.arrays["st"][ab.S_SMAX])
             stop = min(t_end, next_mass) if next_mass > t else t_end
-            step = float(bk.arrays["st"][ab.S_HOLD]) or (
-                min(d.dt_max, d.alpha * d.dx / smax) if smax > 0.0 else 0.0)
+            step = eng.held_step()
             est = (stop - t) / step if step > 0.0 else 1.0
             nst = int(min(BATCH_STEPS, math.ceil(est) + 2))
             if not eng.set_window(nst + 2):
@@ -835,7 +893,7 @@ def _run(d, bk, progress, cancel, say):
                                                       steps=0, mindt=0.0, lastdt=0.0, qin=0.0,
                                                       qout=0.0)
             else:
-                t_new, landed, bt = eng.batch(t, t_end, next_mass, nst)
+                t_new, landed, bt = eng.batch(t, t_end, next_mass, nst, **halts)
             for k in ("vin", "vout", "clip"):
                 tot[k] += bt[k]
             if lo is not None and eng.loss:
@@ -853,16 +911,15 @@ def _run(d, bk, progress, cancel, say):
                 lastdt, qin, qout = bt["lastdt"], bt["qin"], bt["qout"]
             t = t_new
             if landed:
-                key = round(t, 9)
-                if key in gate_times and float(bk.arrays["st"][ab.S_PART]) > 0.0:
+                if t in gate_times and float(bk.arrays["st"][ab.S_PART]) > 0.0:
                     # a gate opens or shuts at once: the full step ends here, and the faces are
                     # updated anew, or water would pass a shut gate for the rest of it
                     bk.arrays["st"][ab.S_PART] = 0.0
                     bk.arrays["ust"][ab.U_NSTEP] += 1
-                if d.breach is not None and key in bed_times:
+                if d.breach is not None and t in bed_times:
                     apply_bed(t)
-                if key in snap_k and not d.depthoff:
-                    dio._write_asc(_wd_name(root, snap_k[key]), np.where(d.valid, h_now(), NODATA),
+                if t in snap_k and not d.depthoff:
+                    dio._write_asc(_wd_name(root, snap_k[t]), np.where(d.valid, h_now(), NODATA),
                                    d.xll, d.yll, d.dx)
             while t >= next_mass - 1e-9 * max(1.0, next_mass):
                 write_row(t, qin, qout, lastdt)

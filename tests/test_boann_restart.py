@@ -150,35 +150,42 @@ def test_boann_restart_inside_a_split_step_resumes_bit_for_bit():
 
 
 def test_boann_restart_keeps_the_rain_still_to_fall_in_float32():
-    """15.0.0: in float32 each NIT cell keeps the part of its rain too small to add for its next step. A
-    restart file holds it: a run resumed from there writes the uninterrupted run's results."""
+    """15.0.0: in float32 each NIT cell keeps the part of its rain too small to add for its next step, and
+    each ACC cell what rounding left over of its depth. A restart file holds it: a run resumed from there
+    writes the uninterrupted run's results."""
     _need_cpu_build()
-    from boann.hydro import engine_nit, restart
+    from boann.hydro import engine_acc9, engine_nit, restart
     from test_boann_acc9 import _rain_pool
     from test_boann_nit import _deck
-    z, h = (np.kron(a, np.ones((2, 2))) for a in _rain_pool(22, 21))
+    z, h = _rain_pool(22, 21)
+    fine = np.ones((2, 2))
+    decks = {"nit": (np.kron(z, fine), 45.0, np.kron(h, fine), ("subgrid 2",), "a__src", "a__V"),
+             "acc": (z, 90.0, h, (), "a__inq", "a__h")}
+    runs = {"nit": lambda p: engine_nit.run_par(p, backend="cpu", precision="f32"),
+            "acc": lambda p: engine_acc9.run_par(p, backend="cpu32")}
     tmp = tempfile.mkdtemp(prefix="boann_restart_r32_")
     try:
-        for extra in ((), ("losses scs", "cn 80")):
+        for solver, extra in ((s, e) for s in runs for e in ((), ("losses scs", "cn 80"))):
+            zz, dx, hh, own, carry, water = decks[solver]
             run, res = {}, {}
             for k, more in (("a", ()), ("b", ("restartint 1700",))):
-                f = os.path.join(tmp, k + str(len(extra)))
-                run[k] = _deck(f, z, 45.0, 3600.0, start=h, n=0.04, rain="c\n2 seconds\n30 0\n30 1e6\n",
-                               extra=("subgrid 2",) + extra + more)
+                f = os.path.join(tmp, solver + k + str(len(extra)))
+                run[k] = _deck(f, zz, dx, 3600.0, start=hh, n=0.04,
+                               rain="c\n2 seconds\n30 0\n30 1e6\n", extra=own + extra + more)
                 res[k] = os.path.join(f, "results")
-                engine_nit.run_par(run[k], backend="cpu", precision="f32")
+                runs[solver](run[k])
             ck = os.path.join(res["b"], "run.restart.npz")
             with np.load(ck) as f:
-                n = f["a__V"].size
-                left = f["a__src"][n:]
-                assert left.size == n and left.max() > 0.0, (extra, left.size)
-            assert not _compare(res["a"], res["b"]), (extra, "restart files moved a result")
+                n = f[water].size
+                left = f[carry][n:]
+                assert left.size == n and left.max() > 0.0, (solver, extra, left.size)
+            assert not _compare(res["a"], res["b"]), (solver, extra, "restart files moved a result")
             keep = os.path.join(tmp, "ck.npz")
             shutil.copy(ck, keep)
             restart.RESUME = keep
-            engine_nit.run_par(run["b"], backend="cpu", precision="f32")
+            runs[solver](run["b"])
             restart.RESUME = None
-            assert not _compare(res["a"], res["b"]), (extra, _compare(res["a"], res["b"]))
+            assert not _compare(res["a"], res["b"]), (solver, extra, _compare(res["a"], res["b"]))
     finally:
         restart.RESUME = None
         shutil.rmtree(tmp, ignore_errors=True)

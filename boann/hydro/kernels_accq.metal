@@ -101,8 +101,7 @@ typedef float real;
 #define S_W 21        // how far the discharges go in this step, as a share of the way still to go
 #define S_REST 22     // 1: this step is the rest of a full step, whose faces stand
 #define S_LEFT 23     // the time from the end of this step to the end of the whole full step
-#define S_RREM 24     // float32: rain still to fall (0 or less: fallen in advance) (m)
-#define S_WORDS 25
+#define S_WORDS 24
 
 // words of ust (uint, GPU atomics only)
 #define U_SMAX 0      // float bits of the step's largest wave speed
@@ -442,37 +441,20 @@ inline bool a9_stepping(device real* st, constant Params& p) {
 #define A9_UP RL(1.2)
 #define A9_EPS RL(1.0e-4)     // rounding: a rest this small, as a share of the full step, is none
 
-// The rain in float32 (Boann 15.0.0). A step adds a few micrometres to metres of water, and at a
-// constant step a cell rounds the same sum the same way step after step: 1 to 4 % of the rain was
-// lost, or made, in pools 5 to 40 m deep. So the rain falls in whole 2^-18 m (4 micrometres), which
-// float32 adds exactly up to 32 m of water and nearly so beyond. What a step rounds up (never down)
-// is taken off the next (S_RREM). With losses a cell gets its share in parcels its depth adds without
-// rounding (2^-26 m on a shallow sheet, 2^-18 m on 32 m), and keeps what is left over, less than one
-// parcel, for its next step (inq's second grid): the shares change every lossint, and a share rounded
-// to 2^-18 m each time gave a long gentle storm 7 % too much or 4 % too little. float64 needs none
-// of this.
-#define A9_RQ RL(262144.0)
-inline real a9_rain_step(device real* st, real rd) {
-#if !defined(A9_F64)
-    if (rd > RL(0.0)) {
-        const real sum = st[S_RREM] + rd;
-        rd = a9_max(ceil(sum * A9_RQ), RL(0.0)) / A9_RQ;
-        st[S_RREM] = sum - rd;
-    }
-#endif
-    return rd;
-}
-// left: what the cell has still to take
-inline real a9_rain_share(device const real* left, real rd, real share, real h) {
+// h + d, in float32 with what the rounding leaves over kept for the cell's next sum (Boann 15.0.0; left:
+// inq's second grid). A step adds a few micrometres of rain to metres of water, and the flow between
+// cells moves as little; at a constant step a cell rounds the same sum the same way step after step. In
+// pools 5 to 40 m deep up to 41 % of the rain was lost, or made, and on 64 m or more all of a light one,
+// however long it fell: less than half the spacing of float32 numbers at the depth (7.6 micrometres
+// on 64 to 128 m) is no change. What is left over is at most that half, and exact (the two-sum of Knuth
+// 1969), at any depth, theta or step. float64 needs none of this.
+inline real a9_add(device real* left, real h, real d) {
 #if defined(A9_F64)
-    return rd * share;
+    return h + d;
 #else
-    const real due = left[0] + rd * share, top = fabs(h) + due;
-    real parcel = RL(1.4901161193847656e-8);                      // 2^-26 m
-    while (parcel * RL(16777216.0) < top) {                       // 2^24
-        parcel = parcel * RL(4.0);
-    }
-    return floor(due / parcel) * parcel;
+    const real y = left[0] + d, sum = h + y, b = sum - h;
+    left[0] = (h - (sum - b)) + (y - b);
+    return sum;
 #endif
 }
 
@@ -610,7 +592,7 @@ inline void a9_begin(device real* st, device real* inq, device const uint* s_cel
     if (p.rain != 0u) {
         rd = a9_max(a9_series(ser_ab, p.rain - 1u, tm), RL(0.0)) * dt;
     }
-    st[S_RDEPTH] = a9_rain_step(st, rd);
+    st[S_RDEPTH] = rd;
 }
 
 inline void a9_end(device real* st, device uint* ust, device real* rows, device const uint* s_kind,
@@ -1052,8 +1034,7 @@ kernel void k_scale(AQ_ARGS) {
     if (p.loss != 0u) {
         // rainfall losses: the leaf's share of the rain; the plain expression below is kept as
         // it was so a run without losses is computed exactly as before
-        avail = h[C] * cs * cs + inq[C] + 
-                a9_rain_share(inq + p.nc + C, st[S_RDEPTH], nm[p.nc + C], h[C]) * cs * cs;
+        avail = h[C] * cs * cs + inq[C] + (st[S_RDEPTH] * nm[p.nc + C]) * cs * cs;
     } else {
         avail = h[C] * cs * cs + inq[C] + st[S_RDEPTH] * cs * cs;
     }
@@ -1155,9 +1136,10 @@ kernel void k_cont(AQ_ARGS) {
         const real cs = sz[C] * p.dx;
         const real a = cs * cs;
         real hc = h[C];
+        device real* left = inq + p.nc + C;       // float32 only (a9_add)
         if ((okc & A9_OK_VALID) != 0) {
             real div = ((qe - qw) + qs) - qn;
-            hc = hc - (dt / cs) * div;
+            hc = a9_add(left, hc, -((dt / cs) * div));
         }
         if ((okc & A9_OK_QVAR) != 0) {
             const real tm = st[S_TMID];
@@ -1177,24 +1159,14 @@ kernel void k_cont(AQ_ARGS) {
                 if (dh < -held) {
                     dh = -held;
                 }
-                hc = hc + dh;
+                hc = a9_add(left, hc, dh);
                 sdh[s] = dh * a;
             }
             inq[C] = RL(0.0);
         }
         if ((okc & A9_OK_VALID) != 0) {
-            real hn;
-            if (p.loss != 0u) {
-                // rainfall losses: the leaf's share
-                const real share = nm[p.nc + C];
-                const real rain = a9_rain_share(inq + p.nc + C, st[S_RDEPTH], share, h[C]);
-                hn = hc + rain;
-#if !defined(A9_F64)
-                inq[p.nc + C] = (inq[p.nc + C] + st[S_RDEPTH] * share) - rain;
-#endif
-            } else {
-                hn = hc + st[S_RDEPTH];
-            }
+            // the rain; with losses the leaf's share of it
+            real hn = a9_add(left, hc, p.loss != 0u ? st[S_RDEPTH] * nm[p.nc + C] : st[S_RDEPTH]);
             if (hn < RL(0.0)) {
                 clip = -hn * a;
                 hn = RL(0.0);

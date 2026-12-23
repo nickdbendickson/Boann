@@ -269,11 +269,13 @@ for no gain in accuracy.
 ## Time-sampled products (Boann 10.3.0)
 
 While `boann run` writes products, the ACC, FV1 / FV2 / DG2 and NIT engines hand their state to
-`tracker.py` at the first batch end at or after every `sampleint` seconds (default 60). Sampling
-never shortens a step, so the engine's own files are byte for byte the same; the times below are
-good to the larger of `sampleint` and one batch (at most 64 steps), and run.json gives the largest
-gap. NIT's batches are up to 256 steps long and halt for each sample on the way, so its times are
-good to `sampleint` and the step that reaches it. Sub-grid FV does not sample.
+`tracker.py` every `sampleint` seconds (default 60). Sampling never shortens a step, so the engine's
+own files are byte for byte the same. ACC and NIT halt inside a batch of steps for each sample, so
+their times are good to `sampleint` and the step that reaches it. FV1, FV2 and DG2 sample at the
+first batch end after it, so theirs are good to the larger of `sampleint` and one batch (at most 64
+steps). run.json gives the largest gap. On 160 000 cells (PoCL) a sample took ACC about 10 ms:
+nothing to notice at the default, and 60 % more time where `sampleint` 1 sampled nearly every step.
+The quadtree engines (`accq`, `fvq`) and the sub-grid FV do not sample.
 
 | File | What it holds |
 |---|---|
@@ -509,11 +511,14 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   2.2 g h dt^2 / dx^2 (1 in the deepest water at cfl 0.7, theta as given in shallow water). (5) A level
   edge's faces, too, are updated once a full step. Where knots split it they see the level's mean about
   the step's middle, under a triangle two steps wide (`a9_hat`, `nit_hat`), and a point level's cell goes
-  straight to that mean, so swell or gauge noise finer than the step averages out instead of folding
-  into slow waves. With 0.5 m of swell of 5 to 15 s, a reading a second, on a 1.5 m surge at the end of a
+  straight to that mean, so swell finer than the step averages out instead of folding into slow waves.
+  With 0.5 m of swell of 5 to 15 s, a reading a second, on a 1.5 m surge at the end of a
   10 m deep channel of 90 m cells, ACC's highest level is within 7 cm of FV1's (11.55 to 11.59 m). Such a
-  swell itself is not on the grid: add its run-up separately. (6) The full step ends where a gate moves
-  suddenly, by over a tenth of its largest opening within 10 s (`structure.sudden_times`), and the faces
+  swell itself is not on the grid: add its run-up separately. Random noise in a gauge's record does not
+  average out, as part of it is slower than the step: 0.2 m of it (standard deviation, a reading a second)
+  on that surge raised the highest level by 0.38 to 0.53 m in ACC, at cfl 0.3 too, by 0.38 to 0.51 m in
+  NIT and by 0.15 to 0.20 m in FV1. Smooth such a record before the run. (6) The full step ends where a
+  gate moves suddenly, by over a tenth of its largest opening within 10 s (`structure.sudden_times`), and the faces
   are updated anew. A gate that moves slower acts from the next full step.
   *What moves.* Pools that rang: the three above now read 9.1 m, 0.17 m of rise (as cfl 0.3 does), and
   no breach. On the six standard cases (cases.py) peak depths move as follows, against 14.16.2:
@@ -555,20 +560,34 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   peaks behind such fronts come down by 0.35 to 0.8 m in the channel, 0.4 to 0.5 m on the slope and 0.2 m
   through the gap, and go up by 0.1 to 0.35 m in the other two. All of these peaks are far too high (12 to
   14 m where FV1 reads 5.8 m). With n 0.06 no cell moved by a metre. Use FV1 for a sudden dam break.
-  *Rain in float32* (ACC, its quadtree and NIT on a GPU, and the float32 CPU builds). At a constant step a
-  cell rounds the same few micrometres of rain the same way each step: over two hours a 40 m pool made
-  3 % of the rain at 20 mm/h, and lost 5 % at 5 and 10 mm/h and 41 % at 1 and 2 mm/h (14.19.1). Rain now
-  falls in whole 2^-18 m (4 micrometres), rounded up and taken off the next step: at theta 1 the error
-  there is 0.05 % or less from 2 to 100 mm/h and 0.1 % at 1 mm/h. With losses each cell keeps what is too
-  small to add for its next step, so the ground holds what losses leave of the rain, however gentle
-  (a day of 20 to 60 mm: under 0.01 %). At theta below 1 the flow between cells rounds too: at theta 0.7
-  that pool still loses 7 % of the rain at 1 mm/h, 10 % at 2, 2 to 4 % at 5 and 0.5 % at 10, always under
-  a millimetre of its depth. The mass balance shows it. NIT keeps a volume per coarse cell and had it worse: 5 mm/h on 17 m of
-  water was lost whole at 5 m coarse cells and came out two thirds too much at 10 m, and on 40 m or more
-  it was lost whole. There each cell now takes its rain in parcels its volume adds without rounding, and
-  keeps the rest, less than one parcel (under 0.03 mm of rain on 100 m of water), for its next step:
-  still pools up to 300 m deep, and one with runoff and losses, hold all the rain booked to 1 part in
-  10^5. The float64 CPU engines did not have this and add rain as before.
+  *Rain and inflow in float32* (ACC, its quadtree and NIT on a GPU, and the float32 CPU builds). Up to
+  14.19.1 a depth was rounded at each step, and at a constant step a cell rounds the same few micrometres
+  the same way each time. Rain of which a step is less than half the spacing of float32 numbers at the depth
+  was lost whole, with no warning: a reservoir 90 m deep rose 0 m in 300 mm of rain, and its breach waiting
+  on `trigger_level_m` never fired. A pool that also takes the runoff of its banks lost 41 % of the rain at
+  theta 1 (10 m cells; up to 20 mm/h on 70 m of water, up to 5 mm/h on 20 m), up to 88 % on 300 m, and
+  gained 39 % in one case; at theta 0.7 it lost up to 87 % on 150 m and 95 % on 300 m. ACC and its quadtree
+  now keep, for each cell, what rounding left over of its depth, and add it at the next step (`a9_add`:
+  rain, the flow between cells and inflows alike; one more number a cell, saved in restart files). Measured
+  over two hours of rain in float32:
+
+  | Case | Error of the rain or inflow booked |
+  |---|---|
+  | still pools 0 to 300 m deep, 2 to 100 mm/h, 10 and 90 m cells | 0.1 % at most |
+  | pools 5 to 300 m deep with runoff, 1 to 100 mm/h, theta 1 | 0.01 % at most |
+  | the same, theta 0.7 and 0.5 | 0.12 % at most, under 0.02 mm on the pool |
+  | 1 to 10 m3/s for an hour into a closed lake of 13 km2, 20 to 70 m deep, 90 m cells, theta 1 and 0.7 | 0.2 % at most |
+  | the same, 0.1 m3/s | 2 % at most (all of it lost at theta 0.7 in 14.19.1, and 89 to 99 % of 1 m3/s) |
+  | the same, 0.01 m3/s (36 m3 in all) | 1 % at theta 1, up to 71 % at 0.7 |
+
+  What is left is under half the spacing of float32 numbers per cell (4 micrometres at 70 m), which a cell
+  still keeps when the run ends. The mass balance shows it. Every float32 result of ACC and its quadtree
+  moves by a rounding for it, with or without rain; the float64 ones do not. NIT keeps a volume per coarse
+  cell and had it too: 5 mm/h on 17 m of water was lost whole at 5 m coarse cells and came out two thirds
+  too much at 10 m, and on 40 m or more it was lost whole. There each cell now takes its rain in parcels its
+  volume adds without rounding, and keeps the rest, less than one parcel (under 0.03 mm of rain on 100 m of
+  water), for its next step: still pools up to 300 m deep, and one with runoff and losses, hold all the rain
+  booked to 1 part in 10^5. The float64 CPU engines did not have this and add rain as before.
   *NIT in float32* also keeps its clock to the time the steps add up to: it rounded each constant step the
   same way and ran up to 1.6 % fast or slow over days, and an inflow's volume with it (now under 0.001 %
   over 72 h). And it lands on snapshots and a `sim_time` float32 cannot hold exactly, 600.1 s say, where

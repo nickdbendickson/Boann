@@ -536,3 +536,58 @@ def test_breach_trigger_is_met_however_often_it_is_checked():
             shutil.rmtree(d, ignore_errors=True)
     for (kind, every, extra), t in got.items():
         assert t is not None and abs(t - 2538.0) <= 10.0 + (every if every > 2.0 else 0.0), got
+
+
+def _reservoir_rain(backend):
+    """12.5 mm/h on a closed reservoir 90 m deep: a trigger 0.02 m above it is met after 96 minutes."""
+    from boann.hydro import engine_accq as eaq
+    from boann.hydro import qtmesh
+    z, h = np.zeros((10, 10)), np.full((10, 10), 90.0)
+    cells = [[5, 5, 0.0]]
+    spec = dict(version=1, start_s=10.0, formation_s=600.0, invert_start_m=95.0, invert_final_m=94.0,
+                bottom_width_final_m=30.0, side_slope_h=1.0, update_s=300.0, trigger_level_m=90.02,
+                trigger_duration_s=0.0, cells=cells)
+    for kind in ("acc", "accq"):
+        d = tempfile.mkdtemp(prefix="btr_deep_")
+        try:
+            par = _deck(d, z, h, cells, np.ones_like(h), spec, 7200.0, 30.0)
+            with open(os.path.join(d, "run.rain"), "w", encoding="utf-8") as f:
+                f.write("c\n2 seconds\n12.5 0\n12.5 1e7\n")
+            with open(par, "a", encoding="utf-8") as f:
+                f.write("rainfall run.rain\nfpfric 0.03\n")
+            kw = {"levels": np.zeros(qtmesh.tiles_of(*z.shape), int)} if kind == "accq" else {}
+            st = (eaq if kind == "accq" else e9).run_par(par, backend=backend, log=lambda *_a, **_k: None,
+                                                         **kw)
+            rise = (st["final_volume_m3"] - st["initial_volume_m3"]) / (h.size * 900.0)
+            assert abs(rise - 0.025) < 5e-5, (kind, backend, rise)
+            assert st["breach_trigger"]["triggered_at_s"] in (5710.0, 6010.0), (kind, backend,
+                                                                               st["breach_trigger"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_in_float32():
+    """15.0.0: in float32 ACC and its quadtree lost all rain on more than 64 m of water. A reservoir 90 m
+    deep rose 0 m in 300 mm of it, and its breach never fired, with no warning of either."""
+    _need_cpu_build()
+    for backend in ("cpu", "cpu32"):
+        _reservoir_rain(backend)
+
+
+def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_through_opencl():
+    """the same on a GPU's build"""
+    from test_boann_acc9 import _need_opencl
+    _need_cpu_build()
+    _need_opencl()
+    _reservoir_rain("opencl")
+
+
+def test_breach_trigger_duration_is_met_a_rounding_before_its_end():
+    """15.0.0: a check may land a rounding of the clock before its own time (engine_acc9.event_clock). The
+    level has then stood for the duration all the same, not one bed update more."""
+    tr = btr.LevelTrigger(5.0, 3600.0)
+    t = 33.3333333333 * 3600.0
+    assert not tr.observe(116400.0, 5.1)
+    assert t - 116400.0 < 3600.0 - 1e-7 and tr.observe(t, 5.1) and tr.fired_at == t
+    tr = btr.LevelTrigger(5.0, 3600.0)
+    assert not tr.observe(116400.0, 5.1) and not tr.observe(119999.9, 5.1) and tr.observe(120000.0, 5.1)

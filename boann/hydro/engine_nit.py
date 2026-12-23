@@ -950,6 +950,7 @@ def _run(d, bk, progress, cancel, say):
                                                           for ts, _v in d.series]))
         knots = knots[np.diff(knots, prepend=-math.inf) > eps]
 
+        end = 1e-9 * max(1.0, sim)
         gates = np.unique(stc.sudden_times(m.structures))
 
         def aim(t0, t1, dt):
@@ -965,7 +966,7 @@ def _run(d, bk, progress, cancel, say):
                 dio._write_asc("{}-{:04d}.wd".format(root, snap_k), np.where(
                     d.valid, m.fine_depth(m.eta()), NODATA), xll, yll, dxf)
                 snap_k += 1
-                next_snap = snap_k * saveint if snap_k * saveint <= sim + 1e-9 else None
+                next_snap = snap_k * saveint if snap_k * saveint <= sim + end else None
             # the step is cut only at a snapshot and at sim_time (and, inside the kernel, at
             # series knots): spec "Time step". The .mass / .discharge rows are written at the
             # first step end at or after each massint, so they do not shorten a step.
@@ -1034,9 +1035,12 @@ def _run(d, bk, progress, cancel, say):
             t = out["t"]
             if t >= t_there - 1e-9:
                 t = t_event
-                if t == gate:
+                if gate <= t + 1e-9 * max(1.0, t):      # the tolerance that passes it by above
                     # a gate opens or shuts at once: the full step ends here, and the faces are
-                    # updated anew, or water would pass a shut gate for the rest of it
+                    # updated anew, or water would pass a shut gate for the rest of it. They read its
+                    # opening at the clock's time, which an event a rounding before it (a snapshot at
+                    # 3 x 33.3 s, the gate at 99.9 s) left on the wrong side
+                    t = max(t, gate)
                     a["cst"][nb.C["PART"]] = 0.0
             if t >= next_mass - 1e-6 or out["t"] >= m.soft:     # the clock, or the kernels' own
                 write_mass(t)

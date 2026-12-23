@@ -381,6 +381,93 @@ def test_boann9_acc_float32_rain_keeps_its_volume():
             c.close()
 
 
+def _deep_rain(backend):
+    """ACC and its quadtree in float32 on closed ground: every deck's grid holds the water booked, to the
+    spacing of float32 numbers at its depth (what a cell can have left over is half of that)."""
+    from boann.hydro import engine_accq as eq
+
+    def off(depth, rate, area, dx, what, tops=1, **kw):
+        c = Case(kw.pop("z"), dx=dx, **kw)
+        try:
+            for run in (e9.run_par, eq.run_par):
+                s = run(c.par, backend=backend)
+                assert s["injected_m3"] > 0.0
+                most = (np.spacing(np.float32(depth)) * area + 1e-3 * s["injected_m3"])
+                assert abs(s["mass_error_m3"]) < most, (run.__module__, backend, what, depth, dx, rate,
+                                                        s["mass_error_m3"], s["injected_m3"])
+        finally:
+            c.close()
+    rain = "c\n2 seconds\n{0:g} 0\n{0:g} 1e6\n"
+    for depth in (70.0, 150.0, 300.0):
+        for dx, sim in ((10.0, 900.0), (90.0, 7200.0)):
+            for rate in (2.0, 5.0, 20.0):
+                z = np.zeros((6, 6))
+                off(depth, rate, 36 * dx * dx, dx, "a still pool", z=z, start=z + depth, sim=sim, n=0.03,
+                    rain=rain.format(rate))
+    # ... and with the runoff of its banks, which the flow between cells spreads in as small amounts
+    z, h = _rain_pool(22, 21)
+    for depth, theta in ((40.0, 0.7), (150.0, 1.0), (150.0, 0.7)):
+        off(depth, 5.0, z.size * 8100.0, 90.0, "a pool with banks, theta %g" % theta,
+            z=np.where(h > 0.0, 20.0 - depth, z), start=np.where(h > 0.0, depth, 0.0), sim=7200.0,
+            n=0.04, rain=rain.format(5.0), extra="theta %g\n" % theta)
+    # ... and an inflow at one cell of a lake
+    z = np.zeros((20, 20))
+    for theta in (1.0, 0.7):
+        off(70.0, 0.5, z.size * 8100.0, 90.0, "an inflow, theta %g" % theta, z=z, start=z + 70.0,
+            sim=3600.0, n=0.03, bci="P 945 945 QVAR in\n",
+            bdy="c\nin\n2 seconds\n{0:.9g} 0\n{0:.9g} 1e6\n".format(5.0 / 90.0),
+            extra="theta %g\n" % theta)
+
+
+def test_boann9_acc_float32_adds_all_the_water_at_any_depth():
+    """15.0.0: ACC and its quadtree in the GPUs' arithmetic lost all of a light rain on more than 64 m of
+    water, a step of it being less than half the spacing of float32 numbers there, and up to 90 % of what
+    ran off into a deep pool or in at a point of it at theta 0.7 (up to 63 % at theta 1 on 300 m). Each
+    cell keeps what rounding leaves over for its next step."""
+    need_cpu_build()
+    _deep_rain("cpu32")
+
+
+def test_boann9_acc_opencl_adds_all_the_water_at_any_depth():
+    """the same through OpenCL"""
+    need_cpu_build()
+    _need_opencl()
+    _deep_rain("opencl")
+
+
+def test_boann9_events_a_rounding_apart_are_one():
+    """15.0.0: 3 x 33.3 s is a rounding below 99.9 s. A run lands once on such a pair, and each kind of
+    event finds its own time there; times apart by more stay apart."""
+    a, b = 3 * 33.3, 99.9
+    assert a < b
+    for one, two in ((a, b), (b, a)):
+        ev, on = e9.event_clock(dict(bed=[0.0, one, 200.0], gates=[two], snaps=[250.0]), 300.0)
+        assert ev.tolist() == [a, 200.0, 250.0, 300.0], ev
+        assert on == dict(bed=[0.0, a, 200.0], gates=[a], snaps=[250.0]), on
+    # at a day and more the run loop's tolerance is wider than nine decimals
+    t = 33.3333333333 * 3600.0
+    ev, on = e9.event_clock(dict(bed=[t], losses=[120000.0], series=[120000.1]), 2e5)
+    assert t < 120000.0 and ev.tolist() == [t, 120000.1, 2e5] and on["losses"] == on["bed"] == [t], (ev, on)
+    # a rounding past the end is the end, and what is later is not run
+    ev, on = e9.event_clock(dict(snaps=np.arange(1, 4) * 0.1, bed=[0.4]), 0.3)
+    assert 3 * 0.1 > 0.3 and ev.tolist() == [0.1, 0.2, 0.3] == on["snaps"] and not on["bed"], (ev, on)
+    ev, on = e9.event_clock(dict(series=[np.nextafter(0.0, 1.0), 5.0]), 10.0)
+    assert ev.tolist() == [5.0, 10.0], ev
+
+
+def test_boann9_a_loss_interval_begins_at_its_time_or_a_rounding_before():
+    """15.0.0: a series knot at 33.3333333333 h lies 0.4 microseconds before the loss interval that begins at
+    120000 s, and the run lands on the first of the two. The interval planned there had no length, so its
+    shares were 1, and all the rain of the next minute ran off."""
+    from boann.hydro.losses import Losses
+    lo = Losses.__new__(Losses)
+    lo.lossint, lo.thaw = 60.0, 0.0
+    t = 33.3333333333 * 3600.0
+    assert 0.0 < 120000.0 - t < 1e-6
+    assert lo.next_time(t) == lo.next_time(120000.0) == 120060.0
+    assert lo.next_time(119999.0) == 120000.0 and lo.next_time(0.0) == 60.0
+
+
 def _losses_deck(mm):
     """24 h of steady rain, mm in all, on flat ground of one curve number: the cells' share of it
     changes every minute."""
