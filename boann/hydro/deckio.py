@@ -261,7 +261,17 @@ def enforce_si(par, par_dir):
     CLI-only, so a library embedder or a ``python -m boann.hydro.engine_* case.par`` run gets the
     same stop instead of a silently wrong answer (a feet grid read as metres inflates depths
     ~3.28x). A case with no coordinate system and metre (or undeclared) grid units passes untouched.
-    Raises EngineError. Boann 14.11.4."""
+    Raises EngineError. Boann 14.11.4.
+
+    A deck that still names a reservoirfile is refused here too (Boann 14.16.3): the engines do not
+    route a reservoir, and ran it without its dam break and without a word. The deck reservoir.prepare
+    derives has no such line."""
+    if par.get("reservoirfile") not in (None, True, ""):
+        raise EngineError(
+            "the deck names a reservoirfile ({}), which a solver does not read: this run would have "
+            "no dam break. Run the case with `boann run` (boann.hydro.cli.run), or call "
+            "boann.hydro.reservoir.prepare on it and give run_par the deck whose path that "
+            "returns".format(par["reservoirfile"]))
     from . import crs_units, outputs           # lazy: avoid an import cycle with deckio
     crs = outputs.case_crs(par, par_dir)        # ValueError on a malformed crs/.prj is a stop
     trouble = crs_units.unit_problem(crs)

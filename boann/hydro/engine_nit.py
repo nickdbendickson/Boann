@@ -1156,7 +1156,7 @@ def _run(d, bk, progress, cancel, say):
         stats["structures"] = stc.summary(m.structures, peaks, say)
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if ck is not None:
-        stats["inputs_sha256"] = ck.inputs
+        stats.update(ck.stats())
     if trk is not None:
         stats.update(trk.finish(root))
     say("Boann NIT ({}, {}): r = {}, {} coarse cells ({}x fewer), {} steps, {:.2f} h in {:.1f} min; "

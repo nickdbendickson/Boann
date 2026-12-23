@@ -355,12 +355,13 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                                                   table_now=False)
     except reservoir.ReservoirError as e:
         raise CliError(str(e))
-    # the results already there, for left_over_warning; a resumed run goes on in its own
+    # the results already there, for left_over_warning. A resumed run takes its own out of them
+    # (restart.Checkpoints.stats, outputs.post_run); a plugin's Boann cannot tell, but for its grids
     root = result_root(par_path)
     earlier = outputs.run_files(root)
-    if resumed:                                 # but for a plugin's grids: it may not resume
-        exts = outputs.EXTERNAL_RESULT_EXTS if key == "external" else ()
-        earlier = {n: s for n, s in earlier.items() if n[len(os.path.basename(root)):] in exts}
+    if resumed and key == "external":
+        earlier = {n: s for n, s in earlier.items()
+                   if n[len(os.path.basename(root)):] in outputs.EXTERNAL_RESULT_EXTS}
     if res_summary and res_summary["reservoir_tailwater"] == "grid":
         # Boann 13.5.0 (#695): the grid's level drowns the breach (tailwater "grid"). Each pass
         # runs the deck (points only), reads the level at the tailwater point and routes the
@@ -371,7 +372,8 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
             from . import outputs as _o
             _o.ACTIVE = ("csv",)
             try:
-                mod.run_par(par_path, backend=backend, log=None)
+                mod.run_par(par_path, **dict(
+                    {w: v for w, v in kw.items() if w != "progress"}, log=None))
             finally:
                 _o.ACTIVE = None
             pts = result_root(par_path) + "_points.csv"

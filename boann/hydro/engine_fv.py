@@ -769,7 +769,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     # where the time went (backends.Profile); timing only, no result depends on it
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if ck is not None:
-        stats["inputs_sha256"] = ck.inputs
+        stats.update(ck.stats())
     if br is not None:
         stats["breach"] = br.stats()
     if lo is not None:

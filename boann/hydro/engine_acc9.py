@@ -709,7 +709,9 @@ def _run(d, bk, progress, cancel, say):
         lo.end_interval(h_now() if lo.wants_depth() else None)
 
     def checkpoint(t):
+        n_wd = 0 if d.depthoff or not snaps.size else 1 + sum(k <= round(t, 9) for k in snap_k)
         ck.save(t, bk.arrays, {
+            "snap_k": n_wd,
             "win": eng.win, "next_mass": next_mass, "qin": qin, "qout": qout, "lastdt": lastdt,
             "v_start": v_start, "tot": tot, "mass_rows": mass_rows, "gauge_rows": gauge_rows,
             "culvert_rows": culvert_rows, "struct_rows": struct_rows,
@@ -910,7 +912,7 @@ def _run(d, bk, progress, cancel, say):
             else "never met; the breach was not cut"))
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if ck is not None:
-        stats["inputs_sha256"] = ck.inputs
+        stats.update(ck.stats())
     if trk is not None:
         stats.update(trk.finish(root))
     say("finished: {} steps in {:.1f} s; volume error {:.3g} m3 (clamped {:.3g} m3)".format(

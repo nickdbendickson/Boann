@@ -111,7 +111,12 @@ zones, or taken from the `crs` key's WKT or .prj.
 A run in a folder that already holds results of the same `resroot` writes over the files it makes
 and leaves the rest (it deletes nothing). The ones it did not write are an earlier run's: `run.json`'s
 `warnings` and the console name them, and none goes into this run's products or its list of outputs.
-A resumed run goes on in its own files and says nothing.
+A resumed run does the same (Boann 14.16.3). The files its own earlier sessions left are its own and are
+not named: the restart file records the depth snapshots written before it, and `run.json` (its
+`run_sha256`) the products of a run that had finished, also those a later resume with fewer products
+does not write again. Of these, the ones made under another coordinate system (a `.prj` corrected since)
+are named as not this result, and the ones that miss the time before a restart keep their warning; their
+entry in `run.json`'s `outputs` has `begins_s`, the time their samples start.
 
 ## Units and the coordinate system (Boann 12.5.0, more .prj texts 13.5.1, the deck's declaration 14.1.0)
 
@@ -193,14 +198,15 @@ a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, 
 members file's other columns, and an ensemble whose members all came out the same.
 
 **0 for an interval.** An interval in the deck is in seconds of simulated time. A negative one, or
-one that is not a number, stops the run; 0 means:
+one that is not a number, stops the run. `sampleint` and `ncint` longer than the run, or `inf`, count as 0;
+0 means:
 
 | Word | 0 | Left out |
 |---|---|---|
 | `saveint` | no depth snapshots (`-NNNN.wd`) | no snapshots |
 | `massint` | one row of `<resroot>.mass`, at the end of the run | 300 s; NIT one row, at the end |
 | `restartint` | no restart files | no restart files |
-| `sampleint` | the default, with a warning in `run.json` | 60 s |
+| `sampleint` | the default, with a warning in `run.json` | 60 s; a 96th of a run shorter than that |
 | `ncint` | the default, with a warning in `run.json` | `saveint`, else about 96 frames |
 
 FV1, FV2, DG2 and `fvq` pass over up to 2 ms of simulated time before each `saveint`, `massint` or
@@ -275,7 +281,8 @@ file). `boann run CASE --restart results/run.restart.npz` (or `restartfile` in t
 run up there: the result files, the logs and the time-sampled products are byte for byte those of
 an uninterrupted run. The file records Boann's version, the solver, the grid, DG2's limiter setting
 (`--no-limiter`) and the SHA-256 of the case's lines and of every input file it names (also those a
-reservoir file names; not a `.prj`, which moves no water), and is refused, with the name of what differs,
+reservoir file names, and a `.prj` or WKT file the `crs` key names; not the `.prj` beside the DEM,
+which moves no water), and is refused, with the name of what differs,
 for anything else: a run that has begun cannot take a new inflow, DEM or structure. It is also refused
 when a member is missing. Where the files lie does not count, so a case folder that has moved, `.par`
 or TOML, resumes, and a `restartfile` line may be added to the case. Runs with a breach file do not
@@ -284,6 +291,10 @@ FV and the quadtree solvers (`accq`, `fvq`) have no restart files: they stop on 
 `--restart`, and say on the console and in `run.json` that `restartint` does nothing. A reservoir
 case with tailwater `"grid"` is run in several passes, which write over the restart file, so it
 cannot be resumed either (`passes` 1 can).
+A reservoir case may be begun with `boann run` and resumed through `reservoir.prepare` and an engine's
+`run_par`, or the other way round. The resumed run does not write the depth snapshots from before the
+restart again: the restart file holds their checksums, and run.json warns when one is no longer in the
+results folder or is another run's (Boann 14.16.3).
 A resume that writes the NetCDF product needs the first run's `<resroot>_results.nc` in the results
 folder: a cancelled run keeps it once a restart file counts its frames, and the resume stops if it is
 missing, short or laid out differently (Boann 14.16.2), or holds another run's frames (their checksums
@@ -300,8 +311,13 @@ The engine's own grids, `<resroot>.max` and `<resroot>.inittm` among them, are a
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
 case file. `nscale` multiplies every Manning n (fpfric and the manningfile grid), `qscale` every
 QVAR inflow series; any other key replaces that case key. The case's input files are
-read from the case's folder. A member's own is read from the member's folder `<out>/<name>/` when it
-is there, else from the case's folder. Then, with every member weighted the
+read as the case names them. A file a member's own value names is read from the member's folder
+`<out>/<name>/` when you put it there, else from the case's folder (a TOML case's is the folder of the
+`.toml`). When both folders hold one of that name and they differ, or a file they name in turn does (a
+reservoir's tables, a breach's `pool_mask`), the ensemble stops and names both. What
+an ensemble writes in a member's folder (`member.*` and `results/`) is never taken for its input, so
+`startfile=results/run-0002.wd` is the case's own snapshot however often the command is run. Then,
+with every member weighted the
 same:
 
 | File | What it holds |
@@ -483,6 +499,13 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
 - **Checked** (`DamSafety_Runner/tests/test_boann_acc9.py`, and black-box DWR-2801 30 m 24 h
   against Boann 8.4: max depth P99 1 mm, P99 3 mm beyond 300 m of the breach, breach inflow cells
   the same at cfl 0.5 and 0.7).
+
+**Known limit: deep pools (ACC, `accq` and NIT; found in 14.16.2, not fixed yet).** In a pool several
+metres deep the water level can swing far above and below its true value at the default `cfl`, when the
+time step keeps changing: rain or inflow running into the pool, breach bed updates, snapshots or series
+knots every few seconds. A test pool at 9.0 m read 18 m, and such a swing can start a breach that waits on
+`trigger_level_m`. The volume stays right and nothing warns of it. Run a deep reservoir on FV1
+(`--solver fv`), or compare with a run at `cfl 0.3`, which cured most of the cases tried but not all.
 
 ## Culverts (`culvertfile`; ACC Boann 10.6.0, NIT and FV1 10.7.0, DG2 14.4.0, FV2 14.10.0)
 
