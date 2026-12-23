@@ -296,7 +296,7 @@ for anything else: a run that has begun cannot take a new inflow, DEM or structu
 when a member is missing. Where the files lie does not count, so a case folder that has moved, `.par`
 or TOML, resumes, and a `restartfile` line may be added to the case. A run started from a depth snapshot in its own
 results folder (`startfile results/run-0002.wd`) writes over that file when it gets to its own snapshot of
-that number and cannot be resumed after that; it warns at the start. Start from a copy under another
+that number and cannot be resumed after that; it warns. Start from a copy under another
 name instead. A reservoir case with tailwater `"grid"` stops on such a start file, because its first pass
 would write over it. Runs with a breach file do not
 write one. Sub-grid

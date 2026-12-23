@@ -60,19 +60,23 @@ def frame_sums(trk):
 
 
 def writes_over(path, root, par, engine):
-    """(name, time) of the depth snapshot of this run that takes the place of its start file `path`;
-    (None, None) when none does. Snapshot 0 is the start itself, so it changes nothing."""
-    folder, n = os.path.split(os.path.realpath(path or ""))
-    name = os.path.basename(root)
-    k = re.fullmatch(r"-(\d{4,})\.wd", n[len(name):]) if n.startswith(name) else None
-    if k and folder == os.path.realpath(os.path.dirname(root)) and not (
+    """(name, number) of the depth snapshot of this run that is its start file `path`, also under
+    another name (a link); (None, None) when none is."""
+    folder, name = os.path.split(root)
+    if not path or not os.path.isfile(path) or not os.path.isdir(folder or ".") or (
             engine in ("acc", "acc9", "accq") and "depthoff" in par):
-        try:
-            t = int(k.group(1)) * float(par.get("saveint") or 0)
-            if 0.0 < t <= float(par.get("sim_time") or 0) + 1e-6:
-                return n, t
-        except (TypeError, ValueError):
-            pass
+        return None, None
+    try:
+        every, sim = float(par.get("saveint") or 0), float(par.get("sim_time") or 0)
+    except (TypeError, ValueError):
+        return None, None
+    for n in sorted(os.listdir(folder or ".")) if 0.0 < every <= sim else ():
+        k = re.fullmatch(r"-(\d{4,})\.wd", n[len(name):]) if n.startswith(name) else None
+        if k and n == "{}-{:04d}.wd".format(name, int(k.group(1))) and \
+                int(k.group(1)) * every <= sim + 1e-6 and \
+                os.path.exists(os.path.join(folder, n)) and \
+                os.path.samefile(path, os.path.join(folder, n)):
+            return n, int(k.group(1))
     return None, None
 
 
@@ -117,8 +121,9 @@ class Checkpoints(object):
         self.written = 0
         self.snapshots = {}         # the depth snapshots written so far: {name: SHA-256}
         self.before = {}            # those of the sessions before this one
-        # the start file, when it is a depth snapshot this run writes over, and when it does
-        self.over, self.over_t = writes_over(self.files.get("startfile", {}).get("path"), root, par, engine)
+        # the start file, when it is a depth snapshot this run writes too, and that one's number
+        self.over, self.over_k = writes_over(self.files.get("startfile", {}).get("path"),
+                                             root, par, engine)
         self.nc_tail = None         # the last NetCDF frame written so far (NetcdfFrames.tail)
 
     @property
@@ -126,16 +131,19 @@ class Checkpoints(object):
         return self.interval > 0 or self.resume_path is not None
 
     def over_note(self):
-        """The warning on that, or None for a run that writes no restart file or is past it."""
-        if not self.over or not 0.0 < self.interval < self.sim:
-            return None
         return ("the start file {} is a depth snapshot this run writes over, so its restart files are "
                 "of no use after that. Start from a copy under another name to be able to resume "
                 "it".format(self.over))
 
-    def say_over(self):
-        if SAY and self.over_note():
+    def say_over(self, written=0):
+        """Say it before it happens; written: the snapshots written already. Not of snapshot 0: the
+        solver that wrote it writes the same again, and stats() sees when it did not."""
+        if SAY and self.over and self.over_k >= max(written, 1) and 0.0 < self.interval < self.sim:
             SAY("warning: " + self.over_note())
+
+    def _start_changed(self):
+        e = self.files["startfile"]
+        return os.path.isfile(e["path"]) and outputs.sha256(e["path"]) != e["sha256"]
 
     def due(self, t):
         return t >= self.next_t - 1e-9 * max(1.0, t)
@@ -219,9 +227,7 @@ class Checkpoints(object):
             self.next_t = past(self.interval, self.interval, t)
         self.snapshots, self.before = dict(meta["snapshots"]), dict(meta["snapshots"])
         self.nc_tail = meta.get("nc_tail")
-        if self.over and self.over_t <= t + 1e-6:
-            self.over = None                    # it was written before this session
-        self.say_over()
+        self.say_over(int(state.get("snap_k") or 0))
         return t, arrays, state, logs, trk
 
     def _same_inputs(self, p, was):
@@ -279,7 +285,7 @@ class Checkpoints(object):
             "run the case from the start for them".format(what, outputs.snapshot_ranges(names))
             for what, names in (("are not in the results folder any more", gone),
                                 ("are not the ones this run wrote", other)) if names]
-        if self.over_note():
+        if self.over and 0.0 < self.interval < self.sim and self._start_changed():
             out["snapshot_warnings"].append(self.over_note())
         nc = self.root + "_results.nc"
         if self.nc_tail and outputs.own_unfinished_nc(nc, self.nc_tail):

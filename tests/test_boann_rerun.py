@@ -829,6 +829,18 @@ def test_boann_rerun_a_run_that_writes_over_its_start_file_says_so():
         shutil.copy(keep, old)
         _st, js = _run(p, restart_from=ck)      # past 200 s: it does not write that one again
         assert not [w for w in js["warnings"] if "writes over" in w], js["warnings"]
+        # FV1 takes its restart file at 200 s before that snapshot: the resumed run writes it
+        shutil.copy(keep, old)
+        p = _deck(d, ["saveint 100", "restartint 200", "startfile results/run-0002.wd"], solver="fv")
+        ck = _cancelled(p, "fv")
+        with open(keep) as f, open(old) as g:
+            assert f.read() == g.read()
+        _st, js = _run(p, "fv", restart_from=ck)
+        assert [w for w in js["warnings"] if "writes over" in w], js["warnings"]
+        # snapshot 0 of another solver: ACC writes the same depths in other words
+        _run(_deck(d, ["saveint 100"], solver="fv"), "fv")
+        _st, js = _run(_deck(d, ["saveint 100", "restartint 150", "startfile results/run-0000.wd"]))
+        assert [w for w in js["warnings"] if "writes over" in w], js["warnings"]
     _in_dir(go)
 
 
@@ -839,14 +851,29 @@ def test_boann_rerun_a_run_of_passes_does_not_start_from_its_own_results():
     def go(d):
         _run(_deck(d, ["saveint 100"]))
         res = os.path.join(d, "results")
-        shutil.copy(os.path.join(res, "run-0002.wd"), os.path.join(d, "keep.wd"))
+        snap, keep = os.path.join(res, "run-0002.wd"), os.path.join(d, "keep.wd")
+        shutil.copy(snap, keep)
+        os.link(snap, os.path.join(d, "link.wd"))       # the same file by another name
+        with open(snap) as f:
+            before = f.read()
         for name, stops in (("results/run-0002.wd", True), ("results/run.max", True),
-                            ("keep.wd", False)):
+                            ("link.wd", True), ("keep.wd", False)):
             p = _grid_tailwater(d, ["saveint 300", "startfile " + name])
             if stops:
                 _stops(lambda: _run(p), cli.CliError, "several passes", "a copy under another name")
+                with open(snap) as f:
+                    assert f.read() == before, name
             else:
                 _run(p)
+        # whatever else changes it between the passes is seen after the first
+        real = restart.writes_over
+        shutil.copy(keep, snap)
+        p = _grid_tailwater(d, ["saveint 300", "startfile results/run-0002.wd"])
+        restart.writes_over = lambda *a: (None, None)
+        try:
+            _stops(lambda: _run(p), cli.CliError, "the first wrote over it")
+        finally:
+            restart.writes_over = real
     _in_dir(go)
 
 

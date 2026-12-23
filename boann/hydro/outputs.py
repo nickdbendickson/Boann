@@ -983,14 +983,6 @@ def run_files(root):
     return out
 
 
-def is_peak_grid(path, root):
-    """True for a grid a run writes at its end under this result name (run.max, not run-0002.wd)."""
-    folder, n = os.path.split(os.path.realpath(path))
-    name = os.path.basename(root)
-    return folder == os.path.realpath(os.path.dirname(root)) and n.startswith(name) and \
-        not n.endswith(".wd") and bool(_RUN_FILE.fullmatch(n, len(name)))
-
-
 def left_over(root, earlier):
     """The names in `earlier` (run_files before a run) that nothing has written since."""
     now = run_files(root) if earlier else {}

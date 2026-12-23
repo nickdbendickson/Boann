@@ -368,14 +368,18 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
         # pool again against it; the table of the last routing is the one written
         peaks = [res_summary["reservoir_peak_m3s"]]
         tw_prev = None
-        start = deckio_par(par_path).get("startfile")
+        # the passes write their results over each other's, so the start file must be none of them
+        start, was = deckio_par(par_path).get("startfile"), None
         if start not in (None, True, "") and res_summary["reservoir_passes_max"] > 1:
             start = os.path.join(os.path.dirname(os.path.abspath(par_path)), start)
-            if restart.writes_over(start, root, deckio_par(par_path), key)[0] or \
-                    outputs.is_peak_grid(start, root):
-                raise CliError("the start file {} is a result file of this run, which is made in several "
-                               "passes: the first would write over it, and the next start from other "
-                               "water. Start from a copy under another name".format(start))
+            own = ("the start file {} is a result file of this run, which is made in several passes: the "
+                   "first {} over it, and the next would start from other water. Start from a copy "
+                   "under another name")
+            if restart.writes_over(start, root, deckio_par(par_path), key)[1] or (
+                    os.path.exists(root + ".max") and os.path.exists(start) and
+                    os.path.samefile(start, root + ".max")):
+                raise CliError(own.format(start, "would write"))
+            was = outputs.sha256(start) if os.path.isfile(start) else None
         for k in range(res_summary["reservoir_passes_max"] - 1):
             from . import outputs as _o
             _o.ACTIVE = ("csv",)
@@ -384,6 +388,8 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                     {w: v for w, v in kw.items() if w != "progress"}, log=None))
             finally:
                 _o.ACTIVE = None
+            if was and outputs.sha256(start) != was:        # by a way not foreseen above
+                raise CliError(own.format(start, "wrote"))
             pts = result_root(par_path) + "_points.csv"
             try:
                 tw = reservoir.read_tailwater(pts)
