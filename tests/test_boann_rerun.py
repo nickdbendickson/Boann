@@ -6,6 +6,8 @@
   from before the restart were gone or another run's;
 * a reservoir case begun through reservoir.prepare could not be resumed with `boann run`;
 * sampleint inf, or longer than the run, left the flood out of the arrival maps."""
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -78,6 +80,19 @@ def _cancelled(p, solver="acc", after=1, start=None, **kw):
     finally:
         restart.Checkpoints.save = save
     raise AssertionError("the run was not cancelled")
+
+
+def _json(p):
+    with open(os.path.join(os.path.dirname(p), "results", "run_run.json")) as f:
+        return json.load(f)
+
+
+def _said(p, solver="acc"):
+    """What a run of p prints, line by line."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        cli.run(p, solver=solver, backend="cpu", products="none")
+    return out.getvalue().split("\n")
 
 
 def _names(js):
@@ -649,10 +664,41 @@ def test_boann_rerun_a_flood_between_two_mass_rows_is_no_volume_error():
             with open(os.path.join(d, "results", "run_mass.csv")) as f:
                 last = float(f.read().split()[-1].split(",")[-1])
             assert abs(last - mb["cumulative_error_pct_mass_log"]) < 1e-4, (s, last)
-        # and a peak on a row, taken for its whole interval, hides no error
-        m = np.zeros((1, 12))
-        m[0, [0, 5, 6, 10]] = 300.0, 100.0, 50.0, -100.0
-        assert abs(outputs._mass_series(m, 0.0, 1000.0)["pct"][-1] + 10.0) < 1e-9
+    _in_dir(go)
+    # a peak on a row, taken for its whole interval, hides no error; nor do errors of a flume that
+    # the log rounds to nothing; and every row is a share of the same water
+    m = np.zeros((2, 12))
+    m[:, 0], m[0, [5, 6, 10]], m[1, 10] = (300.0, 600.0), (100.0, 50.0, -50.0), -50.0
+    assert list(outputs._mass_series(m, 0.0, (-100.0, 1000.0))["pct"]) == [-5.0, -10.0]
+    m[:, 10] = 0.0
+    assert outputs._mass_series(m, 0.0, (-0.0012, 0.0016))["pct"][-1] < -70.0
+    # a log of an external solver is all there is: what a passing gain of false water makes of it
+    m = np.zeros((3, 12))
+    m[:, 0], m[:, 5], m[:, 10] = (1, 2, 3), (100.0, 1100.0, 105.0), (0.0, 1000.0, -995.0)
+    assert abs(outputs._mass_series(m, 100.0)["pct"][-1] - 5.0) < 1e-9
+
+
+def test_boann_rerun_water_drained_at_a_point_level_is_outflow():
+    """Booked as less inflow, it left a long run next to no water to measure its error against: a
+    72 h run on a GPU warned of -1.7 % for 0.3 m3 in 20 million."""
+    need_cpu_build()
+
+    def go(d):
+        for s in ("acc", "accq", "nit"):
+            p = _deck(d, ["saveint 0", "massint 200"], solver=s, sim_s=1200.0)
+            before, _js = _run(p, s)
+            with open(os.path.join(d, "run.dem.asc")) as f:
+                h = dict(ln.split()[:2] for ln in [next(f) for _k in range(6)])
+            x, y, dx = float(h["xllcorner"]), float(h["yllcorner"]), float(h["cellsize"])
+            z = outputs.read_grid(os.path.join(d, "run.dem.asc"))[0]
+            row = int(np.argmin(z[:, 6]))
+            with open(os.path.join(d, "run.bci"), "a") as f:
+                f.write("\nP {} {} HFIX {}\n".format(
+                    x + 6.5 * dx, y + (z.shape[0] - row - 0.5) * dx, float(z[row, 6]) - 5.0))
+            st, _js = _run(p, s)
+            assert st["outflow_m3"] > 0.05 * st["injected_m3"], (s, st["outflow_m3"])
+            assert abs(st["injected_m3"] - before["injected_m3"]) < 1e-6 * st["injected_m3"], s
+            assert abs(st["mass_error_m3"]) < 1e-6 * st["injected_m3"], (s, st["mass_error_m3"])
     _in_dir(go)
 
 
@@ -670,13 +716,24 @@ def test_boann_rerun_nscale_scales_the_curves_of_n_with_depth():
                                                            3: (0.1, 0.4, 1.0, 0.1)}
         par = read_par(ensemble.write_member(case, {"name": "m"}, out))
         assert par["ndepthfile"] == os.path.join(d, "c", "tab.txt")
+        # an n of 1 or more, which no run takes, stops before the first member runs
+        real, ran = cli.run, []
+        cli.run = lambda *a, **k: ran.append(1)
+        try:
+            _stops(lambda: ensemble.run(case, vary=("nscale=1,6",), quiet=True, out_dir=out),
+                   ensemble.EnsembleError, "m002_nscale6", "class 3", "from 0.2 to 1.2")
+        finally:
+            cli.run = real
+        assert not ran
     _in_dir(go)
 
 
 def test_boann_rerun_the_ensemble_says_what_its_members_warn_of():
-    said = [["a series was read 2.1% off", "x"], [], ["a series was read -30% off"]]
-    assert ensemble._in_common(said) == ["2 of 3 members warn: a series was read 2.1% off",
-                                         "1 of 3 members warn: x"]
+    said = [("a", ["a series was read 2.1% off", "x"]), ("b", []),
+            ("c", ["a series was read -30% off"])]
+    assert ensemble._in_common(said) == [
+        "2 of 3 members warn (a, c). Member c: a series was read -30% off",
+        "1 of 3 members warn (a). Member a: x"]
     need_cpu_build()
 
     def go(d):
@@ -685,12 +742,16 @@ def test_boann_rerun_the_ensemble_says_what_its_members_warn_of():
             f.write("rain\n6 seconds\n0 0\n0 70\n300 72\n300 80\n0 82\n0 600\n")
         js = ensemble.run(p, solver="fv", backend="cpu", quiet=True, out_dir=os.path.join(d, "e"),
                           vary=("nscale=0.9,1.1",))
-        own = [ensemble._member_warnings(os.path.dirname(m["case"])) for m in js["members"]]
-        assert all(own), own
-        assert [w for w in js["warnings"] if w.startswith("2 of 2 members warn: ")], js["warnings"]
+        assert all(m["warnings"] for m in js["members"]), js["members"]
+        assert [w for w in js["warnings"] if w.startswith("2 of 2 members warn (")], js["warnings"]
         js = ensemble.run(_deck(os.path.join(d, "c")), backend="cpu", quiet=True,
                           out_dir=os.path.join(d, "e2"), vary=("nscale=0.9,1.1",))
         assert not [w for w in js["warnings"] if "members warn" in w], js["warnings"]
+        # a word every member replaces is no matter of the case's
+        js = ensemble.run(_deck(os.path.join(d, "c"), ["sampleint 1800"]), backend="cpu", quiet=True,
+                          out_dir=os.path.join(d, "e3"), vary=("sampleint=1200,60",))
+        w = [w for w in js["warnings"] if "sampleint" in w]
+        assert len(w) == 1 and w[0].startswith("1 of 2 members warn ("), w
     _in_dir(go)
 
 
@@ -710,27 +771,36 @@ def test_boann_rerun_run_on_without_rain_resumes():
     _in_dir(go)
 
 
-def test_boann_rerun_a_run_that_wrote_over_its_start_file_resumes():
+def test_boann_rerun_a_run_that_writes_over_its_start_file_says_so():
+    """It cannot be resumed once it has: the cells dry at the start are read from that file."""
     need_cpu_build()
 
     def go(d):
         _run(_deck(d, ["saveint 100"]))
-        lines = ["saveint 100", "restartint 150", "startfile results/run-0002.wd"]
-        old = os.path.join(d, "results", "run-0002.wd")
-        shutil.copy(old, os.path.join(d, "keep.wd"))
-        p = _deck(d, lines)
-        _run(p)
-        whole = _peak(p)
-        shutil.copy(os.path.join(d, "keep.wd"), old)
+        keep, old = os.path.join(d, "keep.wd"), os.path.join(d, "results", "run-0002.wd")
+        shutil.copy(old, keep)
+
+        def go_on(start, *lines):
+            shutil.copy(keep, old)
+            p = _deck(d, ["saveint 100", "startfile " + start] + list(lines))
+            said = _said(p)
+            js = _json(p)
+            assert ("writes over" in " ".join(js["warnings"])) == ("writes over" in " ".join(said))
+            told = [x for x in said if "writes over" in x]
+            assert len(told) in (0, 2), said                    # before the run and after it
+            return bool(told)
+        assert go_on("results/run-0002.wd", "restartint 150")
+        assert not go_on("results/run-0002.wd")                 # no restart files, nothing to say
+        assert not go_on("keep.wd", "restartint 150")
+        shutil.copy(old, os.path.join(d, "results", "run-0077.wd"))
+        assert not go_on("results/run-0077.wd", "restartint 150")       # past the run's end
+        shutil.copy(keep, old)
+        p = _deck(d, ["saveint 100", "restartint 150", "startfile results/run-0002.wd"])
         ck = _cancelled(p, after=2)             # past 200 s: run-0002.wd is this run's own now
-        with open(old) as f, open(os.path.join(d, "keep.wd")) as g:
-            assert f.read() != g.read()
-        ck = _cancelled(p, start=lambda: _run(p, restart_from=ck))
-        _run(p, restart_from=ck)                # and from a restart file of the resumed run
-        assert _peak(p) == whole
-        with open(old, "a") as f:               # someone else's change is still refused
-            f.write("\n")
-        _stops(lambda: _run(p, restart_from=ck), cli.CliError, "startfile", "has changed")
+        _stops(lambda: _run(p, restart_from=ck), cli.CliError, "startfile", "has changed",
+               "a copy under another name")
+        shutil.copy(keep, old)
+        _run(p, restart_from=ck)
     _in_dir(go)
 
 
@@ -738,11 +808,14 @@ def test_boann_rerun_a_pass_leaves_no_points_file():
     need_cpu_build()
 
     def go(d):
-        p = _grid_tailwater(d)
+        p = _grid_tailwater(d, ["flowlines lines.txt"])
+        with open(os.path.join(d, "lines.txt"), "w") as f:
+            f.write("L 500401 5200101 500401 5200401\n")
+        both = {"run_points.csv", "run_flowlines.csv"}
         _run(p)
-        assert not os.path.exists(os.path.join(d, "results", "run_points.csv"))
+        assert not both & set(os.listdir(os.path.join(d, "results")))
         _st, js = _run(p, products="csv")
-        assert "run_points.csv" in _names(js)
+        assert both <= _names(js)
     _in_dir(go)
 
 

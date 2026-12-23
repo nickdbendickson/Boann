@@ -388,7 +388,11 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
             if abs(peaks[-1] - peaks[-2]) <= res_summary["reservoir_tol"] * max(peaks[-2], 1e-9):
                 break
         if len(peaks) > 1 and "csv" not in outputs.products_wanted(deckio_par(par_path), products):
-            os.remove(pts)                      # a pass's, and no product of this run
+            old = outputs.left_over(root, earlier)          # the passes' own are no product of this run
+            for n in (os.path.basename(root) + x for x in ("_points.csv", "_flowlines.csv")):
+                p = os.path.join(os.path.dirname(root), n)
+                if n not in old and os.path.isfile(p):
+                    os.remove(p)
         res_summary["reservoir_pass_peaks_m3s"] = peaks
         res_summary["reservoir_passes"] = len(peaks)
         if not quiet:
@@ -405,6 +409,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     if restart_from:
         restart.RESUME = os.path.abspath(restart_from)
     restart.CASE = par_in if res_summary else None
+    restart.SAY = None if quiet else out
     try:
         stats = mod.run_par(par_path, **kw)
     except restart.RestartError as e:
@@ -412,7 +417,7 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
     finally:
         outputs.ACTIVE = None
         outputs.EARLIER = {}
-        restart.RESUME = restart.CASE = None
+        restart.RESUME = restart.CASE = restart.SAY = None
         if profile:
             if was is None:
                 os.environ.pop(backends.PROFILE_ENV, None)

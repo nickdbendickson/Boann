@@ -1198,8 +1198,15 @@ kernel void k_end_nit(MF_ARGS_NIT) {
     }
     nreal dx = cst[C_DX];
     cst[C_VCLIP] = cst[C_VCLIP] + t[R_CLIP];
-    cst[C_VIN] = cst[C_VIN] + t[R_EIN] * dt * dx + t[R_RAIN] + t[R_LVL];
-    cst[C_VOUT] = cst[C_VOUT] + t[R_EOUT] * dt * dx;
+    nreal drn = 0;                               // drained at a point level: water out, not less in
+    for (uint i = 0; i < p.n_p; ++i) {
+        if ((pkind[i] == P_HFIX || pkind[i] == P_HVAR) && lvl[pcell[i]] == i + 1u) {
+            nreal dl = red[(size_t)pcell[i] * NIT_NR + R_LVL];
+            if (dl < 0) drn -= dl;
+        }
+    }
+    cst[C_VIN] = cst[C_VIN] + t[R_EIN] * dt * dx + t[R_RAIN] + (t[R_LVL] + drn);
+    cst[C_VOUT] = cst[C_VOUT] + t[R_EOUT] * dt * dx + drn;
     cst[C_VRAIN] = cst[C_VRAIN] + t[R_RAIN];
     if (p.loss != 0u) cst[C_RAIND] = cst[C_RAIND] + cst[C_RAIN] * dt;
     cst[C_WSIG] = t[R_WSIG];

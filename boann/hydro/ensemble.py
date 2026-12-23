@@ -326,6 +326,14 @@ def write_member(case, member, folder, leave=(), base=None):
     now = {k.lower(): v for k, v in lines}      # the member's own files, not the case's
     ns = float(member.get("nscale", 1) or 1)
     qs = float(member.get("qscale", 1) or 1)
+
+    def scaled(row, what):
+        y1, n1, y2, n2 = row
+        if not max(n1, n2) * ns < 1.0:
+            raise EnsembleError("member {}: nscale {:g} takes the Manning n of {} from {:g} to {:g}, and "
+                                "it must stay under 1. Narrow the range of nscale".format(
+                                    member.get("name"), ns, what, max(n1, n2), max(n1, n2) * ns))
+        return y1, n1 * ns, y2, n2 * ns
     if ns != 1.0:
         for ln in lines:
             if ln[0].lower() == "fpfric":
@@ -336,13 +344,12 @@ def write_member(case, member, folder, leave=(), base=None):
                 _write_asc(out, np.where(g == nd, nd, g * ns), xll, yll, dx, fmt="%.6f")
                 ln[1] = out
             elif ln[0].lower() == "ndepth":
-                y1, n1, y2, n2 = (float(v) for v in str(ln[1]).replace(",", " ").split())
-                ln[1] = "{!r} {!r} {!r} {!r}".format(y1, n1 * ns, y2, n2 * ns)
+                ln[1] = "{!r} {!r} {!r} {!r}".format(*scaled(roughness._four(ln[1], "ndepth"), "ndepth"))
             elif ln[0].lower() == "ndepthfile":
                 out = os.path.join(folder, "member.ndepth.txt")
                 with open(out + ".new", "w", encoding="utf-8") as f:
-                    for c, (y1, n1, y2, n2) in sorted(roughness.read_table(ln[1]).items()):
-                        f.write("{} {!r} {!r} {!r} {!r}\n".format(c, y1, n1 * ns, y2, n2 * ns))
+                    for c, row in sorted(roughness.read_table(ln[1]).items()):
+                        f.write("{} {!r} {!r} {!r} {!r}\n".format(c, *scaled(row, "ndepthfile class {}".format(c))))
                 os.replace(out + ".new", out)
                 ln[1] = out
         if "fpfric" not in now and "manningfile" not in now:
@@ -419,14 +426,24 @@ def _member_warnings(folder):
 
 
 def _in_common(said):
-    """One line for each kind of warning in said, the members' lists: how many members gave it, and
-    the first one's words. Warnings that differ only in their figures are of one kind."""
+    """One line for each kind of warning in said, [(member, its warnings)]: which members gave it,
+    and the words of the one with the largest per cent in them. Warnings that differ only in their
+    figures are of one kind."""
     kinds = {}
-    for k, ws in enumerate(said):
+    for name, ws in said:
         for w in ws:
-            kinds.setdefault(re.sub(r"[-+]?\d[\d.e+-]*", "#", w), {}).setdefault(k, w)
-    return ["{} of {} members warn: {}".format(len(by), len(said), by[min(by)])
-            for by in kinds.values()]
+            kinds.setdefault(re.sub(r"[-+]?\d[\d.e+-]*", "#", w), {}).setdefault(name, w)
+
+    def worst(name, by):
+        return max([abs(float(x)) for x in re.findall(r"([-+]?\d+(?:\.\d+)?)\s?%", by[name])] or [0.0])
+    out = []
+    for by in kinds.values():
+        names = list(by)
+        top = max(names, key=lambda n: worst(n, by))        # the first of equals
+        out.append("{} of {} members warn ({}{}). Member {}: {}".format(
+            len(names), len(said), ", ".join(names[:8]),
+            " and {} more".format(len(names) - 8) if len(names) > 8 else "", top, by[top]))
+    return out
 
 
 def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None,
@@ -476,7 +493,9 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         if leave:
             warned.append("the members file's column(s) {} are no word Boann reads and changed "
                           "nothing in the runs".format(", ".join(leave)))
-        for w in deckwords.unread(read_par(case), cli.solver_key(solver)):  # members run quiet
+        given = {w: v for w, v in read_par(case).items()    # not what every member replaces
+                 if w in ("sim_time",) or not all(w in m for m in members)}
+        for w in deckwords.unread(given, cli.solver_key(solver)):  # members run quiet
             warned.append(w)
             say("warning: " + w)
     depths = tuple(depths) if depths else (0.001, 0.3, 0.6)
@@ -492,12 +511,15 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     peaks, arrs, info, grid, hz = [], [], [], None, []
     valid = None
     dropped, said = [], []
+    # all before the first run: a value that stops one stops the ensemble now, not hours later
+    cases = [write_member(case, m, os.path.join(out_dir, m["name"]), leave, base) for m in members]
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
-        p = write_member(case, m, folder, leave, base)
+        p = cases[k]
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
         st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
-        said.append([w for w in _member_warnings(folder) if w not in warned])
+        own = _member_warnings(folder)
+        said.append((m["name"], [w for w in own if w not in warned]))
         # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that
         # produced nothing, or a corrupt grid) must be dropped like any other unusable member, not
         # crash the whole ensemble on the read below. cli.run returns normally in that case.
@@ -513,7 +535,8 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             info.append({"name": m["name"],
                          "settings": {k2: v for k2, v in m.items() if k2 != "name"},
                          "case": p, "wall_s": st.get("wall_s"),
-                         "mass_error_m3": st.get("mass_error_m3"), "dropped": reason})
+                         "mass_error_m3": st.get("mass_error_m3"), "dropped": reason,
+                         "warnings": own})
             dropped.append(m["name"])
             say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
             continue
@@ -542,7 +565,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
                      "case": p, "wall_s": st.get("wall_s"),
                      "reservoir_peak_m3s": st.get("reservoir_peak_m3s"),
                      "reservoir_peak_h": st.get("reservoir_peak_h"),
-                     "mass_error_m3": me, "dropped": reason,
+                     "mass_error_m3": me, "dropped": reason, "warnings": own,
                      "wet_area_m2": float(np.count_nonzero(pk > outputs.DRY)) * dx * dx})
         if reason is not None:
             dropped.append(m["name"])

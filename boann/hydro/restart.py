@@ -17,6 +17,7 @@ yet.
 import hashlib
 import json
 import os
+import re
 
 import numpy as np
 
@@ -30,6 +31,8 @@ FORMAT = 3                  # 2: input files, options and members recorded; 3: d
 RESUME = None
 # the case's own .par while `boann run` runs the deck derived from it for a reservoir
 CASE = None
+# where `boann run` prints, while it runs one that is not quiet
+SAY = None
 # how the case's own files are named among the inputs, beside those of the deck derived from it
 OWN = "the case's "
 
@@ -96,11 +99,32 @@ class Checkpoints(object):
         self.written = 0
         self.snapshots = {}         # the depth snapshots written so far: {name: SHA-256}
         self.before = {}            # those of the sessions before this one
+        self.over = self._writes_over_start(par)
         self.nc_tail = None         # the last NetCDF frame written so far (NetcdfFrames.tail)
 
     @property
     def active(self):
         return self.interval > 0 or self.resume_path is not None
+
+    def _writes_over_start(self, par):
+        """The name of the start file when it is a depth snapshot this run writes too, else None."""
+        path = self.files.get("startfile", {}).get("path", "")
+        folder, n = os.path.split(os.path.realpath(path))
+        name = os.path.basename(self.root)
+        k = re.fullmatch(r"-(\d{4,})\.wd", n[len(name):]) if n.startswith(name) else None
+        try:
+            every, sim = float(par.get("saveint") or 0), float(par.get("sim_time") or 0)
+        except (TypeError, ValueError):
+            return None
+        if k and folder == os.path.realpath(os.path.dirname(self.root)) and \
+                0.0 < every and int(k.group(1)) * every <= sim + 1e-6:
+            return n
+        return None
+
+    def over_note(self):
+        return ("the start file {} is a depth snapshot this run writes over, so its restart files are "
+                "of no use after that. Start from a copy under another name to be able to resume "
+                "it".format(self.over))
 
     def due(self, t):
         return t >= self.next_t - 1e-9 * max(1.0, t)
@@ -173,12 +197,6 @@ class Checkpoints(object):
                                    "file): resume with the case, solver and Boann version that "
                                    "wrote it, or run the case from the start".format(
                                        p, k.replace("_", " "), self.meta[k], meta.get(k)))
-        start = self.files.get("startfile")
-        if start and os.path.realpath(start["path"]) == os.path.realpath(os.path.join(
-                os.path.dirname(self.root), os.path.basename(start["path"]))) and \
-                meta["snapshots"].get(os.path.basename(start["path"])) == start["sha256"]:
-            # started from a snapshot in its own results folder, which the run wrote over
-            self.meta["inputs"]["startfile"] = meta["inputs"].get("startfile")
         self._same_inputs(p, meta["inputs"])
         for k, v in self.meta["options"].items():
             if meta["options"].get(k) != v:
@@ -218,9 +236,12 @@ class Checkpoints(object):
                                "solver and backend that wrote it, or run the case from the start"
                                .format(p))
         if bad:
+            over = self.over and "startfile" in differ
             raise RestartError("restart file {} is for other input files than the case has now: {}. "
-                               "Put the first run's back, or run the case from the start".format(
-                                   p, "; ".join(bad)))
+                               "Put the first run's back, or run the case from the start{}".format(
+                                   p, "; ".join(bad), ". A run of this case writes its own depth "
+                                   "snapshot over the start file: start from a copy under another "
+                                   "name" if over else ""))
 
     def stats(self):
         """The run's stats on its restart files, at its end, for run.json: the input files, what
@@ -244,6 +265,8 @@ class Checkpoints(object):
             "run the case from the start for them".format(what, outputs.snapshot_ranges(names))
             for what, names in (("are not in the results folder any more", gone),
                                 ("are not the ones this run wrote", other)) if names]
+        if self.over and self.interval > 0:
+            out["snapshot_warnings"].append(self.over_note())
         nc = self.root + "_results.nc"
         if self.nc_tail and outputs.own_unfinished_nc(nc, self.nc_tail):
             outputs.EARLIER.pop(os.path.basename(nc), None)
@@ -283,4 +306,6 @@ def for_run(par_path, root, engine, shape, precision, breach=False, options=None
             par.get("restartfile") in (None, True, ""):
         return None
     ck = Checkpoints(par_path, par, root, engine, shape, precision, breach, options)
+    if ck.over and ck.interval > 0 and SAY:
+        SAY("warning: " + ck.over_note())       # now, while the file is still there
     return ck if ck.active else None

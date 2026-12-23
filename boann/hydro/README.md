@@ -94,7 +94,7 @@ library only). The engine's own files do not change.
 | File | What it holds |
 |---|---|
 | `<resroot>_peak_depth.tif`, `_peak_speed.tif`, `_peak_depth_x_velocity.tif`, `_arrival_time.tif`, `_time_of_peak.tif`, `_peak_wse.tif` (and `_final_bed.tif`, `_coarse_*.tif` when the run writes those grids) | Tiled, deflate-compressed float32 GeoTIFF with the coordinate system, nodata -9999 and units; BigTIFF past 4 GB. |
-| `<resroot>_mass.csv` | The mass log with headers, running inflow / outflow / rain totals and the cumulative volume error in per cent. |
+| `<resroot>_mass.csv` | The mass log with headers, running inflow / outflow / rain totals (from the rates at the rows, so rough where the flow changes fast) and the cumulative volume error, in per cent of all the water the run held. |
 | `<resroot>_extent.geojson` | Polygons of the peak depth by class (`extent_depths`, default 0.001 0.3 0.6 1 2 3 m). |
 | `<resroot>_arrival.geojson` | Polygons of arrival-time bands (`arrival_bands`, default 0.25 0.5 1 2 4 8 12 24 48 h). |
 | `<resroot>_results.nc` | Only when asked for (`nc`): the peak grids in one CF-1.8 NetCDF (classic, 64-bit offsets). |
@@ -196,13 +196,15 @@ without a quadtree), a word given twice (the last line counts), and a deck run w
 `--solver external`. `boann ensemble` stops on a `--vary` or `--dist` key Boann does not read and on
 a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, `qscale` or a `res_` key, and `ensemble.json`'s `warnings` name the deck's unused words, the
 members file's other columns, an ensemble whose members all came out the same, and what the members' own
-`run.json` files warn of (one line for each kind, with the number of members).
+`run.json` files warn of: one line for each kind, with the members and the words of the worst; each
+member's own list is under `members`.
 
-**Outflow of the FV family on very small cells.** FV1, FV2, DG2, `fvq` and `subfv` add up the outflow over
-an open edge in steps of 1e-4 m3/s per cell face. On cells of 1 to 5 cm that is as much as a face
-passes: `outflow_m3`, the `.mass` outflow and the volume error can then be 1 to 90 % off, with a
-warning, while depths and speeds are right. ACC on
-the CPU does not have this limit; on a GPU it adds the outflow up in the same steps.
+**Outflow of the FV family where little water passes a cell.** FV1, FV2, DG2, `fvq` and `subfv` add up
+the outflow over an open edge in steps of 1e-4 m3/s per cell face. Where a face passes less than about
+1e-3 m3/s (cells of 1 to 5 cm, or a thin sheet of rain water on cells of about 1 m), `outflow_m3`,
+the `.mass` outflow and the volume error can be well off, up to 90 % and more in tests. Depths and speeds
+do not use that sum. `run.json` warns when the error passes 1 % of the water. ACC on the CPU does not have
+this limit; on a GPU it adds the outflow up in the same steps.
 
 **0 for an interval.** An interval in the deck is in seconds of simulated time. A negative one, or
 one that is not a number, stops the run. `sampleint` and `ncint` longer than the run, or `inf`, count as 0;
@@ -292,7 +294,10 @@ reservoir file names, and a `.prj` or WKT file the `crs` key names; not the `.pr
 which moves no water), and is refused, with the name of what differs,
 for anything else: a run that has begun cannot take a new inflow, DEM or structure. It is also refused
 when a member is missing. Where the files lie does not count, so a case folder that has moved, `.par`
-or TOML, resumes, and a `restartfile` line may be added to the case. Runs with a breach file do not
+or TOML, resumes, and a `restartfile` line may be added to the case. A run started from a depth snapshot in its own
+results folder (`startfile results/run-0002.wd`) writes over that file when it gets to its own snapshot of
+that number and cannot be resumed after that; it warns at the start. Start from a copy under another
+name instead. Runs with a breach file do not
 write one. Sub-grid
 FV and the quadtree solvers (`accq`, `fvq`) have no restart files: they stop on `restartfile` or
 `--restart`, and say on the console and in `run.json` that `restartint` does nothing. A reservoir
