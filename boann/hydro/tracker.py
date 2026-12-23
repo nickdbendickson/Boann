@@ -128,8 +128,11 @@ class Tracker(object):
         # 0 is no interval: the default (deckwords.unread says so in run.json)
         self.dt = max(_num(par, "sampleint", 0.0) or DEFAULT_SAMPLEINT, 1e-6)
         self.thresholds = outputs.parse_list(par.get("arrival_depths"), DEFAULT_THRESHOLDS)
+        if not self.thresholds:
+            raise ValueError("arrival_depths {}: no depth in it".format(par.get("arrival_depths")))
         # a depth under `reach` is under every threshold, in float32 and in float64
         low = min((d for d in self.thresholds if d == d), default=math.inf)
+        low = min(low, float(np.finfo(np.float32).max))
         self.reach = float(np.nextafter(np.float32(low), np.float32(-np.inf)))
         self.next_t = 0.0
         self.t_prev = None

@@ -6,6 +6,7 @@
 - boann_tracker_maps_equal_the_whole_grid_rule: the maps are updated only in the box round the
   cells over a threshold (Boann 14.16.5); on random moving water they equal, bit for bit, the rule
   applied to every cell, also with no-data cells, a threshold of 0 and a restart in between.
+- boann_tracker_restart_keeps_every_threshold: the box is rebuilt from all the depths on a restart.
 - boann_tracker_needs: velocities are asked for only when a frame or a point reads them.
 - boann_flow_line_matches_the_gauge: a flow line drawn on a gauge's section carries the same
   water as the engine's .discharge gauge (FV1, DG2: within 0.5 % over the run), drawn the other
@@ -23,6 +24,7 @@ import math
 import os
 import shutil
 import tempfile
+import warnings
 
 import numpy as np
 
@@ -122,7 +124,7 @@ def test_boann_tracker_maps_equal_the_whole_grid_rule():
                 ref.sample(t, h)
                 assert np.array_equal(h, keep)
                 boxes.append(trk.box)
-                if k == 33:                                         # a restart file in between
+                if k in (10, 21, 22, 33, 45):   # restart files in between, some just before it dries
                     st = trk.state()
                     assert st["over_prev"].dtype == np.float64
                     trk = make()
@@ -134,6 +136,35 @@ def test_boann_tracker_maps_equal_the_whole_grid_rule():
                 t += float(rng.uniform(1, 30))
             if min(trk.thresholds) > 0.0:
                 assert None in boxes and any(b and b[0].stop - b[0].start < ny for b in boxes)
+
+
+def test_boann_tracker_restart_keeps_every_threshold():
+    """A cell over the lower depth only, listed second, dries right after a restart; a list with no
+    depth in it stops; a depth past float32 is no error."""
+    z, ok = np.zeros((5, 5)), np.ones((5, 5), bool)
+
+    def make(words):
+        return tk.Tracker({"arrival_depths": words, "sampleint": "10"}, ".", "/nonexistent/run",
+                          5, 5, 0.0, 0.0, 1.0, z, ok, 100.0, 1e9, set())
+    h = z.copy()
+    h[2, 3] = 0.2
+    a = make("0.6 0.1")
+    a.sample(0.0, h)
+    b = make("0.6 0.1")
+    assert b.restore({k: np.copy(v) for k, v in a.state().items()}, 0.0)
+    b.sample(10.0, z)
+    assert b.rec[1, 2, 3] == 10.0 and b.dur[1, 2, 3] == 5.0
+    try:
+        make(",")
+    except ValueError as e:
+        assert "arrival_depths" in str(e)
+    else:
+        raise AssertionError("a depth list with no depth was taken")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        c = make("1e39")
+    c.sample(0.0, np.full((5, 5), 5.0))
+    assert np.isnan(c.arr).all()
 
 
 def test_boann_tracker_needs():
