@@ -485,15 +485,17 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   point inflows in deck order; rain; the clamp at 0 (reported); point levels; maxima and arrival.
 - **Deep water and the wave limit (Boann 15.0.0; ACC, ACC quadtree and NIT).**
   *What was wrong.* Up to 14.19.1 (seen in 10.3.0, the oldest version tried, and in 14.16.2; the ACC
-  quadtree since it exists) these three solvers could set a deep pool ringing at the default cfl, and
+  quadtree since it exists) these three solvers could set a deep pool ringing, mostly at the default cfl, and
   the peak depths then read metres too high, with no sign of it in the mass balance. The scheme carries
   every wave on the grid while 2 g h dt^2 / dx^2 < 1; cfl 0.7 is 2 % inside that, and at theta 1 nothing
   damps a wave at rest. At a constant step that is enough, but every change of the step feeds the short
   waves, and the step was cut to land on each snapshot, series knot and bed update, and followed the
   pool's own ripples. Runoff into a 5 m pool (level 9 m) read 18 m; a 10 m pool of 90 m cells with
   rain knots every 10 s and a snapshot a minute read 14 m too high; and a breach with a
-  `trigger_level_m` 0.6 m above the pool fired at 993 s in a run where the pool rises 3 cm. FV1, FV2,
-  DG2 and `subfv` are not concerned.
+  `trigger_level_m` 0.6 m above the pool fired at 993 s in a run where the pool rises 3 cm. A lower cfl
+  did not rule it out: at cfl 0.3, with a snapshot a minute, 14.19.1 let that 10 m pool rise 5.30 m
+  (rain knots every 10 s) or 1.81 m (every 20 s) instead of 0.17 m, and a 5 m pool of 30 m cells 0.34 m
+  instead of 0.20 m. FV1, FV2, DG2 and `subfv` are not concerned.
   *What the step does now* (`a9_step`, `nit_step`). (1) The faces are always updated once over one held
   full step, and from its start to its end the state goes in a straight line: the volumes move at the
   step's discharges, and the discharges go from the old to the new in the same proportion. An event
@@ -504,7 +506,15 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   the change can put in. While the held step stays, nothing is damped. (3) The rest of a full step is
   dropped if the limit falls below it on the way, which takes energy out too. (4) ACC and its quadtree:
   a theta below 1 lowers the wave limit to 2 g h dt^2 / dx^2 < theta, so a face's weight stays above
-  2.2 g h dt^2 / dx^2 (1 in the deepest water at cfl 0.7, theta as given in shallow water).
+  2.2 g h dt^2 / dx^2 (1 in the deepest water at cfl 0.7, theta as given in shallow water). (5) A level
+  edge's faces, too, are updated once a full step. Where knots split it they see the level's mean about
+  the step's middle, under a triangle two steps wide (`a9_hat`, `nit_hat`), and a point level's cell goes
+  straight to that mean, so swell or gauge noise finer than the step averages out instead of folding
+  into slow waves. With 0.5 m of swell of 5 to 15 s, a reading a second, on a 1.5 m surge at the end of a
+  10 m deep channel of 90 m cells, ACC's highest level is within 7 cm of FV1's (11.55 to 11.59 m). Such a
+  swell itself is not on the grid: add its run-up separately. (6) The full step ends where a gate moves
+  suddenly, by over a tenth of its largest opening within 10 s (`structure.sudden_times`), and the faces
+  are updated anew. A gate that moves slower acts from the next full step.
   *What moves.* Pools that rang: the three above now read 9.1 m, 0.17 m of rise (as cfl 0.3 does), and
   no breach. On the six standard cases (cases.py) peak depths move as follows, against 14.16.2:
 
@@ -518,6 +528,17 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   | theta 0.7, cfl 0.7: `nested`, which rang | -0.49 m | 216 (RMSE to FV1 0.049 -> 0.002 m) |
   | theta 0.7, cfl 0.3, the other five | -0.13 m | 0 to 6, nearly all round the source |
 
+  Peak speed (`.maxVc`, m/s) and peak depth x speed (`.maxDV`, m2/s) move more, against 14.19.1 at cfl
+  0.7. They fall at the first splash of a source on a dry bed, and in the basin that rang:
+
+  | Setting | Largest change of `.maxVc` | Largest change of `.maxDV` |
+  |---|---|---|
+  | ACC, theta 1 | lake 5.44 -> 3.18, nested 6.33 -> 5.42, valley 5.27 -> 4.98, the others under 0.01 | lake 5.67 -> 4.44, nested 1.62 -> 0.93, valley 1.39 -> 1.29, the others under 0.01 |
+  | ACC, theta 0.7 | lake 3.78 -> 2.32, nested 1.72 -> 0.36, the others under 0.3 | nested 9.32 -> 0.08, lake 5.67 -> 4.44, diagonal 10.71 -> 9.98, valley and compact 0.44, cell 0.09 |
+  | NIT | 0.05 (diagonal), the others under 0.01 | 0.06 (diagonal), the others under 0.01 |
+
+  At theta 1 14 to 25 cells of the lake, the nested basin and the valley move by over 0.1 m/s.
+
   The lower peaks round a source at theta 0.7 were the depth of the one step cut short at an event: in
   the diagonal valley 3.08 m for a step or two amid 2.86 m, now 2.90 m amid 2.87 m.
   Behind a dam-break front at theta 1 the peaks are near the solver's own small-step ones, and mostly a
@@ -527,23 +548,41 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   Not every such run is that tame. Where a sudden dam break several metres deep runs over rough ground
   with a low n (11.6 m of water, n 0.04 and 10.5 m, n 0.03, on a dry bed with 0.1 m of roughness, 10 m
   cells), the snapshot interval alone moves ACC's theta 1 peaks by over a metre in 5 to 11 % of the
-  wet cells (up to 5.7 m; 3 to 5 % of them before) and NIT's by up to 1 m (4.5 m before), and ACC reads
-  0.6 m above its own cfl 0.1 run on average. All of these peaks are far too high (12 to 14 m where FV1
-  reads 5.8 m). With n 0.06 no cell moved by a metre. Use FV1 for a sudden dam break.
+  wet cells (up to 5.7 m; 3 to 5 % of them before) and NIT's by up to 1 m (4.5 m before). ACC's mean
+  peak over the flooded land is then not its own cfl 0.1 run's either: 0.6 to 1.1 m lower in a channel, 0.4
+  to 0.5 m lower down a 0.3 % slope, up to 0.2 m lower through a gap or from a round pool, and from
+  0.2 m lower to 0.5 m higher where the roughness is normally distributed (sd 0.1 m). Against 14.19.1 the
+  peaks behind such fronts come down by 0.35 to 0.8 m in the channel, 0.4 to 0.5 m on the slope and 0.2 m
+  through the gap, and go up by 0.1 to 0.35 m in the other two. All of these peaks are far too high (12 to
+  14 m where FV1 reads 5.8 m). With n 0.06 no cell moved by a metre. Use FV1 for a sudden dam break.
   *Rain in float32* (ACC, its quadtree and NIT on a GPU, and the float32 CPU builds). At a constant step a
-  cell rounds the same few micrometres of rain the same way each step: a 40 m pool lost or made 2 to 4 %
-  of the rain, in 14.16.2 too, and with the step held it would have shown more often. Rain now falls in
-  whole 2^-18 m (4 micrometres), rounded up and taken off the next step: 0.03 % there or less, and up to
-  0.15 % of what losses leave of it. NIT keeps a volume per coarse cell and had it worse: 5 mm/h on 17 m of
+  cell rounds the same few micrometres of rain the same way each step: over two hours a 40 m pool made
+  3 % of the rain at 20 mm/h, and lost 5 % at 5 and 10 mm/h and 41 % at 1 and 2 mm/h (14.19.1). Rain now
+  falls in whole 2^-18 m (4 micrometres), rounded up and taken off the next step: at theta 1 the error
+  there is 0.05 % or less from 2 to 100 mm/h and 0.1 % at 1 mm/h. With losses each cell keeps what is too
+  small to add for its next step, so the ground holds what losses leave of the rain, however gentle
+  (a day of 20 to 60 mm: under 0.01 %). At theta below 1 the flow between cells rounds too: at theta 0.7
+  that pool still loses 7 % of the rain at 1 mm/h, 10 % at 2, 2 to 4 % at 5 and 0.5 % at 10, always under
+  a millimetre of its depth. The mass balance shows it. NIT keeps a volume per coarse cell and had it worse: 5 mm/h on 17 m of
   water was lost whole at 5 m coarse cells and came out two thirds too much at 10 m, and on 40 m or more
   it was lost whole. There each cell now takes its rain in parcels its volume adds without rounding, and
   keeps the rest, less than one parcel (under 0.03 mm of rain on 100 m of water), for its next step:
   still pools up to 300 m deep, and one with runoff and losses, hold all the rain booked to 1 part in
   10^5. The float64 CPU engines did not have this and add rain as before.
+  *NIT in float32* also keeps its clock to the time the steps add up to: it rounded each constant step the
+  same way and ran up to 1.6 % fast or slow over days, and an inflow's volume with it (now under 0.001 %
+  over 72 h). And it lands on snapshots and a `sim_time` float32 cannot hold exactly, 600.1 s say, where
+  it stopped with "made no progress".
   *Cost.* Up to 11 % more steps on the standard cases and one-hour dam breaks (a quarter fewer where the
   old run rang); up to 30 % more on dam breaks of a minute or two; and up to about 90 % more where events
   are closer together than the step, since each one stops it.
-  *What is still not cured.* Behind a dam-break front the scheme itself overshoots at theta 1, at any
+  *What is still not cured.* Where a second, fast and uneven flow on the same grid makes the wave limit
+  flutter, the held step keeps changing, and each change takes something out of a short wave elsewhere: a
+  hump 3 cells wide that ran 120 cells down a 10 m deep lake beside a steep stream rose 0.70 m at the far
+  wall in ACC and 0.75 m in NIT (0.82 and 0.87 in 14.19.1; 0.85 and 0.92 without the stream), and after 300
+  cells 0.56 and 0.63 m (0.66 and 0.75; 0.72 and 0.84). At cfl 0.3 it is 0.75 and 0.80, and 0.60 and 0.68 m.
+  A hump 8 cells wide lost 4 %. For a landslide wave or a short surge on a lake use cfl 0.3 and put the
+  stream on a grid of its own, or use FV1. Behind a dam-break front the scheme itself overshoots at theta 1, at any
   cfl (it has no advection term): use FV1 there. At theta below 1 the depth of an inflow cell still
   depends on the step (2.0 m at cfl 0.7, 2.7 m at cfl 0.3, FV1 2.6 m in `breach_inflow_cell`). A shock
   over rough ground at theta 1 can still grow a rounding to decimetres, and in the cases above to metres:
@@ -665,8 +704,9 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
     at rest; flat channel (FV1, 3.3, 1 and 0.37 m cells: the opening 1 to 9.5 cells wide) within 1 mm of the HDS-5 headwater; road-fill
     valley (2.4 x 1.8 m box, 25 m3/s): peak culvert Q / pool NIT 2 m r = 1 and r = 4 11.27 /
     11.058 m, NIT 4 m r = 2 11.32 / 11.058, FV1 4 m 11.28 / 11.053, ACC 2 m 11.27 / 11.058
-    (an independent 2-D model's culvert, 4 m cells: 11.23 / 11.060; see docs/CHANGELOG.md). NIT on the flat 0.008-n channel rings (as ACC does at theta 1; NIT
-    has no theta), so its pool there is 8-14 cm above HDS-5: use the valley numbers for NIT.
+    (an independent 2-D model's culvert, 4 m cells: 11.23 / 11.060; see docs/CHANGELOG.md). On the flat 0.008-n
+    channel NIT's pool is 1.5 cm (r = 1) and 4.6 cm (r = 2) above HDS-5 and ACC's at theta 1 1.1 cm; up
+    to 14.19.1, where the channel rang, 14, 10 and 14 cm.
     Every output of decks without culverts is byte-identical to the base on NIT (float64 and
     float32), FV1, FV2 and DG2.
 - **DG2 (Boann 14.4.0).** The same culvert file, keys, tables, limits and blockage as FV1.

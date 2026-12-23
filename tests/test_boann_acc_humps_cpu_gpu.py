@@ -7,8 +7,8 @@ default, on every GPU and in the float32 C++ build of the same kernels alike: th
 the front, and the ringing amplified round-off. Moving ONE cell of the float64 run by 1e-12 m gave
 0.07 to 0.12 m RMSE. Most of that ringing came from the changing time step. Since 15.0.0 the step is
 held (kernels_acc9.metal a9_step), and on the 2250-cell copy here
-- theta 1: 1e-12 m in one cell moves the peak depth by 2 to 3 mm RMSE (5 cm at most) and 1e-6 m by
-  15 mm; float32 is within 24 mm (13 cm at most) of float64. Better, not cured: the scheme has no
+- theta 1: 1e-12 m in one cell moves the peak depth by 0.4 to 9 mm RMSE by cell (13 cm at most)
+  and 1e-6 m by 15 mm; float32 is within 24 mm (13 cm at most) of float64. Better, not cured: the scheme has no
   advection term and still overshoots behind such a front;
 - theta 0.7 (de Almeida et al. 2012): 1e-12 m moves nothing and float32 is within 4 mm (2 cm at most).
 
@@ -120,7 +120,7 @@ def _volume_closed(stats):
 
 def test_acc_humps_well_conditioned_float32_matches_float64():
     """theta 0.7: float32 (the CPU build of the GPU kernels) is within 1 cm RMSE and 5 cm of
-    float64 on the peak depth (measured: 1.3 mm and 14 mm)."""
+    float64 on the peak depth (measured: 3.4 mm and 19 mm)."""
     need_cpu_build()
     h = Humps()
     try:
@@ -151,8 +151,9 @@ def test_acc_humps_well_conditioned_opencl_matches_float64():
 
 def test_acc_humps_theta1_keeps_round_off_small():
     """A 1e-12 m change in one cell of the float64 run moves the peak depth by under 2 cm RMSE at
-    theta 1, the Runner's default (measured: 2 to 3 mm; 0.07 to 0.10 m up to 14.19.1, whose changing
-    step set the front ringing), and by nothing at theta 0.7."""
+    theta 1, the Runner's default (measured with 40 cells and sizes: 0.4 to 9 mm, 0.13 m at most in a
+    cell; 0.07 to 0.10 m up to 14.19.1, whose changing step set the front ringing), and by nothing at
+    theta 0.7."""
     need_cpu_build()
     h = Humps()
     try:

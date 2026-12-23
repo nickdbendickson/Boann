@@ -102,8 +102,7 @@ typedef float real;
 #define S_REST 22     // 1: this step is the rest of a full step, whose faces stand
 #define S_LEFT 23     // the time from the end of this step to the end of the whole full step
 #define S_RREM 24     // float32: rain still to fall (0 or less: fallen in advance) (m)
-#define S_RSUM 25     // float32: the rain fallen so far in the run (m)
-#define S_WORDS 26
+#define S_WORDS 25
 
 // words of ust (uint, GPU atomics only)
 #define U_SMAX 0      // float bits of the step's largest wave speed
@@ -159,6 +158,8 @@ struct Params {
     uint nt;              // tiles (the quadtree's 16 x 16-fine-cell blocks)
     uint loss;            // 1: rainfall losses (losses.py; Boann 13.7.0): nm[nc + C] is leaf C's
                           // share of the rain that reaches the grid (the mean of its fine cells')
+    uint lbase;           // the level series about the batch (a9_hat): where they start in ser_ab
+    uint lrow;            // ... and the reals of each; 0: none
     real dx;              // the fine cell (m)
     real dt_max;          // initial_tstep
     real alpha;           // min(cfl, CFL_MAX)
@@ -445,8 +446,11 @@ inline bool a9_stepping(device real* st, constant Params& p) {
 // constant step a cell rounds the same sum the same way step after step: 1 to 4 % of the rain was
 // lost, or made, in pools 5 to 40 m deep. So the rain falls in whole 2^-18 m (4 micrometres), which
 // float32 adds exactly up to 32 m of water and nearly so beyond. What a step rounds up (never down)
-// is taken off the next (S_RREM). With losses a cell gets its share of the rain so far (S_RSUM), less
-// what it had of it, both in whole 2^-18 m. float64 needs none of this.
+// is taken off the next (S_RREM). With losses a cell gets its share in parcels its depth adds without
+// rounding (2^-26 m on a shallow sheet, 2^-18 m on 32 m), and keeps what is left over, less than one
+// parcel, for its next step (inq's second grid): the shares change every lossint, and a share rounded
+// to 2^-18 m each time gave a long gentle storm 7 % too much or 4 % too little. float64 needs none
+// of this.
 #define A9_RQ RL(262144.0)
 inline real a9_rain_step(device real* st, real rd) {
 #if !defined(A9_F64)
@@ -454,18 +458,59 @@ inline real a9_rain_step(device real* st, real rd) {
         const real sum = st[S_RREM] + rd;
         rd = a9_max(ceil(sum * A9_RQ), RL(0.0)) / A9_RQ;
         st[S_RREM] = sum - rd;
-        st[S_RSUM] = st[S_RSUM] + rd;
     }
 #endif
     return rd;
 }
-inline real a9_rain_share(device const real* st, real share) {
+// left: what the cell has still to take
+inline real a9_rain_share(device const real* left, real rd, real share, real h) {
 #if defined(A9_F64)
-    return st[S_RDEPTH] * share;
+    return rd * share;
 #else
-    const real now = st[S_RSUM], before = now - st[S_RDEPTH];
-    return (floor(now * share * A9_RQ + RL(0.5)) - floor(before * share * A9_RQ + RL(0.5))) / A9_RQ;
+    const real due = left[0] + rd * share, top = fabs(h) + due;
+    real parcel = RL(1.4901161193847656e-8);                      // 2^-26 m
+    while (parcel * RL(16777216.0) < top) {                       // 2^24
+        parcel = parcel * RL(4.0);
+    }
+    return floor(due / parcel) * parcel;
 #endif
+}
+
+// The mean of series s about the time c (s since the batch start), under a hat 2 w wide, for a level
+// that a full step sees once (Boann 15.0.0); now: its value where no event splits that step, which is
+// the same on a straight line. One reading a full step folds a swell or a gauge's noise finer than the
+// step into slow waves (a 0.5 m swell of 6.2 s read 1.4 m too high in a 10 m deep channel of 90 m
+// cells), and updating the edge's faces at every event instead sets a deep pool ringing. The hats of
+// equal steps add up to 1, so no part of the record is lost. The knots about the batch are the host's
+// (engine_acc9.LevelRows: x, v pairs, x from the batch's end).
+inline real a9_hat(device const real* ser_ab, uint s, real c, real w, real now, constant Params& p) {
+    const uint k = p.lrow != 0u ? (uint)(ser_ab[p.lbase + s] + RL(0.5)) : 0u;
+    if (k == 0u) {
+        return now;                                               // a constant
+    }
+    device const real* e = ser_ab + p.lbase + p.n_series + (k - 1u) * p.lrow;
+    c -= p.t_end;
+    real sum = RL(0.0);
+    for (uint j = 0u; j + 3u < p.lrow && e[j] < c + w; j += 2u) {
+        const real x0 = e[j], v0 = e[j + 1u], x1 = e[j + 2u], v1 = e[j + 3u];
+        for (uint up = 0u; up < 2u; ++up) {                 // up the hat, then down it
+            const real a = a9_max(x0, up == 0u ? c - w : c), b = a9_min(x1, up == 0u ? c : c + w);
+            if (b > a) {                                          // Simpson: exact on a parabola
+                const real m = RL(0.5) * (a + b), g = (v1 - v0) / (x1 - x0);
+                const real fa = (w - fabs(a - c)) * ((v0 - now) + g * (a - x0));
+                const real fm = (w - fabs(m - c)) * ((v0 - now) + g * (m - x0));
+                const real fb = (w - fabs(b - c)) * ((v0 - now) + g * (b - x0));
+                sum += (b - a) * (fa + RL(4.0) * fm + fb);
+            }
+        }
+    }
+    return now + sum / (RL(6.0) * w * w);
+}
+
+// the level a level edge's faces see over the full step in hand, updated once over it
+inline real a9_level(device const real* ser_ab, uint s, device const real* st, constant Params& p) {
+    const real now = a9_series(ser_ab, s, st[S_TMID]), w = st[S_DT] + st[S_PART];
+    return st[S_PART] > RL(0.0) ? a9_hat(ser_ab, s, st[S_T] + RL(0.5) * w, w, now, p) : now;
 }
 
 // the longest step the wave limit allows in a state whose largest wave speed is smax
@@ -513,7 +558,7 @@ inline real a9_keep(real q0, real q, real raw, real w) {
 
 inline void a9_begin(device real* st, device real* inq, device const uint* s_cell,
                      device const uint* s_kind, device const uint* s_ser,
-                     device const real* ser_ab, constant Params& p) {
+                     device const real* ser_ab, device real* sdh, constant Params& p) {
     st[S_DT] = RL(0.0);
     if (st[S_DONE] != RL(0.0)) {
         return;                       // S_LAST keeps saying whether the batch landed on t_end
@@ -551,6 +596,16 @@ inline void a9_begin(device real* st, device real* inq, device const uint* s_cel
         }
     }
     st[S_QSRC] = qsrc;
+    // the level each point level has at the end of the full step: at its middle, or where events split it
+    // the mean about that
+    for (uint s = 0u; s < p.n_src; ++s) {
+        if (s_kind[s] == A9_PLEVEL) {
+            const real still = st[S_PART], w = (st[S_FULL] - st[S_LEFT]) + still;
+            const real now = a9_series(ser_ab, s_ser[s], tm);
+            sdh[p.n_src + s] = st[S_REST] != RL(0.0) || still > RL(0.0)
+                    ? a9_hat(ser_ab, s_ser[s], (t + dt + still) - RL(0.5) * w, w, now, p) : now;
+        }
+    }
     real rd = RL(0.0);
     if (p.rain != 0u) {
         rd = a9_max(a9_series(ser_ab, p.rain - 1u, tm), RL(0.0)) * dt;
@@ -907,7 +962,7 @@ kernel void k_head(AQ_ARGS) {
     }
     a9_end(st, ust, rows, s_kind, sdh, p);
     if (p.mode == 0u) {
-        a9_begin(st, inq, s_cell, s_kind, s_ser, ser_ab, p);
+        a9_begin(st, inq, s_cell, s_kind, s_ser, ser_ab, sdh, p);
         if (p.n_culv != 0u) {
             // culvert patches and level cells are fine leaves (engine_accq.mesh_levels), so
             // the uniform ACC's culvert step reads and plans them unchanged
@@ -965,7 +1020,7 @@ kernel void k_faces(AQ_ARGS) {
             if (I != AQ_NONE) {
                 eta_in = z[I] + h[I];
             }
-            const real level = ek == A9_LEVEL ? a9_series(ser_ab, info >> 6, st[S_TMID])
+            const real level = ek == A9_LEVEL ? a9_level(ser_ab, info >> 6, st, p)
                                               : RL(0.0);
             const real qo = lo ? -qf[f] : qf[f];
             const real qp = (aq_side(qf, flen, sz, coff, cface, C, ta) +
@@ -997,7 +1052,8 @@ kernel void k_scale(AQ_ARGS) {
     if (p.loss != 0u) {
         // rainfall losses: the leaf's share of the rain; the plain expression below is kept as
         // it was so a run without losses is computed exactly as before
-        avail = h[C] * cs * cs + inq[C] + a9_rain_share(st, nm[p.nc + C]) * cs * cs;
+        avail = h[C] * cs * cs + inq[C] + 
+                a9_rain_share(inq + p.nc + C, st[S_RDEPTH], nm[p.nc + C], h[C]) * cs * cs;
     } else {
         avail = h[C] * cs * cs + inq[C] + st[S_RDEPTH] * cs * cs;
     }
@@ -1129,7 +1185,13 @@ kernel void k_cont(AQ_ARGS) {
         if ((okc & A9_OK_VALID) != 0) {
             real hn;
             if (p.loss != 0u) {
-                hn = hc + a9_rain_share(st, nm[p.nc + C]);   // rainfall losses: the leaf's share
+                // rainfall losses: the leaf's share
+                const real share = nm[p.nc + C];
+                const real rain = a9_rain_share(inq + p.nc + C, st[S_RDEPTH], share, h[C]);
+                hn = hc + rain;
+#if !defined(A9_F64)
+                inq[p.nc + C] = (inq[p.nc + C] + st[S_RDEPTH] * share) - rain;
+#endif
             } else {
                 hn = hc + st[S_RDEPTH];
             }
@@ -1140,14 +1202,16 @@ kernel void k_cont(AQ_ARGS) {
             hc = hn;
         }
         if ((okc & A9_OK_LEVEL) != 0) {
-            const real tm = st[S_TMID], h0 = hc;
+            const real h0 = hc;
             uint last = p.n_src;
             for (uint s = 0u; s < p.n_src; ++s) {
                 if (s_cell[s] != C || s_kind[s] != A9_PLEVEL) {
                     continue;
                 }
-                real hn = a9_max(a9_series(ser_ab, s_ser[s], tm) - z[C], RL(0.0));
-                hc = hn;
+                hc = a9_max(sdh[p.n_src + s] - z[C], RL(0.0));
+                if (st[S_PART] > RL(0.0)) {     // an event stops the step on the way there
+                    hc = h[C] + (hc - h[C]) * (st[S_DT] / (st[S_DT] + st[S_PART]));
+                }
                 sdh[s] = RL(0.0);
                 last = s;
             }

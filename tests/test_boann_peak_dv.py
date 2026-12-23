@@ -26,6 +26,7 @@ import numpy as np
 from boann.hydro import backends as mfb
 from boann.hydro import cli
 from boann.hydro.cases import level_pool_lake, read_asc, valley_deck
+from boann.hydro.version import BOANN_VERSION
 from common import Skip
 
 
@@ -34,8 +35,10 @@ SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
 # Result files a Boann change MEANT to move, so they are not held byte-identical to origin/main.
 # Name a solver here only while a branch changes its outputs on purpose; empty it once that branch
 # is main. 15.0.0: ACC and NIT ("subli" is NIT's old name) hold their step through events, so every
-# step time, and with it every file, moves a little. No finite-volume solver may move.
+# step time, and with it every file, moves a little. No finite-volume solver may move. Peak depths of a
+# solver named here stay within MOVED_M of main's, and the test fails once main is this version.
 MOVED = {"acc": OLD_EXTS, "subli": OLD_EXTS}
+MOVED_M = 0.05
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
 ROUND = 0.0005
 
@@ -124,6 +127,12 @@ def test_boann_peak_dv_leaves_existing_results_identical_to_main():
     if probe.returncode != 0:
         raise Skip("no git origin/main to compare against ({})".format(
             probe.stderr.strip() or probe.returncode))
+    main = subprocess.run(["git", "-C", root, "show", "origin/main:boann/hydro/version.py"],
+                          capture_output=True, text=True).stdout
+    line = [ln for ln in main.splitlines() if ln.startswith("BOANN_VERSION")]
+    main = line[0].split('"')[1] if line else ""
+    assert not (MOVED and main == BOANN_VERSION), (
+        "origin/main is {} already: empty MOVED, or ACC and NIT are compared with nothing".format(main))
     wt = tempfile.mkdtemp(prefix="boann_dv_main_")
     out = tempfile.mkdtemp(prefix="boann_dv_cmp_")
     try:
@@ -157,6 +166,11 @@ print("old-ok")
             for solver in SOLVERS:
                 folder = os.path.join(out, "new", solver)
                 cli.run(_small_deck(folder), solver=solver, backend="cpu", quiet=True)
+                if solver in MOVED:
+                    a, b = (read_asc(os.path.join(p, "results", "run.max"))
+                            for p in (os.path.join(old_dest, solver), folder))
+                    assert ((a == -9999.0) == (b == -9999.0)).all(), solver
+                    assert np.abs(a - b).max() < MOVED_M, (solver, float(np.abs(a - b).max()))
                 for ext in OLD_EXTS:
                     if ext in MOVED.get(solver, ()):
                         continue

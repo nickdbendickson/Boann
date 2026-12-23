@@ -385,6 +385,54 @@ def test_boann_structure_dg2_gate_opening_series():
             shutil.rmtree(d, ignore_errors=True)
 
 
+def test_boann_structure_sudden_gate_acts_at_its_knot():
+    """15.0.0: ACC and NIT end their full step where a gate opens or shuts at once. A gate open for 3 s
+    passes about what the free gate law says, and nothing once it is shut again. The faces, held for
+    a full step, let 7 s of flow through a shut gate, and missed a 3 s opening or doubled it."""
+    need_cpu_build()
+    dx, W, L, a, h0 = 30.0, 120.0, 1200.0, 0.5, 3.0
+    xc = _xc(int(L / dx), dx)
+    z = np.zeros((int(W / dx), xc.size))
+    for engine in ("acc", "nit"):
+        for wide in (3.0, 30.0):
+            d = tempfile.mkdtemp(prefix="sts_")
+            try:
+                op = [[0.0, 0.0], [100.0, 0.0], [100.0, a], [100.0 + wide, a], [100.0 + wide, 0.0]]
+                op = [[t / 3600.0, v] for t, v in op]
+                par = _channel(d, [({"type": "gate", "name": "g1", "sill": 0.0, "opening": op},
+                                    [[600.0, -5.0], [600.0, W + 5.0]])], 0.0, z, dx=dx, W=W, sim=300.0,
+                               h0=np.where(xc < 600.0, h0, 0.0) * np.ones_like(z),
+                               extra=("massint 1", "initial_tstep 10"))
+                RUN[engine](par)
+                with open(os.path.join(d, "res", "run.structure"), encoding="utf-8") as f:
+                    k = f.readline().split().index("g1_Q")
+                    r = np.loadtxt(f)
+                after = r[r[:, 0] > 100.0 + wide + 0.01, k]
+                assert len(after) > 10 and not after.any(), (engine, wide, after)
+                h = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])
+                got = h[:, xc > 600.0].sum() * dx * dx
+                law = stc.gate_q(h0, 0.0, a) * W * wide
+                assert 0.8 * law < got < 1.1 * law, (engine, wide, got, law)
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_structure_sudden_times_are_the_fast_knots():
+    """A gate is sudden where it moves over a tenth of its largest opening within 10 s of a knot; a slow
+    ramp and a constant opening have no such knot."""
+    from types import SimpleNamespace as NS
+
+    def times(*knots):
+        op = NS(ts=np.array([t for t, _v in knots], float), vs=np.array([v for _t, v in knots], float))
+        return sorted(float(t) for t in stc.sudden_times(NS(rows=[NS(opening=op)])))
+    assert times((0, 0), (100, 0), (100, 1), (500, 1)) == [100.0]
+    assert times((0, 0), (100, 0), (103, 1), (500, 1)) == [100.0, 103.0]
+    assert times((0, 0), (100, 0), (1100, 1), (2000, 1)) == []
+    assert times((0, 1), (2000, 1)) == []
+    assert len(stc.sudden_times(NS(rows=[NS(opening=0.5), NS()]))) == 0
+    assert len(stc.sudden_times(None)) == 0
+
+
 def test_boann_structure_dg2_pump_moves_exact_volume():
     """On DG2, a pond walled off by a closed gate and a pump from it into the closed channel: the
     pump runs from its on level, stops near its off level, and the water it takes from the pond is

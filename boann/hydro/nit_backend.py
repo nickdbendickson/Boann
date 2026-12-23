@@ -30,7 +30,7 @@ NIT_KERNELS = ("k_begin_nit", "k_faces_nit", "k_limit_nit", "k_scale_nit", "k_co
 C = dict(T=0, TEND=1, DT=2, DTMAX=3, ALPHA=4, DX=5, DXF=6, ASUB=7, ARR=8, WSIG=9, RATE=10,
          STEPS=11, MINDT=12, LASTDT=13, VIN=14, VOUT=15, VRAIN=16, VCLIP=17, RAIN=18, QIN=19,
          HMAX=20, VMAX=21, TNEXT=22, EPS=23, THMIN=24, GLO=25, GHI=26, RAIND=27, FLOOR=28,
-         HOLD=29, FULL=30, PART=31, W=32, REST=33, LEFT=34, GRAIN=35)
+         HOLD=29, FULL=30, PART=31, W=32, REST=33, LEFT=34, GRAIN=35, OWED=36, SOFT=37)
 C_WORDS = 40
 NR = 9
 NM = 5
@@ -58,6 +58,8 @@ def layout(ny, nx, r, n_p, n_series, n_values, real=np.float64, loss=False, nlev
     the full step (15.0.0). real is the kernels' nreal: float64 for the CPU build, float32 for Metal.
     With rain, src in float32 holds after the cells' inflow the rain each has still to take (15.0.0,
     kernels_nit.metal nit_rain).
+    ssamp: each series at the step's middle, then as a level edge's faces see it, then as a point
+    level's cell takes it (15.0.0, kernels_nit.metal nit_hat).
     nlev > 0 (13.1.0) widens each face in sx / sy by its conveyance ladder (face_words)."""
     cells = ny * nx
     m = r * r
@@ -73,7 +75,7 @@ def layout(ny, nx, r, n_p, n_series, n_values, real=np.float64, loss=False, nlev
             ("pser", u, n_p), ("pval", f, n_p), ("ser_off", u, n_series + 1),
             ("ser_t", f, n_values), ("ser_v", f, n_values), ("lvl", u, cells),
             ("cst", f, C_WORDS), ("red", f, cells * NR), ("rowr", f, ny * NR),
-            ("mx", f, cells * NM), ("arr", f, cells * m), ("ssamp", f, n_series),
+            ("mx", f, cells * NM), ("arr", f, cells * m), ("ssamp", f, 3 * n_series),
             ("qo", f, 2 * (xf + yf))]
 
 

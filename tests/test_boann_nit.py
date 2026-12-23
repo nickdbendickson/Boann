@@ -157,8 +157,8 @@ def _mixed_deck(folder, sim=600.0, extra=("subgrid 4",)):
 def _ref_step(ref, m, C):
     """The reference's copy of the step the kernels just took (15.0.0: the full step its faces were
     updated over, how far the discharges go, and whether it moved the rest of one)."""
-    dt, full, w, rest = (float(m.a["cst"][C[k]]) for k in ("DT", "FULL", "W", "REST"))
-    ref.step(dt, full, w, rest != 0.0)
+    dt, full, w, rest, part = (float(m.a["cst"][C[k]]) for k in ("DT", "FULL", "W", "REST", "PART"))
+    ref.step(dt, full, w, rest != 0.0, part)
 
 
 def test_nit_kernel_equals_the_float64_reference():
@@ -660,6 +660,68 @@ def test_nit_float32_rain_keeps_its_volume():
         assert abs(kept - 1.0) < 1e-5, (extra, kept, s["rain_m3"])
         assert abs(fell - 1.0) < 1e-3, (extra, fell)
         assert not extra[1:] or 0.1 < s["rain_m3"] / s["rain_gross_m3"] < 0.9, (extra, s["rain_m3"])
+
+
+def test_nit_float32_lands_on_every_event():
+    """15.0.0: the GPUs' arithmetic lands on times float32 cannot hold exactly: snapshots every 7.3 s and
+    the end of the run. It stopped with "made no progress" there."""
+    _need_cpu_build()
+    from boann.hydro import engine_nit as en
+    z = np.zeros((8, 20))
+    d = tempfile.mkdtemp(prefix="nit_land_")
+    try:
+        for sim, every in ((600.0, 7.3), (600.1, 600.1), (3600.7, 900.3)):
+            f = os.path.join(d, "{:g}".format(sim))
+            st = en.run_par(_deck(f, z, 30.0, sim, bci="P 75 75 QVAR in\n",
+                                  bdy="x\nin\n2 seconds\n0.5 0\n0.5 1e5\n", start=z + 3.0,
+                                  extra=("subgrid 2", "saveint {}".format(every))),
+                            backend="cpu", precision="f32")
+            snaps = [p for p in os.listdir(os.path.join(f, "results")) if p.endswith(".wd")]
+            assert st["precision"] == "float32" and len(snaps) == int(sim / every + 1e-9) + 1, (
+                sim, every, sorted(snaps))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_float32_clock_keeps_time_for_days():
+    """15.0.0: over a day at a step of half a second an inflow puts its hydrograph's volume in. The
+    float32 clock rounded each step it added the same way, and ran up to 1.6 % fast or slow."""
+    _need_cpu_build()
+    from boann.hydro import engine_nit as en
+    d = tempfile.mkdtemp(prefix="nit_clock_")
+    sim, dx, q = 86400.0, 5.0, 0.004
+    z = np.zeros((12, 12))
+    try:
+        st = en.run_par(_deck(d, z, dx / 2, sim, bci="P 16.25 16.25 QVAR in\n",
+                              bdy="x\nin\n2 seconds\n{0} 0\n{0} {1}\n".format(q, sim),
+                              start=z + 9.7, extra=("subgrid 2",), massint=sim / 10),
+                        backend="cpu", precision="f32")
+        want = q * dx / 2 * sim
+        assert st["precision"] == "float32"
+        assert abs(st["injected_m3"] - want) < 2e-4 * want, (st["injected_m3"], want, st["steps"])
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_rows_stand_on_the_first_step_past_their_time():
+    """15.0.0: a .mass row is at most a step late also where the step grows fast, a column of water 30 m
+    high collapsing from a first step of a tenth of a second."""
+    _need_cpu_build()
+    z = np.zeros((60, 60))
+    h = z.copy()
+    h[28:34, 28:34] = 30.0
+    for every in (5.0, 17.0, 60.0):
+        d = tempfile.mkdtemp(prefix="nit_rows_")
+        try:
+            _run(_deck(d, z, 5.0, 1800.0, bci="N 0 999 FREE\nE 0 999 FREE\n", start=h,
+                       extra=("subgrid 2", "initial_tstep 60"), massint=every))
+            r = np.loadtxt(os.path.join(d, "results", "run.mass"), skiprows=1)
+            t, dt = r[:, 0], r[:, 1]
+            due = (np.floor((t[:-1] + 2e-3) / every) + 1.0) * every
+            late = (t[1:] - due) / dt[1:]
+            assert len(t) > 25 and late.max() < 1.1, (every, late.max(), t[1:][late.argmax()])
+        finally:
+            shutil.rmtree(d, True)
 
 
 def test_nit_float32_losses_give_each_cell_its_share():

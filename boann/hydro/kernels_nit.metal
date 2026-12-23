@@ -95,6 +95,8 @@ typedef NIT_REAL nreal;
 #define C_REST 33         // 1: this step is the rest of a full step, whose faces stand
 #define C_LEFT 34         // the time from the end of this step to the end of the whole full step
 #define C_GRAIN 35        // float32: the smallest parcel the rain falls in (m3), a power of two (nit_rain)
+#define C_OWED 36         // float32: what the clock (C_T) is behind the steps taken, by rounding (s)
+#define C_SOFT 37         // no step of the batch starts at or after this: a .mass row is due
 #define C_WORDS 40
 
 // per-cell reduction slots (red), summed / maxed row by row
@@ -484,6 +486,44 @@ inline nreal nit_sample(uint k, nreal tm, device const uint* ser_off, device con
     return slope * (tm - ser_t[lo]) + ser_v[lo];
 }
 
+// the mean of series k about time c under a hat 2 w wide (why: kernels_acc9.metal a9_hat); now: its
+// value where no event splits the full step
+inline nreal nit_hat(uint k, nreal c, nreal w, nreal now, device const uint* ser_off,
+                     device const nreal* ser_t, device const nreal* ser_v) {
+    const uint first = ser_off[k], end = ser_off[k + 1u];
+    if (end <= first + 1u) return now;
+    uint lo = first, hi = end;              // hi: the first knot after the hat's start
+    while (lo < hi) {
+        uint mid = (lo + hi) / 2u;
+        if (ser_t[mid] <= c - w) lo = mid + 1u; else hi = mid;
+    }
+    nreal sum = 0, x0 = -w;                 // times from c
+    bool on = true;
+    for (; on; ++hi) {
+        const bool in = hi < end && ser_t[hi] - c < w;
+        const nreal x1 = in ? ser_t[hi] - c : w;
+        const bool held = hi == first || hi >= end;
+        const nreal v0 = ser_v[(hi == first) ? first : hi - 1u];
+        const nreal xk = held ? x0 : ser_t[hi - 1u] - c;
+        const nreal g = held ? (nreal)0 : (ser_v[hi] - v0) / ((ser_t[hi] - c) - xk);
+        for (uint up = 0; up < 2u && x1 > x0; ++up) {       // up the hat, then down it
+            nreal a = x0, b = x1;
+            if (up == 0u && b > 0) b = 0;
+            if (up == 1u && a < 0) a = 0;
+            if (b > a) {                    // Simpson: exact on a parabola
+                const nreal m = (nreal)0.5 * (a + b);
+                const nreal fa = (w - fabs(a)) * ((v0 - now) + g * (a - xk));
+                const nreal fm = (w - fabs(m)) * ((v0 - now) + g * (m - xk));
+                const nreal fb = (w - fabs(b)) * ((v0 - now) + g * (b - xk));
+                sum += (b - a) * (fa + (nreal)4.0 * fm + fb);
+            }
+        }
+        x0 = x1;
+        on = in;
+    }
+    return now + sum / ((nreal)6.0 * w * w);
+}
+
 // -- weirs, roads and gates (Boann 13.4.0; structure.py, the ACC's a9_structure on NIT's sub-grid
 // faces) ------------------------------------------------------------------------------------------
 //
@@ -809,7 +849,7 @@ inline nreal nit_step(device nreal* cst, nreal dt, nreal lim, nreal to) {
 kernel void k_begin_nit(MF_ARGS_NIT) {
     nreal t = cst[C_T];
     nreal tend = cst[C_TEND];
-    if (t >= tend) { cst[C_DT] = 0; return; }
+    if (t >= tend || t >= cst[C_SOFT]) { cst[C_DT] = 0; return; }
     nreal dt = cst[C_DTMAX], top = cst[C_DTMAX];
     nreal wsig = cst[C_WSIG], rate = cst[C_RATE], al = cst[C_ALPHA];
     nreal ad = (al < NIT_SLACK * NIT_CFLMAX) ? al : NIT_SLACK * NIT_CFLMAX;
@@ -829,12 +869,36 @@ kernel void k_begin_nit(MF_ARGS_NIT) {
         nreal kn = nit_next_knot(k, t, eps, ser_off, ser_t);
         if (kn < tstop) tstop = kn;
     }
-    dt = nit_step(cst, dt, top, tstop - t);
-    nreal tnext = (dt >= tstop - t) ? tstop : t + dt;
+    // float32 rounds the clock by up to 8 ms a step after 36 h, and at a held step the same way every
+    // time: the clock ran 1 % off the steps, and the hydrographs with it. So what a step's end is off
+    // is owed to the next one.
+    const nreal to = (tstop - t) - cst[C_OWED];
+    dt = nit_step(cst, dt, top, to);
+    const bool lands = dt >= to;
+    nreal tnext = tstop;
+    if (!lands) {
+        const nreal go = dt + cst[C_OWED];
+        tnext = t + go;
+        if (sizeof(nreal) == 4u) cst[C_OWED] = go - (tnext - t);
+    } else {
+        cst[C_OWED] = 0;
+    }
     cst[C_DT] = dt;
     cst[C_TNEXT] = tnext;
     nreal tm = t + (nreal)0.5 * dt;
     for (uint k = 0; k < p.n_series; ++k) ssamp[k] = nit_sample(k, tm, ser_off, ser_t, ser_v);
+    // The levels a full step that events split sees once (kernels_acc9.metal a9_hat): the level edges',
+    // for the faces of the step it starts with, and the point levels', which it ends at.
+    const nreal still = cst[C_PART], full = (cst[C_FULL] - cst[C_LEFT]) + still;
+    for (uint k = 0; k < p.n_series; ++k) {
+        nreal edge = ssamp[k], point = ssamp[k];
+        if (cst[C_REST] == 0 && still > 0)
+            edge = nit_hat(k, t + (nreal)0.5 * (dt + still), dt + still, edge, ser_off, ser_t, ser_v);
+        if (cst[C_REST] != 0 || still > 0)
+            point = nit_hat(k, (tnext + still) - (nreal)0.5 * full, full, point, ser_off, ser_t, ser_v);
+        ssamp[p.n_series + k] = edge;
+        ssamp[2u * p.n_series + k] = point;
+    }
     cst[C_RAIN] = (p.rain1 > 0u) ? ssamp[p.rain1 - 1u] : (nreal)0;
     nreal dx = cst[C_DX];
     nreal qin = 0;
@@ -861,7 +925,7 @@ inline nreal nit_edge(device const uint* ekind, device const nreal* elev, device
     nreal zbed = zb[2u * c];
     nreal ec = eta[c];
     nreal ein = inner_ok ? eta[c2] : zbed;
-    nreal lev = (kind == E_HVAR) ? ssamp[eser[e]] : elev[e];
+    nreal lev = (kind == E_HVAR) ? ssamp[p.n_series + eser[e]] : elev[e];
     nreal eg = (kind == E_FREE) ? ec - fabs(ec - ein) : lev;
     nreal ef = (ec > eg) ? ec : eg;
     NitFace f = nit_face_p(p, sill, ef, dxf, dx);
@@ -1146,10 +1210,12 @@ kernel void k_eta_nit(MF_ARGS_NIT) {
     nreal dl = 0;
     if (lvl[c] != 0u) {
         uint k = lvl[c] - 1u;
-        nreal lev = (pkind[k] == P_HVAR) ? ssamp[pser[k]] : pval[k];
+        nreal lev = pval[k];
+        if (pkind[k] == P_HVAR) lev = ssamp[2u * p.n_series + pser[k]];
         nreal zbed = zb[2u * c];
         nreal tgt = (lev > zbed) ? lev : zbed;
         nreal vt = nit_volume(sc, p.m, asub, tgt);
+        if (cst[C_PART] > 0) vt = lim[c] + (vt - lim[c]) * (dt / (dt + cst[C_PART]));   // on the way
         dl = vt - Vn;
         Vn = vt;
     }

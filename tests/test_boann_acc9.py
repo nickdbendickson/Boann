@@ -7,6 +7,7 @@ breach-in-terrain outputs, gauges, CPU threads 1 == N bit for bit, and the float
 
 # boann9_acc_dry_tile_skip_changes_nothing is not decorated in DamSafety_Runner (it is only in
 # that file's __main__ list); it is a test here.
+import json
 import os
 import shutil
 import tempfile
@@ -133,7 +134,8 @@ def _pool_deck(depth=5.0):
 def test_boann9_acc_runoff_into_a_deep_pool_keeps_its_level():
     """15.0.0: rain running off steep sides into a deep pool, a snapshot a minute: the pool rises
     by the runoff (22 cm) and no more. Steps cut to land on the snapshots pumped short waves: the
-    same deck read metres too high, at theta 1 and below, and only at the default cfl."""
+    same deck read metres too high, at theta 1 and below. This one rang only at the default cfl; with
+    interleaved events (next test) cfl 0.3 rang as well."""
     need_cpu_build()
     z, h = _pool_deck()
     rain = "c\n2 hours\n50 0\n50 100\n"
@@ -375,6 +377,149 @@ def test_boann9_acc_float32_rain_keeps_its_volume():
                 every, extra, s["mass_error_m3"], s["rain_m3"])
             exact = 0.04 * z.size * 90.0 ** 2      # with losses rain_m3 is what they leave of it
             assert extra or 0.0 <= s["rain_m3"] - exact * (1 - 1e-7) < 1e-4 * exact, (s["rain_m3"], exact)
+        finally:
+            c.close()
+
+
+def _losses_deck(mm):
+    """24 h of steady rain, mm in all, on flat ground of one curve number: the cells' share of it
+    changes every minute."""
+    return Case(np.zeros((8, 8)), dx=30.0, sim=86400.0, n=0.03,
+                rain="c\n2 seconds\n{0} 0\n{0} 1e6\n".format(mm / 24.0),
+                extra="losses scs\ncn 80\n")
+
+
+def _losses_keep_the_rain(run_par, backend):
+    for mm in (20.0, 22.0, 24.0, 25.0):
+        c = _losses_deck(mm)
+        try:
+            s = run_par(c.par, backend=backend)
+            assert s["rain_m3"] > 0.0 and abs(s["mass_error_m3"]) < 1e-3 * s["rain_m3"], (
+                backend, mm, s["mass_error_m3"], s["rain_m3"])
+        finally:
+            c.close()
+
+
+def test_boann9_acc_float32_losses_keep_the_rain():
+    """15.0.0: a day of gentle rain with losses, whose cells' shares change every minute, in the GPUs'
+    arithmetic: the grid holds the rain booked. A share rounded to 2^-18 m at each change put 3.7 % less
+    (20 mm) or 7.5 % more (22 mm) on it, over the 1 % that warns and the 5 % that drops a run from an
+    ensemble."""
+    need_cpu_build()
+    for _name, run, _fine, _extra in _three_engines()[:2]:
+        _losses_keep_the_rain(run, "cpu32")
+
+
+def test_boann9_acc_opencl_losses_keep_the_rain():
+    """the same through OpenCL"""
+    _need_opencl()
+    for _name, run, _fine, _extra in _three_engines()[:2]:
+        _losses_keep_the_rain(run, "opencl")
+
+
+def _three_engines():
+    """[(name, run_par, fine cells per cell, extra .par lines)] of ACC, its quadtree and NIT."""
+    from boann.hydro import engine_accq as eq
+    from boann.hydro import engine_nit as en
+    return (("acc", e9.run_par, 1, ""), ("accq", eq.run_par, 1, ""),
+            ("nit", en.run_par, 2, "subgrid 2\n"))
+
+
+def _tide_deck(noise, point=False, breach=False, fine=1, extra="", sim=7200.0):
+    """A 10 m deep channel of 90 m cells up to a dike, its west end held at a gauge's record: a 1.5 m
+    surge over two hours and a `noise` finer than the step, a reading a second. (the deck, the highest
+    level between the edge and the dike)"""
+    dx, ny, nx = 90.0, 3, 40
+    z = np.zeros((ny, nx))
+    z[:, 30:] = 5.0
+    z[:, 30] = 13.5
+    h = np.where(np.arange(nx) < 30, 10.0, 0.0) * np.ones((ny, 1))
+    t = np.arange(0.0, 7201.0)
+    v = 10.0 + 1.5 * np.sin(np.pi * t / 7200.0) ** 2 + noise(t)
+    bdy = "x\ntide\n{} seconds\n".format(len(t)) + "".join(
+        "{:.6f} {:g}\n".format(a, b) for a, b in zip(v, t))
+    bci = "".join("P 45 {:g} HVAR tide\n".format((r + 0.5) * dx) for r in range(ny)) if point \
+        else "W 0 {:g} HVAR tide\n".format(ny * dx)
+
+    def cut(d):
+        _asc(os.path.join(d, "mask.asc"), (h > 0.0).astype(float), dx)
+        with open(os.path.join(d, "run.breach.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(version=1, start_s=10.0, formation_s=600.0, invert_start_m=13.5,
+                           invert_final_m=5.0, bottom_width_final_m=90.0, side_slope_h=1.0,
+                           update_s=10.0, trigger_level_m=12.2, trigger_duration_s=0.0,
+                           pool_mask="mask.asc",
+                           cells=[[1, 30, 0.0]]), f)
+    k = np.ones((fine, fine))
+    c = Case(np.kron(z, k), dx=dx / fine, start=np.kron(h, k), bci=bci, bdy=bdy, sim=sim, n=0.03,
+             breach=cut if breach else None, extra=extra)
+    return c, lambda: np.nanmax(c.out(".mxe")[:, fine:30 * fine])
+
+
+def test_boann9_a_level_series_finer_than_the_step_is_not_aliased():
+    """15.0.0: a tide gauge's record a second apart with 0.5 m of swell of 6.2 or 7 s in it, at a step of
+    about 6 s, on a level edge or point levels: the channel sees the surge, a few centimetres
+    of the swell, and as much at cfl 0.1. The edge's faces, updated once a step from one reading of
+    it, folded the swell into slow waves 1.4 m high; a breach 0.7 m above the surge fired."""
+    need_cpu_build()
+    for name, run, fine, extra in _three_engines():
+        got = {}
+        for period in (None, 6.2, 7.0):
+            for point in (False, True):
+                c, top = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / period) if period
+                                    else 0.0 * t, point, fine=fine, extra=extra)
+                try:
+                    run(c.par, backend="cpu")
+                    got[period, point] = top()
+                finally:
+                    c.close()
+        assert abs(got[None, False] - 11.53) < 0.05, (name, got)
+        assert max(abs(v - got[None, False]) for v in got.values()) < 0.15, (name, got)
+    from boann.hydro import engine_accq as eq
+    for period in (6.2, 7.0):
+        c, _top = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / period), breach=True)
+        try:
+            for run in (e9.run_par, eq.run_par):
+                s = run(c.par, backend="cpu")
+                assert s["breach_trigger"]["triggered_at_s"] is None, (period, s["breach_trigger"])
+        finally:
+            c.close()
+
+
+def test_boann9_a_point_level_between_close_knots_takes_its_water_evenly():
+    """15.0.0: a point level's cell goes straight to the level its full step ends at, however often a
+    knot stops it on the way: the .mass rows' inflow rate stays that of the surge and what is left of the
+    swell. Jumping to a level in the last sliver of a step, it was 5.9 million m3/s in ACC."""
+    need_cpu_build()
+    for name, run, fine, extra in _three_engines():
+        c, _top = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / 6.2), True, fine=fine,
+                             extra=extra + "massint 10\n")
+        try:
+            run(c.par, backend="cpu")
+            with open(os.path.join(c.d, "res", "run.mass"), encoding="utf-8") as f:
+                head = f.readline().split()
+                rows = np.loadtxt(f)
+            rate = max(np.abs(rows[:, head.index(k)]).max() for k in ("Qin", "Qout"))
+            assert len(rows) > 700 and 400.0 < rate < 3000.0, (name, rate, len(rows))
+        finally:
+            c.close()
+
+
+def test_boann9_events_beside_a_level_edge_do_not_pump_a_pool():
+    """15.0.0: 2 cm waves on 20 m of water beside an edge held at its level, with rain knots 1.3 or 2.6
+    steps apart: they stay centimetres. A level edge's faces too are updated once a full step: updating
+    them at every event, which would follow a fine series as well, took these to 0.6 m."""
+    need_cpu_build()
+    step = 0.98 * 0.7 * 10.0 / np.sqrt(9.81 * 20.0)
+    h = 20.0 + 0.02 * np.random.default_rng(0).uniform(-1, 1, (6, 8))
+    for apart in (1.3, 2.6):
+        t = np.arange(0.0, 7200.0, apart * step)
+        c = Case(np.zeros((6, 8)), start=h, sim=7200.0, n=0.001, bci="W 0 60 HFIX 20\n",
+                 rain="c\n{} seconds\n".format(len(t)) + "".join(
+                     "{:g} {:.9g}\n".format(1e-4 * (i % 2), x) for i, x in enumerate(t)))
+        try:
+            c.run()
+            top = np.nanmax(c.out(".max"))
+            assert top < 20.06, (apart, top)
         finally:
             c.close()
 
@@ -655,8 +800,7 @@ def test_boann9_acc_float32_cpu_build_matches_float64():
     _gpu_vs_cpu("cpu32")
 
 
-def test_boann9_acc_opencl_matches_float64():
-    need_cpu_build()
+def _need_opencl():
     from boann.hydro import opencl_backend as ob
     try:
         if not ob.devices():
@@ -665,6 +809,11 @@ def test_boann9_acc_opencl_matches_float64():
         raise
     except Exception as e:
         raise Skip("no OpenCL ({})".format(e))
+
+
+def test_boann9_acc_opencl_matches_float64():
+    need_cpu_build()
+    _need_opencl()
     _gpu_vs_cpu("opencl")
 
 

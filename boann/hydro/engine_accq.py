@@ -275,8 +275,13 @@ class Engine:
         nty, ntx = qtmesh.tiles_of(d.ny, d.nx, tile)
         self.nt = nty * ntx
         self.loss = d.losses is not None and rain != 0
+        self.level_rows = e9.LevelRows(series, np.concatenate([
+            np.asarray(sers)[np.asarray(kinds) == ab.LEVEL] for kinds, sers in codes.values()]
+            + [s_ser[s_kind == ab.PLEVEL]]),
+            d.dt_max)
         lay = ab.accq_layout(nc, nf, m.cface.size, len(s_cell), len(series), real,
-                             n_cblock=cblock.size + bblock.size, nt=self.nt, loss=self.loss)
+                             n_cblock=cblock.size + bblock.size + self.level_rows.size, nt=self.nt,
+                             loss=self.loss)
         a = self.a = backend.allocate(lay)
         a["z"][:] = m.z
         a["nm"][:nc] = m.n
@@ -352,6 +357,9 @@ class Engine:
         self.bbase = 2 * len(series) + cblock.size
         if self.n_bface:
             a["ser_ab"][self.bbase:self.bbase + bblock.size] = bblock
+        self.lbase = self.bbase + bblock.size
+        if self.level_rows.size:
+            self.level_rows.pack(a["ser_ab"][self.lbase:self.lbase + self.level_rows.size])
         a["ust"][ab.U_NSTEP] = 2
         p = self.p = backend.params()
         p.nx, p.ny = d.nx, d.ny
@@ -363,6 +371,7 @@ class Engine:
         p.fric2d = 1 if d.fric2d else 0
         p.rain = rain
         p.loss = 1 if self.loss else 0
+        p.lbase, p.lrow = self.lbase, self.level_rows.lrow
         p.dx, p.dt_max, p.alpha, p.g = d.dx, d.dt_max, d.alpha, G
         p.h_dry, p.h_vel, p.h_max, p.theta = H_DRY, H_VEL, H_MAX, d.theta
         p.arr_depth = d.arr_depth
@@ -546,10 +555,7 @@ class Engine:
         self.bk.run_batch(p, 1)
         p.mode = 0
 
-    def set_series(self, t0, t1):
-        ab_ = self.bk.arrays["ser_ab"]
-        for k, s in enumerate(self.series):
-            ab_[2 * k], ab_[2 * k + 1] = s.line(t0, t1)
+    set_series = e9.Engine.set_series
 
     def batch(self, t0, t_end, t_soft, nsteps):
         if not self.chunked:

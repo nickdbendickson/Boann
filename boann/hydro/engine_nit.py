@@ -707,13 +707,17 @@ class Model:
         up = np.repeat(np.repeat(ratio, r, axis=0), r, axis=1)[:self.d.nyf, :self.d.nxf]
         return dep * up
 
-    def batch(self, t, t_end, nsteps, more=False):
-        """nsteps steps from t, none past t_end. more: go on with the batch before, its totals too."""
+    def batch(self, t, t_end, nsteps, more=False, soft=math.inf):
+        """nsteps steps from t, none past t_end and none that starts at or after soft (a .mass row is
+        due). more: go on with the batch before, its totals too."""
         a = self.a
         cst = a["cst"]
         C = nb.C
         cst[C["T"]] = t
         cst[C["TEND"]] = t_end
+        s = self.real(min(soft, 1e30))
+        s = s if float(s) >= min(soft, 1e30) else np.nextafter(s, self.real(np.inf))
+        cst[C["SOFT"]], self.soft = s, float(s)
         if not more:
             for k in ("VIN", "VOUT", "VRAIN", "VCLIP", "STEPS", "RAIND"):
                 cst[C[k]] = 0.0
@@ -946,6 +950,8 @@ def _run(d, bk, progress, cancel, say):
                                                           for ts, _v in d.series]))
         knots = knots[np.diff(knots, prepend=-math.inf) > eps]
 
+        gates = np.unique(stc.sudden_times(m.structures))
+
         def aim(t0, t1, dt):
             """Steps from t0 that stop short of t1 or end on it: 80 % of the way at steps of dt,
             and as many as the knots on the way, for every one of them ends a step."""
@@ -973,6 +979,10 @@ def _run(d, bk, progress, cancel, say):
                     fc = m.set_rain_factor(f) if m.loss else None
                     loss_plan.update(t_next=t_next, fc=fc)
                 t_event = min(t_event, loss_plan["t_next"])
+            k = int(np.searchsorted(gates, t + 1e-9 * max(1.0, t), "right"))
+            gate = float(gates[k]) if k < gates.size else math.inf
+            t_event = min(t_event, gate)
+            t_there = min(t_event, float(m.real(t_event)))      # the kernels' clock when it is there
             # aim short, at the largest of the last, the mean and the held full step (an event
             # splits a full step, so the first two can be a sliver of the next one), and top up, so
             # the row lands on the first step end past massint
@@ -987,7 +997,7 @@ def _run(d, bk, progress, cancel, say):
                 k = n - done
                 if trk is not None:
                     k = max(1, min(k, aim(out["t"], trk.next_t, dt)))
-                out = m.batch(out["t"], t_event, k, more=done > 0)
+                out = m.batch(out["t"], t_event, k, more=done > 0, soft=next_mass - 1e-6)
                 done += k
                 st["batches"] += 1
             if out["steps"]:
@@ -1009,7 +1019,7 @@ def _run(d, bk, progress, cancel, say):
                 # a step cut to land on a knot or an event says nothing of the next one: keep the
                 # estimate, or the next batch runs past the rows due after it
                 mean_dt = max((out["t"] - t) / out["steps"],
-                              max(mean_dt, st["last_dt"]) if out["t"] >= t_event - 1e-9 or
+                              max(mean_dt, st["last_dt"]) if out["t"] >= t_there - 1e-9 or
                               np.diff(np.searchsorted(knots, [out["t"] - 1e-6, out["t"] + 1e-6]))
                               [0] > 0 else 0.0)
                 st["min_dt"] = out["min_dt"] if st["min_dt"] is None else min(st["min_dt"],
@@ -1017,17 +1027,22 @@ def _run(d, bk, progress, cancel, say):
                 st["last_dt"] = out["last_dt"]
                 st["hmax"] = max(st["hmax"], out["hmax"])
                 st["vmax"] = max(st["vmax"], out["vmax"])
-            elif out["t"] < t_event - 1e-6:
+            elif out["t"] < min(t_there - 1e-9, m.soft):
                 raise EngineError("Boann NIT made no progress at t = {:.1f} s".format(t))
             if not np.isfinite(out["t"]):
                 raise EngineError("Boann NIT went unstable at t = {:.1f} s".format(t))
             t = out["t"]
-            if t >= t_event - 1e-9:
+            if t >= t_there - 1e-9:
                 t = t_event
-            if t >= next_mass - 1e-6:
+                if t == gate:
+                    # a gate opens or shuts at once: the full step ends here, and the faces are
+                    # updated anew, or water would pass a shut gate for the rest of it
+                    a["cst"][nb.C["PART"]] = 0.0
+            if t >= next_mass - 1e-6 or out["t"] >= m.soft:     # the clock, or the kernels' own
                 write_mass(t)
                 if dis_f:
                     dis_f.write(gauge_row(t))
+                next_mass += massint
                 while next_mass <= t + 1e-6:
                     next_mass += massint
             if trk is not None and trk.due(t):

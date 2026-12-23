@@ -106,14 +106,19 @@ def test_boann_restart_inside_a_split_step_resumes_bit_for_bit():
     from boann.hydro import acc9_backend as ab
     from boann.hydro import nit_backend as nb
     from boann.hydro import restart
-    from test_boann_acc9 import Case, _knots, _pool_deck
+    from test_boann_acc9 import Case, _knots, _pool_deck, _tide_deck
     z, h = _pool_deck()
     save, copies = restart.Checkpoints.save, []
-    for solver in ("acc", "nit"):
+    for solver, tide in (("acc", ""), ("nit", ""), ("acc", "edge"), ("nit", "edge"),
+                         ("acc", "point"), ("nit", "point")):
         k = 2 if solver == "nit" else 1
-        c = Case(np.kron(z, np.ones((k, k))), dx=10.0 / k, start=np.kron(h, np.ones((k, k))),
-                 rain=_knots(3.0, 10.0, 900.0, 30.0), sim=900.0, n=0.04, saveint=60.0,
-                 extra="z_units metres\nxy_units metres\n" + ("subgrid 2\n" if k == 2 else ""))
+        more = "z_units metres\nxy_units metres\n" + ("subgrid 2\n" if k == 2 else "")
+        if tide:                # a level finer than the step, whose mean a split step sees
+            c = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / 6.2), tide == "point", fine=k,
+                           extra=more, sim=900.0)[0]
+        else:
+            c = Case(np.kron(z, np.ones((k, k))), dx=10.0 / k, start=np.kron(h, np.ones((k, k))),
+                     rain=_knots(3.0, 10.0, 900.0, 30.0), sim=900.0, n=0.04, saveint=60.0, extra=more)
         del copies[:]
 
         def keep(self, t, arrays, *a, **kw):

@@ -80,6 +80,46 @@ class _Series:
         return a, (b - a) / (t1 - t0) if t1 > t0 else 0.0
 
 
+class LevelRows:
+    """The knots of the level series (level edges, point levels) about a batch (15.0.0; kernels_acc9.metal
+    a9_hat): a full step that an event splits lies in two or more batches, and sees the level's mean
+    under a hat twice as long as it. A block of ser_ab: per series its row's number (0: none), then the
+    rows, (seconds past the batch's end, level) pairs as far either side as the hat can reach."""
+
+    REACH = 1.5 * 1.06            # a full step is at most 1.05 dt_max (a9_step)
+    FAR = 3.0e37
+
+    def __init__(self, series, used, dt_max):
+        self.n = len(series)
+        self.reach = self.REACH * float(dt_max)
+        self.rows = [(k, series[k].series) for k in sorted({int(k) for k in used})
+                     if series[k].series is not None and series[k].series.t.size > 1]
+        most = max([int((np.searchsorted(s.t, s.t + self.reach + 1e-3, "right")
+                         - np.searchsorted(s.t, s.t)).max()) for _k, s in self.rows] or [0])
+        # the knots before and after the batch, which holds none inside; one past each end
+        self.lrow = 2 * (2 * most + 4) if self.rows else 0
+        self.size = self.n + len(self.rows) * self.lrow if self.rows else 0
+
+    def pack(self, block):
+        block[:self.n] = 0.0
+        for i, (k, _s) in enumerate(self.rows):
+            block[k] = i + 1.0
+
+    def fill(self, block, t0, t_end):
+        for i, (_k, s) in enumerate(self.rows):
+            a = int(np.searchsorted(s.t, t0 - self.reach, "right")) - 1
+            b = min(int(np.searchsorted(s.t, t_end + self.reach)) + 1, s.t.size)
+            lead = 1 if a < 0 else 0                         # held before the first knot
+            a = max(a, 0)
+            x = np.full(self.lrow // 2, self.FAR)            # and after the last
+            v = np.full(self.lrow // 2, s.v[b - 1])
+            x[lead:lead + b - a], v[lead:lead + b - a] = s.t[a:b] - t_end, s.v[a:b]
+            if lead:
+                x[0], v[0] = -self.FAR, s.v[0]
+            j = self.n + i * self.lrow
+            block[j:j + self.lrow:2], block[j + 1:j + self.lrow:2] = x, v
+
+
 class Deck:
     """The .par and the files it names, read onto the grid."""
 
@@ -365,8 +405,11 @@ class Engine:
             zblock, zbits = (bl.kernel_pack(d.crest, d.nx) if d.crest else (np.zeros(0), []))
             self.n_slaw = 0
         self.loss = d.losses is not None and rain != 0
+        self.level_rows = LevelRows(series, np.concatenate([
+            eser[ekind == ab.LEVEL], s_ser[s_kind == ab.PLEVEL]]), d.dt_max)
         lay = ab.layout(d.ny, d.nx, len(s_cell), len(series), self.real,
-                        n_cblock=cblock.size + bblock.size + zblock.size, loss=self.loss,
+                        n_cblock=cblock.size + bblock.size + zblock.size + self.level_rows.size,
+                        loss=self.loss,
                         ndep=d.depth_n is not None)
         a = backend.allocate(lay)
         self.a = a
@@ -419,6 +462,9 @@ class Engine:
         self.zbase = self.bbase + bblock.size
         if self.n_zface:
             a["ser_ab"][self.zbase:self.zbase + zblock.size] = zblock
+        self.lbase = self.zbase + zblock.size
+        if self.level_rows.size:
+            self.level_rows.pack(a["ser_ab"][self.lbase:self.lbase + self.level_rows.size])
         self.always = _always_cells(d, s_cell, ekind)
         # dry-tile skip (kernels_acc9.metal): the step counter starts at 2 so a never-wet tile's
         # stamp 0 is always old; tiles with a point source or a level edge run every step, and
@@ -441,6 +487,7 @@ class Engine:
         p.rain = rain
         p.loss = 1 if self.loss else 0
         p.ndep = self.ndep
+        p.lbase, p.lrow = self.lbase, self.level_rows.lrow
         p.dx, p.dt_max, p.alpha, p.g = d.dx, d.dt_max, d.alpha, G
         p.h_dry, p.h_vel, p.h_max, p.theta = H_DRY, H_VEL, H_MAX, d.theta
         p.arr_depth = d.arr_depth
@@ -536,6 +583,8 @@ class Engine:
         ab_ = self.bk.arrays["ser_ab"]
         for k, s in enumerate(self.series):
             ab_[2 * k], ab_[2 * k + 1] = s.line(t0, t1)
+        if self.level_rows.size:
+            self.level_rows.fill(ab_[self.lbase:self.lbase + self.level_rows.size], t0, t1)
 
     def batch(self, t0, t_end, t_soft, nsteps):
         """Steps from t0 until t_end (landing on it) or until a step would start at or after
@@ -626,6 +675,7 @@ def _run(d, bk, progress, cancel, say):
     events = np.unique(np.concatenate([np.asarray(e, np.float64) for e in ev]))
     events = events[(events > 0.0) & (events <= d.sim_time)]
     bed_times = set(np.round(d.breach.update_times(d.sim_time), 9)) if d.breach else set()
+    gate_times = set(np.round(stc.sudden_times(d.structures), 9))
     snap_k = {round(float(t), 9): int(round(t / d.saveint)) for t in snaps}
     pool = bc9.PoolLog(d.breach.pool_mask, d.dx) if (d.breach is not None and
                                                     d.breach.pool_mask.any()) else None
@@ -804,6 +854,11 @@ def _run(d, bk, progress, cancel, say):
             t = t_new
             if landed:
                 key = round(t, 9)
+                if key in gate_times and float(bk.arrays["st"][ab.S_PART]) > 0.0:
+                    # a gate opens or shuts at once: the full step ends here, and the faces are
+                    # updated anew, or water would pass a shut gate for the rest of it
+                    bk.arrays["st"][ab.S_PART] = 0.0
+                    bk.arrays["ust"][ab.U_NSTEP] += 1
                 if d.breach is not None and key in bed_times:
                     apply_bed(t)
                 if key in snap_k and not d.depthoff:
