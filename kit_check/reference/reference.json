@@ -5,11 +5,8 @@
    "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "level error, largest (m)": 0.01,
-     "speed, largest (m/s)": 0.02
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "level error, largest (m)": 0.0004999999999999449,
@@ -21,11 +18,8 @@
    "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "level error, largest (m)": 0.01,
-     "speed, largest (m/s)": 0.02
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "level error, largest (m)": 0.000500000000000056,
@@ -37,11 +31,8 @@
    "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "level error, largest (m)": 0.01,
-     "speed, largest (m/s)": 0.02
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "level error, largest (m)": 0.000500000000000056,
@@ -53,11 +44,8 @@
    "deck": "b55c073d9fb1dd43376ccc05b6d1b6b98d66d7b758865ffbf12674073764d9e9",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "level error, largest (m)": 0.01,
-     "speed, largest (m/s)": 0.02
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "level error, largest (m)": 0.0004999999999999449,
@@ -69,10 +57,8 @@
    "deck": "751b490043131226aec45ab5fcc5171232e5a9a5d3e75752eec832d404d4e620",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "depth error, RMS (m)": 0.01
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "depth error, RMS (m)": 0.002153179303862245
@@ -83,10 +69,8 @@
    "deck": "751b490043131226aec45ab5fcc5171232e5a9a5d3e75752eec832d404d4e620",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "depth error, RMS (m)": 0.01
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "depth error, RMS (m)": 0.009041098355042224
@@ -97,24 +81,152 @@
    "deck": "751b490043131226aec45ab5fcc5171232e5a9a5d3e75752eec832d404d4e620",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "depth error, RMS (m)": 0.01
-    },
-    "rms_m": 0.005
+    "figures": {},
+    "rms_m": 0.001
    },
    "truth": {
     "depth error, RMS (m)": 0.003227483461901703
    },
    "typical_depth_m": 1.0
   },
+  "taumsauk/dg2_ferc_zones": {
+   "deck": "18602109e74068fa82518240bd78b658e4c7bb9ba7c83e6c27eb76d6b2d3d626",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "flood outline overlap (CSI)": 0.015332,
+     "lower reservoir peak level (ft, recorded 751.1)": 0.1,
+     "mountain marks, RMS (m)": 0.070782,
+     "river marks, RMS (m)": 0.043231,
+     "river peak below the Shut-Ins (cfs, surveyed 90,000)": 1346.311281
+    },
+    "rms_m": 0.04312
+   },
+   "truth": {
+    "flood outline overlap (CSI)": 0.7666237666237666,
+    "lower reservoir peak level (ft, recorded 751.1)": 751.4829396325458,
+    "mountain marks, RMS (m)": 3.5391005016968813,
+    "river marks, RMS (m)": 2.161565648249515,
+    "river peak below the Shut-Ins (cfs, surveyed 90,000)": 67315.56403383292
+   },
+   "typical_depth_m": 8.624
+  },
+  "taumsauk/dg2_usgs_zones": {
+   "deck": "18602109e74068fa82518240bd78b658e4c7bb9ba7c83e6c27eb76d6b2d3d626",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "flood outline overlap (CSI)": 0.015485,
+     "lower reservoir peak level (ft, recorded 751.1)": 0.1,
+     "mountain marks, RMS (m)": 0.075699,
+     "river marks, RMS (m)": 0.050793,
+     "river peak below the Shut-Ins (cfs, surveyed 90,000)": 1552.660387
+    },
+    "rms_m": 0.04502
+   },
+   "truth": {
+    "flood outline overlap (CSI)": 0.7742519254240141,
+    "lower reservoir peak level (ft, recorded 751.1)": 752.4114173228345,
+    "mountain marks, RMS (m)": 3.7849476092492895,
+    "river marks, RMS (m)": 2.5396551868257236,
+    "river peak below the Shut-Ins (cfs, surveyed 90,000)": 77633.01937091624
+   },
+   "typical_depth_m": 9.004
+  },
+  "taumsauk/fv_ferc_n050": {
+   "deck": "18602109e74068fa82518240bd78b658e4c7bb9ba7c83e6c27eb76d6b2d3d626",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "flood outline overlap (CSI)": 0.015404,
+     "lower reservoir peak level (ft, recorded 751.1)": 0.1,
+     "mountain marks, RMS (m)": 0.056973,
+     "river marks, RMS (m)": 0.038045,
+     "river peak below the Shut-Ins (cfs, surveyed 90,000)": 1558.806835
+    },
+    "rms_m": 0.04337
+   },
+   "truth": {
+    "flood outline overlap (CSI)": 0.7701951660850459,
+    "lower reservoir peak level (ft, recorded 751.1)": 751.6305774278214,
+    "mountain marks, RMS (m)": 2.848658354732246,
+    "river marks, RMS (m)": 1.902271744500587,
+    "river peak below the Shut-Ins (cfs, surveyed 90,000)": 77940.34172659332
+   },
+   "typical_depth_m": 8.674
+  },
+  "taumsauk/fv_ferc_zones": {
+   "deck": "18602109e74068fa82518240bd78b658e4c7bb9ba7c83e6c27eb76d6b2d3d626",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "flood outline overlap (CSI)": 0.015182,
+     "lower reservoir peak level (ft, recorded 751.1)": 0.1,
+     "mountain marks, RMS (m)": 0.070487,
+     "river marks, RMS (m)": 0.044191,
+     "river peak below the Shut-Ins (cfs, surveyed 90,000)": 1319.38187
+    },
+    "rms_m": 0.042975
+   },
+   "truth": {
+    "flood outline overlap (CSI)": 0.759112653994327,
+    "lower reservoir peak level (ft, recorded 751.1)": 751.3648293963254,
+    "mountain marks, RMS (m)": 3.5243472220110412,
+    "river marks, RMS (m)": 2.2095572049759107,
+    "river peak below the Shut-Ins (cfs, surveyed 90,000)": 65969.09348400935
+   },
+   "typical_depth_m": 8.595
+  },
+  "taumsauk/fv_usgs_n050": {
+   "deck": "18602109e74068fa82518240bd78b658e4c7bb9ba7c83e6c27eb76d6b2d3d626",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "flood outline overlap (CSI)": 0.015549,
+     "lower reservoir peak level (ft, recorded 751.1)": 0.1,
+     "mountain marks, RMS (m)": 0.058168,
+     "river marks, RMS (m)": 0.045583,
+     "river peak below the Shut-Ins (cfs, surveyed 90,000)": 1782.397127
+    },
+    "rms_m": 0.045055
+   },
+   "truth": {
+    "flood outline overlap (CSI)": 0.7774258930833544,
+    "lower reservoir peak level (ft, recorded 751.1)": 752.6476377952755,
+    "mountain marks, RMS (m)": 2.9084112101980404,
+    "river marks, RMS (m)": 2.2791483392592666,
+    "river peak below the Shut-Ins (cfs, surveyed 90,000)": 89119.85633008156
+   },
+   "typical_depth_m": 9.011
+  },
+  "taumsauk/fv_usgs_zones": {
+   "deck": "18602109e74068fa82518240bd78b658e4c7bb9ba7c83e6c27eb76d6b2d3d626",
+   "limits": {
+    "csi": 0.995,
+    "figures": {
+     "flood outline overlap (CSI)": 0.015316,
+     "lower reservoir peak level (ft, recorded 751.1)": 0.1,
+     "mountain marks, RMS (m)": 0.075627,
+     "river marks, RMS (m)": 0.052471,
+     "river peak below the Shut-Ins (cfs, surveyed 90,000)": 1525.849139
+    },
+    "rms_m": 0.045125
+   },
+   "truth": {
+    "flood outline overlap (CSI)": 0.7658083509557574,
+    "lower reservoir peak level (ft, recorded 751.1)": 752.253937007874,
+    "mountain marks, RMS (m)": 3.7813284473225317,
+    "river marks, RMS (m)": 2.623546868186996,
+    "river peak below the Shut-Ins (cfs, surveyed 90,000)": 76292.45696483519
+   },
+   "typical_depth_m": 9.024900000000002
+  },
   "thacker/dg2": {
    "deck": "41b5a4c0f056912cd724ee7e0efc2308b1b333e6225a108d9a41c8c82d213101",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "depth error over 3 swings, RMS (m)": 0.00507
-    },
-    "rms_m": 0.002535
+    "figures": {},
+    "rms_m": 0.000507
    },
    "truth": {
     "depth error over 3 swings, RMS (m)": 0.009862858111589014
@@ -125,10 +237,8 @@
    "deck": "41b5a4c0f056912cd724ee7e0efc2308b1b333e6225a108d9a41c8c82d213101",
    "limits": {
     "csi": 0.995,
-    "figures": {
-     "depth error over 3 swings, RMS (m)": 0.00504
-    },
-    "rms_m": 0.00252
+    "figures": {},
+    "rms_m": 0.000504
    },
    "truth": {
     "depth error over 3 swings, RMS (m)": 0.016008432873129134

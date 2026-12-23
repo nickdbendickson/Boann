@@ -7,7 +7,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 75
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -17,6 +17,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
+      - name: ground from ORNL (BSD-3)
+        shell: bash
+        run: |
+          curl -fsSL -o kit_check/decks/taumsauk/case01.dem https://code.ornl.gov/hydro/triton/-/raw/v1.final/input/dem/asc/case01.dem
+          python -c "import hashlib;assert hashlib.sha256(open('kit_check/decks/taumsauk/case01.dem','rb').read()).hexdigest()=='79e00786251fb5bc97b04dcd589b5d71607ec3e8cbdef1c3cfc810fd7139d7f5'"
       - name: launcher from a folder with a space
         shell: cmd
         env:
@@ -24,13 +29,13 @@ jobs:
         run: |
           xcopy /e /i /q kit_check "C:\New folder\kit" >nul
           cd /d C:\
-          call "C:\New folder\kit\RUN_WINDOWS.bat" --cases lake,ritter,thacker --boann "%GITHUB_WORKSPACE%"
+          call "C:\New folder\kit\RUN_WINDOWS.bat" --cases lake,ritter,thacker,taumsauk --solvers acc,fv,fv2 --boann "%GITHUB_WORKSPACE%"
       - if: always()
-        shell: cmd
-        run: type "C:\New folder\kit\results\*\REPORT.md"
+        shell: bash
+        run: cat "/c/New folder/kit/results"/*/REPORT.md
   macos:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,14 +44,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy
+      - name: ground from ORNL (BSD-3)
+        shell: bash
+        run: |
+          curl -fsSL -o kit_check/decks/taumsauk/case01.dem https://code.ornl.gov/hydro/triton/-/raw/v1.final/input/dem/asc/case01.dem
+          python -c "import hashlib;assert hashlib.sha256(open('kit_check/decks/taumsauk/case01.dem','rb').read()).hexdigest()=='79e00786251fb5bc97b04dcd589b5d71607ec3e8cbdef1c3cfc810fd7139d7f5'"
       - name: launcher, auto backend, sandbox on, old bash
         run: |
           cp -R . "$RUNNER_TEMP/bo"
           cp -R kit_check "$RUNNER_TEMP/kit dir"; cp -R "$RUNNER_TEMP/bo" "$RUNNER_TEMP/kit dir/boann"
           /bin/bash --version | head -1
-          SANDBOX=1 /bin/bash "$RUNNER_TEMP/kit dir/run_mac.sh" --cases lake,ritter,thacker
+          SANDBOX=1 /bin/bash "$RUNNER_TEMP/kit dir/run_mac.sh" --cases lake,ritter,thacker,taumsauk
       - name: processor
         if: always()
         run: /bin/bash "$RUNNER_TEMP/kit dir/run_mac.sh" --cases lake,ritter,thacker --backend cpu
       - if: always()
-        run: cat "$RUNNER_TEMP/kit dir"/results/*/REPORT.md
+        run: cat "$RUNNER_TEMP/kit dir"/results/*/REPORT.md; grep -h p99 "$RUNNER_TEMP/kit dir"/results/*/report.json
