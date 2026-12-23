@@ -526,19 +526,23 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             br.open_pool(root, eng)
 
         def track(tt):
-            h = h_out()
-            if eng.is_dg2:
-                hu, hv = a["Uhu"][0::3], a["Uhv"][0::3]
-            else:
-                hu, hv = a["hu"], a["hv"]
-            hu = np.asarray(hu, np.float64).reshape(ny, nx)
-            hv = np.asarray(hv, np.float64).reshape(ny, nx)
-            wet = h > tracker.VEL_DEPTH
-            hs = np.where(wet, h, 1.0)
-            # hv is positive toward increasing row (south); v is north
-            trk.sample(tt, h, np.where(wet, hu / hs, 0.0), np.where(wet, -hv / hs, 0.0),
-                       faces=(np.asarray(a["fxh"], np.float64).reshape(ny, nx + 1),
-                              np.asarray(a["fyh"], np.float64).reshape(ny + 1, nx)))
+            vel, faces = trk.needs(tt)
+            u = v = None
+            if vel:
+                h = h_out()
+                if eng.is_dg2:
+                    hu, hv = a["Uhu"][0::3], a["Uhv"][0::3]
+                else:
+                    hu, hv = a["hu"], a["hv"]
+                hu = np.asarray(hu, np.float64).reshape(ny, nx)
+                hv = np.asarray(hv, np.float64).reshape(ny, nx)
+                wet = h > tracker.VEL_DEPTH
+                hs = np.where(wet, h, 1.0)
+                # hv is positive toward increasing row (south); v is north
+                u, v = np.where(wet, hu / hs, 0.0), np.where(wet, -hv / hs, 0.0)
+            trk.sample(tt, eng.h2(), u, v,
+                       faces=(a["fxh"].reshape(ny, nx + 1), a["fyh"].reshape(ny + 1, nx))
+                       if faces else None)
 
         if trk is not None and not resumed:
             track(0.0)

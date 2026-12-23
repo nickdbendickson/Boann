@@ -643,10 +643,10 @@ def _run(d, bk, progress, cancel, say):
                           d.saveint, restart.frame_sums(resumed[4]) if resumed else ())
 
     def track(t):
-        h = h_now()
+        vel, _faces = trk.needs(t)
         qx, qy = eng.faces()
-        u, v = tracker.cell_velocity(qx, qy, h)
-        trk.sample(t, h, u, v, faces=(qx, qy))
+        u, v = tracker.cell_velocity(qx, qy, h_now()) if vel else (None, None)
+        trk.sample(t, eng.grid("h"), u, v, faces=(qx, qy))
 
     if snaps.size and not d.depthoff:
         dio._write_asc(_wd_name(root, 0), np.where(d.valid, h_now(), NODATA), d.xll, d.yll, d.dx)

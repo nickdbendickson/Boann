@@ -3,6 +3,10 @@
 
 - boann_tracker_threshold_times_exact: arrival, duration (trapezoid between samples) and
   recession from hand-made samples, cell by cell.
+- boann_tracker_maps_equal_the_whole_grid_rule: the maps are updated only in the box round the
+  cells over a threshold (Boann 14.16.5); on random moving water they equal, bit for bit, the rule
+  applied to every cell, also with no-data cells, a threshold of 0 and a restart in between.
+- boann_tracker_needs: velocities are asked for only when a frame or a point reads them.
 - boann_flow_line_matches_the_gauge: a flow line drawn on a gauge's section carries the same
   water as the engine's .discharge gauge (FV1, DG2: within 0.5 % over the run), drawn the other
   way it is negated, and the line is snapped to the engine's own faces.
@@ -63,6 +67,109 @@ def test_boann_tracker_threshold_times_exact():
     assert list(trk.rec[0, 0][:2]) == [30.0, 40.0] and math.isnan(trk.rec[0, 0, 2])
     # trapezoid: cell 0 over at 10, 20 -> 0.5*10 + 10 + 0.5*10 = 20 s
     assert list(trk.dur[0, 0]) == [20.0, 20.0, 40.0]
+
+
+class _WholeGrid(object):
+    """The threshold maps by the plain rule, every cell at every sample (as before 14.16.5)."""
+
+    def __init__(self, thresholds, valid):
+        n = (len(thresholds),) + valid.shape
+        self.d, self.valid, self.t = thresholds, valid, None
+        self.arr, self.last, self.rec = (np.full(n, np.nan) for _ in range(3))
+        self.dur, self.prev = np.zeros(n), None
+
+    def sample(self, t, h):
+        h = np.where(self.valid, np.asarray(h, np.float64), 0.0)
+        over = np.stack([h >= d for d in self.d])
+        if self.t is not None:
+            self.dur += (t - self.t) * 0.5 * (over.astype(np.float64) + self.prev)
+            self.rec[self.prev.astype(bool) & ~over] = t
+        self.arr[over & np.isnan(self.arr)] = t
+        self.last[over] = t
+        self.rec[over] = np.nan
+        self.prev, self.t = over.astype(np.float64), t
+
+
+def test_boann_tracker_maps_equal_the_whole_grid_rule():
+    ny, nx = 37, 53
+    yy, xx = np.mgrid[0:ny, 0:nx]
+    for seed, words in enumerate(("0.001 0.3 0.6", "0.3", "0.6 0.3 0.1", "0 0.3", "0.3 -1", "0.25")):
+        for real in (np.float32, np.float64):
+            rng = np.random.default_rng(seed)
+            valid = rng.random((ny, nx)) > 0.1
+
+            def make():
+                return tk.Tracker({"arrival_depths": words, "sampleint": "10"}, ".",
+                                  "/nonexistent/run", ny, nx, 0.0, 0.0, 1.0, np.zeros((ny, nx)),
+                                  valid, 1e4, 1e9, set())
+            trk = make()
+            ref = _WholeGrid(trk.thresholds, valid)
+            t, boxes = 0.0, []
+            for k in range(60):
+                # a pond that wanders, dries out for a while and comes back; stray cells; depths
+                # exactly at a threshold, also as float32 rounds it; water on no-data cells
+                r, c = rng.uniform(0, ny), rng.uniform(0, nx)
+                h = np.maximum(0.0, 1.0 - np.hypot(yy - r, xx - c) / rng.uniform(1, 12))
+                h[rng.random(h.shape) > 0.7] = 0.0
+                if 20 <= k < 26 or k == 0:
+                    h[:] = 0.0
+                h[rng.integers(0, ny, 3), rng.integers(0, nx, 3)] = rng.choice([0.3, 0.6, 0.001])
+                if 22 <= k < 25:
+                    h[:] = 0.0
+                h = h.astype(real)
+                keep = h.copy()
+                trk.sample(t, h)
+                ref.sample(t, h)
+                assert np.array_equal(h, keep)
+                boxes.append(trk.box)
+                if k == 33:                                         # a restart file in between
+                    st = trk.state()
+                    assert st["over_prev"].dtype == np.float64
+                    trk = make()
+                    assert trk.restore({q: np.copy(a) for q, a in st.items()}, t)
+                for q, a, b in (("arrival", trk.arr, ref.arr), ("last", trk.last_over, ref.last),
+                                ("recession", trk.rec, ref.rec), ("duration", trk.dur, ref.dur),
+                                ("over", trk.state()["over_prev"], ref.prev)):
+                    assert np.array_equal(a, b, equal_nan=True), (words, real, k, q)
+                t += float(rng.uniform(1, 30))
+            if min(trk.thresholds) > 0.0:
+                assert None in boxes and any(b and b[0].stop - b[0].start < ny for b in boxes)
+
+
+def test_boann_tracker_needs():
+    tmp = tempfile.mkdtemp(prefix="boann_trkneeds_")
+    try:
+        with open(os.path.join(tmp, "p.csv"), "w") as f:
+            f.write("a 5 5\n")
+        with open(os.path.join(tmp, "l.txt"), "w") as f:
+            f.write("road 2 1 2 9\n")
+
+        def make(par, products=()):
+            return tk.Tracker(par, tmp, os.path.join(tmp, "run"), 10, 10, 0.0, 0.0, 1.0,
+                              np.zeros((10, 10)), np.ones((10, 10), bool), 100.0, 1e9,
+                              set(products))
+        z = np.zeros((10, 10))
+        assert make({}).needs(0.0) == (False, False)
+        assert make({"flowlines": "l.txt"}).needs(0.0) == (False, True)
+        trk = make({"pointfile": "p.csv"})
+        assert trk.needs(0.0) == (True, False)
+        try:
+            trk.sample(0.0, z)
+        except ValueError as e:
+            assert "velocities" in str(e)
+        else:
+            raise AssertionError("a point gauge without velocities was taken")
+        trk = make({"ncint": "50", "sampleint": "10"}, ("nc",))
+        try:
+            assert trk.needs(0.0) == (True, False)
+            trk.sample(0.0, z, z, z)
+            assert trk.needs(10.0) == (False, False)
+            trk.sample(10.0, z)
+            assert trk.needs(50.0) == (True, False)
+        finally:
+            trk.abort()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _deck(folder, solver, extra=(), gauge=True):
