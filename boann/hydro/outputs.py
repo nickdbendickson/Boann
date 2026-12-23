@@ -1122,12 +1122,15 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     held = water_budget_m3(stats)
     # against the rain too (15.0.0): a day's rain lost whole on a deep reservoir is a small part of all
     # the water it holds, and its level is then what the run got wrong. An error under 0.01 % of the
-    # water, 2 mm on 20 m, is not named; where the rain is most of the water, the warning above does it
-    rain = float(stats.get("rain_m3") or 0.0)
-    err = float(stats.get("mass_error_m3") or 0.0) if 0.0 < rain < 0.5 * held else 0.0
+    # water, 2 mm on 20 m, is not named; where the rain is most of the water, the warning above does it.
+    # With losses the share is of all the rain that fell: the little they leave is no measure of a
+    # solver's ordinary error, and where they leave under 0.01 % of the water none of it is the rain's
+    net = float(stats.get("rain_m3") or 0.0)
+    rain = max(net, float(stats.get("rain_gross_m3") or 0.0))
+    err = float(stats.get("mass_error_m3") or 0.0) if 1e-4 * held < net < 0.5 * held else 0.0
     if abs(err) > max(RAIN_ERROR * rain, 1e-4 * held):
         w.append("the grid holds {:.4g} m3 {} than the run's inflow, outflow and rain account for, {:.0f}% of "
-                 "its {:.4g} m3 of rain: levels and depths can be too {}".format(
+                 "the {:.4g} m3 of rain that fell: levels and depths can be too {}".format(
                      abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / rain, rain,
                      "low" if err < 0.0 else "high"))
         if stats.get("scheme") in ("fv", "fv2", "dg2", "fvq"):

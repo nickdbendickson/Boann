@@ -270,19 +270,27 @@ def test_boann_water_budget_does_not_count_the_rain_twice():
 def test_boann_a_volume_error_is_held_against_the_rain_too():
     """15.0.0: DG2 lost all of a 100 mm/h storm on a 90 m deep pool, and run.json gave an error of -0.056 %
     of the water with no warning. A volume error over 5 % of the rain is named, unless it is under 0.01 % of the
-    water, or the rain is most of the water and the 1 % warning speaks."""
-    def named(err, rain, start, scheme="dg2"):
+    water, or the rain is most of the water and the 1 % warning speaks. Where losses take most of the rain
+    the error is held against all that fell: the rest is no measure of a dam break's ordinary error."""
+    def named(err, rain, start, scheme="dg2", fell=None):
         st = {"initial_volume_m3": start, "injected_m3": rain, "rain_m3": rain, "mass_error_m3": err,
               "scheme": scheme}
+        if fell is not None:
+            st["rain_gross_m3"] = fell
         return [w for w in o.manifest_warnings(st, 100.0 * err / (start + rain), None) if "of rain" in w]
     lost = named(-720.0, 720.0, 1296000.0)
-    assert len(lost) == 1 and "720 m3 less" in lost[0] and "100% of its 720 m3" in lost[0], lost
+    assert len(lost) == 1 and "720 m3 less" in lost[0] and "100% of the 720 m3" in lost[0], lost
     assert "too low" in lost[0] and "use acc or nit" in lost[0], lost
     made = named(300.0, 720.0, 1296000.0, scheme="nit")
     assert len(made) == 1 and "more" in made[0] and "too high" in made[0] and "acc or nit" not in made[0], made
     assert not named(-30.0, 720.0, 100000.0)                 # 4 % of the rain
     assert not named(-100.0, 720.0, 1296000.0)               # 0.008 % of the water
     assert not named(-0.8, 0.0, 1000.0) and not named(-60.0, 720.0, 0.0)
+    # measured dam breaks of 1000 m3 on 1 m cells whose losses take all, or nearly all, of the rain
+    assert not named(-0.1634, 5.624e-14, 999.6, fell=18.4)
+    assert not named(-0.1681, 0.3653, 999.5, fell=46.1)
+    assert not named(-0.1634, 0.05, 999.6, fell=1.2)
+    assert named(-400.0, 420.0, 1296000.0, fell=720.0)       # what the losses left, lost in the pool
     assert not o.manifest_warnings({"initial_volume_m3": 5.0, "injected_m3": 0.0}, 0.0, "EPSG:26914")
 
 
