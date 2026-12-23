@@ -582,6 +582,13 @@ def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_through_opencl():
     _reservoir_rain("opencl")
 
 
+def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_on_metal():
+    """the same on an Apple GPU"""
+    from test_boann_acc9 import _need_metal
+    _need_metal()
+    _reservoir_rain("metal")
+
+
 def test_breach_trigger_duration_is_met_a_rounding_before_its_end():
     """15.0.0: a check may land a rounding of the clock before its own time (engine_acc9.event_clock). The
     level has then stood for the duration all the same, not one bed update more."""

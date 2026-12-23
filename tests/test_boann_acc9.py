@@ -435,6 +435,19 @@ def test_boann9_acc_opencl_adds_all_the_water_at_any_depth():
     _deep_rain("opencl")
 
 
+def _need_metal():
+    from boann.hydro import backends as be
+    ok, why = be.metal_available()
+    if not ok:
+        raise Skip("no Metal GPU ({})".format(why))
+
+
+def test_boann9_acc_metal_adds_all_the_water_at_any_depth():
+    """the same on an Apple GPU"""
+    _need_metal()
+    _deep_rain("metal")
+
+
 def test_boann9_events_a_rounding_apart_are_one():
     """15.0.0: 3 x 33.3 s is a rounding below 99.9 s. A run lands once on such a pair, and each kind of
     event finds its own time there; times apart by more stay apart."""
@@ -511,6 +524,13 @@ def test_boann9_acc_opencl_losses_keep_the_rain():
     _need_opencl()
     for _name, run, _fine, _extra in _three_engines()[:2]:
         _losses_keep_the_rain(run, "opencl")
+
+
+def test_boann9_acc_metal_losses_keep_the_rain():
+    """the same on an Apple GPU"""
+    _need_metal()
+    for _name, run, _fine, _extra in _three_engines()[:2]:
+        _losses_keep_the_rain(run, "metal")
 
 
 def _three_engines():
