@@ -109,7 +109,7 @@ def test_boann_rerun_the_same_ensemble_twice_gives_the_same_members():
         first = None
         for _again in range(2):
             _js, got = _ens(p, out, "startfile=results/run-0001.wd,results/run-0002.wd")
-            assert [g[0]["startfile"] for g in got] == [
+            assert [os.path.normpath(g[0]["startfile"]) for g in got] == [
                 os.path.join(d, "c", "results", n) for n in ("run-0001.wd", "run-0002.wd")]
             first = first or got
             assert got == first
