@@ -101,7 +101,7 @@ library only). The engine's own files do not change.
 | `<resroot>_extent.geojson` | Polygons of the peak depth by class (`extent_depths`, default 0.001 0.3 0.6 1 2 3 m). |
 | `<resroot>_arrival.geojson` | Polygons of arrival-time bands (`arrival_bands`, default 0.25 0.5 1 2 4 8 12 24 48 h). |
 | `<resroot>_results.nc` | Only when asked for (`nc`): the peak grids in one CF-1.8 NetCDF (classic, 64-bit offsets). |
-| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 %, clipped water over 0.1 %, no coordinate system). |
+| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain and 0.01 % of the water, clipped water over 0.1 %, no coordinate system). |
 
 Case keys: `crs` (`EPSG:26914`, `26914`, `ESRI:102003`, WKT, or a path to a .prj; without it a `.prj` beside the
 DEM is used), `outputs` (`tif`, `csv`, `geojson`, `nc`, `all` or `none`; default
@@ -588,11 +588,30 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   volume adds without rounding, and keeps the rest, less than one parcel (under 0.03 mm of rain on 100 m of
   water), for its next step: still pools up to 300 m deep, and one with runoff and losses, hold all the rain
   booked to 1 part in 10^5. The float64 CPU engines did not have this and add rain as before.
-  *Not cured in the finite-volume solvers.* FV1 and FV2 compute in float32 on every backend, the CPU
-  included, and still lose a light rain on deep water, with no warning, as in 14.19.1: 300 mm in a day
-  raised the 90 m reservoir above by 0 m. With FV1 on 10 m cells, 2 and 5 mm/h on 20 m of water, and 20 mm/h
-  on 70 m, were lost whole; on 5 m of water 2 mm/h came out a third too much. For rain on a reservoir use
-  ACC or NIT, and compare the volume the grid gained with the rain booked.
+  NIT's inflows are not kept so. In float32 it still loses a small one into a large deep lake (13 km2, 90 m
+  coarse cells, an hour): of 0.1 m3/s 5 % at 40 m, 8 % at 70 m and all at 150 m; of 0.01 m3/s (36 m3 in all)
+  all from 40 m on. 1 m3/s came within 1.5 % and 10 m3/s within 0.15 %.
+  Return flow (`return_frac`) was lost too, in every float32 solver, and nothing showed it: what comes back in
+  one `lossint` is a few micrometres, and on 150 m of water 10 and 15 mm of it came to 0, on 70 m 44 mm
+  to 17 (ACC). Each cell is now owed what has not landed, and gets it with the next interval's: 1 to
+  12.5 mm/h on 5 to 300 m come back to 0.02 mm in ACC, `accq` and NIT, and FV1 no longer loses it on deep water.
+  *Not cured in the finite-volume solvers.* FV1, FV2, DG2 and `fvq` compute in float32 on every backend, the
+  CPU included, and still lose rain on deep water, or make it, as in 14.19.1, and not only a light one. What a
+  flat closed pool gained of half an hour's rain, on cells of 10, 30 and 90 m (FV2 and `fvq` as FV1):
+
+  | Rain | FV1 | DG2 |
+  |---|---|---|
+  | 2 mm/h on 5 m of water | 134, 89, 104 % | 180, 120, 100 % |
+  | 5 mm/h on 20 m | 0, 143, 95 % | 0, 192, 128 % |
+  | 20 mm/h on 70 m | 0, 0, 89 % | 0, 0, 120 % |
+  | 100 mm/h on 70 m | 160, 107, 107 % | 0, 72, 96 % |
+  | 100 mm/h on 90 m | 181, 121, 101 % | 0, 82, 109 % |
+
+  Of 300 mm in a day the 90 m deep reservoir rose 0 m on 30 m cells in FV1 and DG2; on 90 m cells 0 m in DG2 and
+  0.48 m in FV1, FV2 and `fvq`. For rain on a reservoir use ACC or NIT, which gained all of it in every
+  case here. `run.json` and the console now warn where the volume error is over 5 % of the rain (and over
+  0.01 % of all the water: 9 mm on 90 m). They cannot where the pool is a small part of a grid whose other
+  cells keep their rain.
   *NIT in float32* also keeps its clock to the time the steps add up to: it rounded each constant step the
   same way and ran up to 1.6 % fast or slow over days, and an inflow's volume with it (now under 0.001 %
   over 72 h). And it lands on snapshots and a `sim_time` float32 cannot hold exactly, 600.1 s say, where

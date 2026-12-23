@@ -400,7 +400,7 @@ def ga_interval(F, i, dt, K, S):
 
 _STATE_GRIDS = ("lost", "factor", "w", "wm", "P", "E", "F", "Ffz", "dry", "swe", "runon_lost",
                 "runon_seen_ga", "runon_seen_fz", "F_start", "store", "ret_cum",
-                "lost_seen")
+                "lost_seen", "owed")
 
 
 class Losses:
@@ -449,6 +449,7 @@ class Losses:
         self.store = np.zeros(shp)             # water waiting to come back (m)
         self.ret_cum = np.zeros(shp)           # water that came back (m)
         self.lost_seen = np.zeros(shp)         # lost when the store last took its share
+        self.owed = np.zeros(shp)              # water the store gave that has yet to land (m)
         self.sumw = float(self.valid.sum())
         self.sumf = float(self.valid.sum())
 
@@ -732,7 +733,10 @@ class Losses:
     def release(self):
         """Return flow over the interval [t0, t1] just ended (call after any run-on, before
         end_interval): the store takes its share of what soaked in since the last call and gives
-        back S (1 - exp(-dt / K)). Returns the depth (m per cell) to put on the grid, or None."""
+        back S (1 - exp(-dt / K)). Returns the depth (m per cell) to put on the grid, or None: with
+        it goes what the grid did not take before. A float32 cell under deep water rounds the
+        few micrometres of one interval away, or up, the same way each time, and up to 14.19.1 that
+        water was lost and booked nowhere (15.0.0)."""
         if self.ret_frac is None:
             return None
         dt = self.t1 - self.t0
@@ -742,16 +746,21 @@ class Losses:
         self.lost_seen = self.lost.copy()
         self.store = self.store + self.ret_frac * new
         out = self.store * (1.0 - math.exp(-dt / self.ret_k))
-        if not np.any(out > 0.0):
-            return None
         self.store = self.store - out
-        return out
+        self.owed = self.owed + out
+        return self.owed.copy() if np.any(self.owed > 0.0) else None
 
     def book_return(self, added):
-        """The engine put `added` (m per cell) on the grid: it came back."""
+        """The engine put `added` (m per cell) on the grid: it came back; the rest is still owed."""
         added = np.where(self.valid, np.maximum(np.asarray(added, np.float64), 0.0), 0.0)
         self.ret_cum += added
+        rest = self.owed - added               # under 1e-12 m it is float64's own rounding: let it go
+        self.owed = np.where(np.abs(rest) > 1e-12, rest, 0.0)
         return float(added.sum())
+
+    def stored(self):
+        """Water (m per cell) that has not come back yet."""
+        return self.store + self.owed
 
     def end_interval(self, h=None):
         """After the interval [t0, t1] and any run-on: the dry cells' soil recovers."""
@@ -814,7 +823,7 @@ class Losses:
             out["return_k_s"] = self.ret_k
             out["mean_return_frac"] = float(self.ret_frac[v].mean()) if lost.size else 0.0
             out["mean_return_depth_m"] = float(self.ret_cum[v].mean()) if lost.size else 0.0
-            out["mean_store_left_m"] = float(self.store[v].mean()) if lost.size else 0.0
+            out["mean_store_left_m"] = float(self.stored()[v].mean()) if lost.size else 0.0
         return out
 
     def wants_depth(self):

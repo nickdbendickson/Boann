@@ -88,7 +88,8 @@ def event_clock(kinds, sim):
     kinds = {k: np.asarray(v, np.float64).ravel() for k, v in kinds.items()}
     every = np.unique(np.concatenate([[0.0, float(sim)]] + list(kinds.values())))
     at = every.copy()
-    for i in np.nonzero(np.diff(every) <= bc9.side_tol(1.0) * np.maximum(1.0, every[:-1]))[0] + 1:
+    # a first sieve, twice as wide as the loop's own test: on its edge the two round apart
+    for i in np.nonzero(np.diff(every) <= 2.0 * bc9.side_tol(1.0) * np.maximum(1.0, every[:-1]))[0] + 1:
         if every[i] <= at[i - 1] + bc9.side_tol(at[i - 1]):
             at[i] = at[i - 1]
     own = {k: at[np.searchsorted(every, v)] for k, v in kinds.items()}
@@ -1004,7 +1005,7 @@ def _run(d, bk, progress, cancel, say):
             stats["runon_m3"] = tot["runon"]
         if lo.returns:
             stats["return_m3"] = tot.get("ret", 0.0)
-            stats["soil_store_m3"] = float(lo.store[d.valid].sum()) * dx2
+            stats["soil_store_m3"] = float(lo.stored()[d.valid].sum()) * dx2
         if lo.melt is not None:
             stats["melt_m3"] = tot["melt"]
             if lo.has_swe():

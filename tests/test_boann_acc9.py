@@ -453,6 +453,15 @@ def test_boann9_events_a_rounding_apart_are_one():
     assert 3 * 0.1 > 0.3 and ev.tolist() == [0.1, 0.2, 0.3] == on["snaps"] and not on["bed"], (ev, on)
     ev, on = e9.event_clock(dict(series=[np.nextafter(0.0, 1.0), 5.0]), 10.0)
     assert ev.tolist() == [5.0, 10.0], ev
+    # at the tolerance itself the run loop's own test decides: a bed update at 231.000000231 s, which the
+    # loop takes as done at the snapshot of 231 s, was an event of its own that no step landed on
+    ev, on = e9.event_clock(dict(snaps=np.arange(1, 10) * 77.0 / 3, bed=77.0 * (1 + 3e-9) + np.arange(3) * 77.0),
+                            231.5)
+    assert ev[-2] == on["bed"][-1] == on["snaps"][-1] == 231.0, (ev, on)
+    rng = np.random.default_rng(1)
+    for t, k in zip(rng.uniform(1.0, 1e5, 60000), rng.normal(size=60000)):
+        ev = e9.event_clock(dict(a=[t], b=[t + 1e-9 * t * (1.0 + 1e-6 * k)]), 2e5)[0]
+        assert not (ev[1:] <= ev[:-1] + 1e-9 * np.maximum(1.0, ev[:-1])).any(), ev.tolist()
 
 
 def test_boann9_a_loss_interval_begins_at_its_time_or_a_rounding_before():

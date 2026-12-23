@@ -830,7 +830,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
             stats["runon_subgrid"] = lo.runon_subgrid(m.own, m.nc)
         if lo.returns:
             stats["return_m3"] = tot["ret"]
-            stats["soil_store_m3"] = float(lo.store[d.valid].sum()) * dx2
+            stats["soil_store_m3"] = float(lo.stored()[d.valid].sum()) * dx2
         if lo.melt is not None:
             stats["melt_m3"] = tot["melt"]
             if lo.has_swe():

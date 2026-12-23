@@ -980,8 +980,8 @@ def _run(d, bk, progress, cancel, say):
                     fc = m.set_rain_factor(f) if m.loss else None
                     loss_plan.update(t_next=t_next, fc=fc)
                 t_event = min(t_event, loss_plan["t_next"])
-            k = int(np.searchsorted(gates, t + 1e-9 * max(1.0, t), "right"))
-            gate = float(gates[k]) if k < gates.size else math.inf
+            kg = int(np.searchsorted(gates, t + 1e-9 * max(1.0, t), "right"))
+            gate = float(gates[kg]) if kg < gates.size else math.inf
             t_event = min(t_event, gate)
             t_there = min(t_event, float(m.real(t_event)))      # the kernels' clock when it is there
             # aim short, at the largest of the last, the mean and the held full step (an event
@@ -1039,8 +1039,11 @@ def _run(d, bk, progress, cancel, say):
                     # a gate opens or shuts at once: the full step ends here, and the faces are
                     # updated anew, or water would pass a shut gate for the rest of it. They read its
                     # opening at the clock's time, which an event a rounding before it (a snapshot at
-                    # 3 x 33.3 s, the gate at 99.9 s) left on the wrong side
-                    t = max(t, gate)
+                    # 3 x 33.3 s, the gate at 99.9 s) left on the wrong side; so too for a second gate
+                    # a rounding after the first, which the next pass would take as done
+                    while kg < gates.size and gates[kg] <= t + 1e-9 * max(1.0, t):
+                        t = max(t, float(gates[kg]))
+                        kg += 1
                     a["cst"][nb.C["PART"]] = 0.0
             if t >= next_mass - 1e-6 or out["t"] >= m.soft:     # the clock, or the kernels' own
                 write_mass(t)
@@ -1160,7 +1163,7 @@ def _run(d, bk, progress, cancel, say):
             stats["runon_m3"] = tot["runon"]
         if lo.returns:
             stats["return_m3"] = tot["ret"]
-            stats["soil_store_m3"] = float(lo.store[d.valid].sum()) * dxf * dxf
+            stats["soil_store_m3"] = float(lo.stored()[d.valid].sum()) * dxf * dxf
         if lo.melt is not None:
             stats["melt_m3"] = tot["melt"]
             if lo.has_swe():

@@ -390,35 +390,43 @@ def test_boann_structure_sudden_gate_acts_at_its_knot():
     passes about what the free gate law says, and nothing once it is shut again. The faces, held for
     a full step, let 7 s of flow through a shut gate, and missed a 3 s opening or doubled it. Nor does
     a snapshot a rounding before the gate's time (3 x 33.3 s is 99.89999999999999 s) hide it from them:
-    NIT let 1.8 s of flow through a gate shut at 99.9 s."""
+    NIT let 1.8 s of flow through a gate shut at 99.9 s. Nor does another gate's time a rounding before
+    it: NIT took the second of two such gates as done, and let 6.8 s of flow through it."""
     need_cpu_build()
-    dx, W, L, a, h0 = 30.0, 120.0, 1200.0, 0.5, 3.0
+    dx, L, a, h0 = 30.0, 1200.0, 0.5, 3.0
     xc = _xc(int(L / dx), dx)
-    z = np.zeros((int(W / dx), xc.size))
     for engine in ("acc", "nit"):
-        for wide, shut, save in ((3.0, 103.0, 300.0), (30.0, 130.0, 300.0), (30.0, 99.9, 33.3),
-                                 (3.0, 99.9, 33.3), (30.0, 99.9, 99.9), (30.0, 100.1, 7.7)):
+        for wide, shut, save, other in (
+                (3.0, 103.0, 300.0, None), (30.0, 130.0, 300.0, None), (30.0, 99.9, 33.3, None),
+                (3.0, 99.9, 33.3, None), (30.0, 99.9, 99.9, None), (30.0, 100.1, 7.7, None),
+                (30.0, 99.9, 300.0, 3 * 33.3), (30.0, 3 * 33.3, 300.0, 99.9)):
             start = shut - wide
+            W = 120.0 if other is None else 240.0          # two of NIT's coarse cells, one a gate
+            z = np.zeros((int(W / dx), xc.size))
             assert save == 300.0 or abs(round(shut / save) * save - shut) < 1e-9
             d = tempfile.mkdtemp(prefix="sts_")
             try:
-                op = [[0.0, 0.0], [start, 0.0], [start, a], [shut, a], [shut, 0.0]]
-                op = [[t / 3600.0, v] for t, v in op]
-                par = _channel(d, [({"type": "gate", "name": "g1", "sill": 0.0, "opening": op},
-                                    [[600.0, -5.0], [600.0, W + 5.0]])], 0.0, z, dx=dx, W=W, sim=300.0,
+                gates = []
+                for name, off, y0, y1 in (("g1", shut, -5.0, W + 5.0),) if other is None else (
+                        ("g1", shut, -5.0, 0.5 * W), ("g2", other, 0.5 * W, W + 5.0)):
+                    op = [[0.0, 0.0], [start, 0.0], [start, a], [off, a], [off, 0.0]]
+                    gates.append(({"type": "gate", "name": name, "sill": 0.0,
+                                   "opening": [[t / 3600.0, v] for t, v in op]}, [[600.0, y0], [600.0, y1]]))
+                par = _channel(d, gates, 0.0, z, dx=dx, W=W, sim=300.0,
                                h0=np.where(xc < 600.0, h0, 0.0) * np.ones_like(z),
                                extra=("massint 1", "initial_tstep 10",
                                       "saveint {:g}".format(save)))
                 RUN[engine](par)
                 with open(os.path.join(d, "res", "run.structure"), encoding="utf-8") as f:
-                    k = f.readline().split().index("g1_Q")
+                    head = f.readline().split()
+                    k = [head.index(g[0]["name"] + "_Q") for g in gates]
                     r = np.loadtxt(f)
-                after = r[r[:, 0] > shut + 0.01, k]
-                assert len(after) > 10 and not after.any(), (engine, wide, shut, save, after)
+                after = r[r[:, 0] > shut + 0.01][:, k]
+                assert len(after) > 10 and not after.any(), (engine, wide, shut, save, other, after)
                 h = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])
                 got = h[:, xc > 600.0].sum() * dx * dx
                 law = stc.gate_q(h0, 0.0, a) * W * wide
-                assert 0.8 * law < got < 1.1 * law, (engine, wide, shut, save, got, law)
+                assert 0.8 * law < got < 1.1 * law, (engine, wide, shut, save, other, got, law)
             finally:
                 shutil.rmtree(d, ignore_errors=True)
 
