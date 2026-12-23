@@ -134,7 +134,8 @@ value holds up to that time and the last from then on. Every solver ends a time 
 
 ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
 read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
-to half a step of the change. On dry ground a step is `initial_tstep` long: a 10 minute storm in
+to half a step of the change. On dry ground a step is `initial_tstep` long (shorter on FV2 and DG2
+where a point inflow enters it, 15.0.1): a 10 minute storm in
 one-minute rain data lost 4 % of its rain with `initial_tstep` 60, 1.6 to 1.9 % with 30, and 0.2 % or
 less with the default 10. Give these solvers an `initial_tstep` well under the spacing of the data,
 and write a sudden change as two knots at one time. They land on both knots of a lone jump written
@@ -1762,7 +1763,14 @@ forward Euler in time:
   +266 %); without the limiter the 5 and 10 m cases hold too, while 1 m cells and 50 mm sheets hit
   unlimited DG2's float32 slope noise, as before.
 - `dt = min(initial_tstep, cfl · dx / max_cell(|u|+c, |v|+c))`, `cfl` capped at 0.45 (the 2-D
-  explicit stability limit), computed on the GPU every step. FREE edges let water out only, and
+  explicit stability limit), computed on the GPU every step. That is the speed of the water already
+  there. On FV2 and DG2 (15.0.1), where a point source would more than double the depth of its cell
+  in the step, the wave speed of the depth it reaches counts too (`mf_src_dt`): the first step of an
+  inflow on dry ground used to be `initial_tstep` long whatever the inflow, and the depth clip made
+  water (`test_boann_first_step.py`). FV1, `fvq` and sub-grid FV keep the old step. They make no
+  water, but a large inflow that starts at once can leave too high a peak in its own cell (22 m for
+  5.3 m in that test's case at `initial_tstep` 10); a short `initial_tstep` avoids it. FREE edges let
+  water out only, and
   (14.0.0) the ground and the water go on past them: the edge face is solved like an interior face
   against a ghost one cell out whose bed keeps the bed's fall to the edge and whose surface falls
   by that or by the surface's own fall into the edge cell, whichever is more; the edge cell keeps

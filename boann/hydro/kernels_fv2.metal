@@ -31,7 +31,8 @@
 //     slopes -> faces -> cont sweep; dt is set once from U^n. The source, depth>=0 clip and the
 //     running maxima are applied as in FV1, the maxima on the final stage;
 //   - dt = min(initial_tstep, cfl dx / max_cell(|u|+c, |v|+c)), cfl capped at MF_CFL_CAP, computed
-//     on the GPU every step from the wave speeds of U^n;
+//     on the GPU every step from the wave speeds of U^n, and at a point source also from the depth
+//     its inflow reaches in the step (mf_src_dt, 15.0.1);
 //   - domain edges use first-order ghost cells (Boann 9 spec, "FV1, FV2 and DG2 edge rules"; see
 //     mf_edge_face): closed = reflective wall; FREE = transmissive for OUTFLOW only (an inward
 //     velocity is cut to 0); HFIX / HVAR = a water-level ghost from the outgoing Riemann
@@ -1039,6 +1040,32 @@ inline BF mf_structure(device const float* ser_q, uint o, float zs, float sL, fl
 kernel void k_stage_p_fv2(MF_ARGS_FV2) { st[S_STAGE] = 0u; }
 kernel void k_stage_c_fv2(MF_ARGS_FV2) { st[S_STAGE] = 1u; }
 
+// The step for a cell that a point source fills (15.0.1). S_WMAX knows only the water already there,
+// so on dry ground a step used to be initial_tstep long whatever the inflow: the predictor stood the
+// step's whole inflow up in the cell and the corrector, its dt set before that water was there,
+// drained more than the cell held (the depth clip then made the difference). Where the step would
+// more than double the cell's depth, the wave speed of the depth it ends at counts too:
+// dt (un + sqrt(g (hc + r dt))) <= cfl dx, r = q / dx^2, un the cell's larger |velocity component|.
+// Newton from above on a convex function: every iterate stays on the upper side of the root. A
+// source in water it does not double (an established flow) leaves the step alone.
+inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float dx, float g) {
+    float r = q / (dx * dx);
+    float h0 = fmax(hc, 0.0f);
+    if (!(r * dt > h0)) {
+        return dt;
+    }
+    float t = dt;
+    for (uint k = 0u; k < 40u; ++k) {
+        float c = sqrt(g * (h0 + r * t));
+        float f = t * (un + c) - cfl * dx;
+        if (!(f > 1.0e-4f * cfl * dx)) {
+            break;                                     // the step already fits, or has converged
+        }
+        t -= f / (un + c + 0.5f * t * g * r / c);
+    }
+    return t;
+}
+
 // one thread: at stage 0, the step's dt from the CFL condition (max wave speed of U^n over the
 // window) and the source rates at the start of the step, and save U^n for the RK2 blend. At stage
 // 1 dt is already set (reused) and U^n is already saved, so this only resets the per-step atomics.
@@ -1073,10 +1100,6 @@ kernel void k_begin_fv2(MF_ARGS_FV2) {
         if (wm > 1.0e-6f) {
             dt = fmin(dt, cfl * p.dx / wm);
         }
-        if (p.clip_end != 0u && dt >= rem) {
-            dt = rem;
-        }
-        sf[S_DT] = dt;
         float tm = p.t0 + t;
         if (p.n_culv != 0u) {
             mf_culvert_clear(src, s_cell, ser_q, p);   // before the point sources, which a cell may share
@@ -1090,6 +1113,20 @@ kernel void k_begin_fv2(MF_ARGS_FV2) {
             src[s_cell[i]] += q;
             qin += q;
         }
+        // the inflow's own wave speed counts in the CFL (mf_src_dt); sources sharing a cell are
+        // summed by now
+        for (uint i = 0; i < p.n_src; ++i) {
+            uint e = s_cell[i];
+            if (src[e] > 0.0f) {
+                float he = h[e];
+                dt = mf_src_dt(dt, src[e], he, fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he))),
+                               cfl, p.dx, p.g);
+            }
+        }
+        if (p.clip_end != 0u && dt >= rem) {
+            dt = rem;
+        }
+        sf[S_DT] = dt;
         sf[S_QIN] = qin;
         sf[S_VIN] += qin * dt;
         // the culverts are planned by k_culv_rate_fv2 and booked by k_culv_apply_fv2, dispatched
