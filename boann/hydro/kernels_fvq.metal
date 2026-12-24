@@ -13,7 +13,8 @@
 //   - the surface reconstruction's bed slopes only where L, R and the cells behind and ahead
 //     have one size; at a level jump the face is Audusse et al. (2004) alone;
 //   - one global step: dt = cfl * dx / max over cells of (wave speed / cell side in fine cells),
-//     so a coarse cell's CFL is its own (local time stepping comes later, phase Q7).
+//     so a coarse cell's CFL is its own (local time stepping comes later, phase Q7); at a point
+//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.1).
 // Culverts (Boann 12.4.0): kernels_fv.metal's culvert link, its patch and level cells kept fine.
 // Not on the quadtree yet (engine_fvq.py refuses them): bridges, water-level edges, in-terrain
 // breach.
@@ -893,6 +894,31 @@ inline bool qt_on(device const uint* tsk, uint c, constant Params& p) {
     return c != QT_NONE && tsk[tsk[2u * p.nt + c]] != 0u;
 }
 
+// The step for a cell that a point source fills (kernels_fv2.metal's mf_src_dt, word for word; here
+// since 16.0.1). S_WMAX knows only the water already there, so on dry ground a step used to be
+// initial_tstep long whatever the inflow, and the whole step's inflow stood up in the source cell:
+// the cell's peak, and the wave that ran off it, were too high, and where the inflow then fell or
+// stopped the cell drained below 0 and the depth clip made water. Where the step would more than double the cell's depth, the wave speed of the depth it ends at counts too:
+// dt (un + sqrt(g (hc + r dt))) <= cfl dx, r = q / dx^2, un the cell's larger |velocity component|.
+// A source in water it does not double (an established flow) leaves the step alone.
+inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float dx, float g) {
+    float r = q / (dx * dx);
+    float h0 = fmax(hc, 0.0f);
+    if (!(r * dt > h0)) {
+        return dt;
+    }
+    float t = dt;
+    for (uint k = 0u; k < 40u; ++k) {
+        float c = sqrt(g * (h0 + r * t));
+        float f = t * (un + c) - cfl * dx;
+        if (!(f > 1.0e-4f * cfl * dx)) {
+            break;                                     // the step already fits, or has converged
+        }
+        t -= f / (un + c + 0.5f * t * g * r / c);
+    }
+    return t;
+}
+
 kernel void k_begin_fvq(MF_ARGS_FVQ) {
     device float* sf = (device float*)st;
     float t = sf[S_T];
@@ -907,10 +933,6 @@ kernel void k_begin_fvq(MF_ARGS_FVQ) {
     if (wm > 1.0e-6f) {
         dt = fmin(dt, cfl * p.dx / wm);
     }
-    if (p.clip_end != 0u && dt >= rem) {
-        dt = rem;
-    }
-    sf[S_DT] = dt;
     st[S_WNEXT] = 0u;
     st[S_QOUT] = 0u;
     st[S_QOUT2] = 0u;
@@ -927,6 +949,20 @@ kernel void k_begin_fvq(MF_ARGS_FVQ) {
         src[s_cell[i]] += q;
         qin += q;
     }
+    // the inflow's own wave speed counts in the CFL (mf_src_dt), on the side of its own leaf;
+    // sources sharing a cell are summed by now
+    for (uint i = 0; i < p.n_src; ++i) {
+        uint e = s_cell[i];
+        if (src[e] > 0.0f) {
+            float he = h[e];
+            dt = mf_src_dt(dt, src[e], he, fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he))),
+                           cfl, cs[e], p.g);
+        }
+    }
+    if (p.clip_end != 0u && dt >= rem) {
+        dt = rem;
+    }
+    sf[S_DT] = dt;
     sf[S_QIN] = qin;
     sf[S_VIN] += qin * dt;
     if (p.n_culv != 0u) {

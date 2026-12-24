@@ -816,6 +816,41 @@ inline float mf_culvert_apply(device float* src, device const uint* s_cell,
 
 // -- kernels ---------------------------------------------------------------------------------------
 
+// The step for a cell that a point source fills (16.0.1; mf_src_dt of kernels_fv.metal, by volume).
+// S_WMAX knows only the water already there, so on dry ground a step used to be initial_tstep long
+// whatever the inflow, and the whole step's inflow stood up in the source cell. Where the step would
+// more than double the cell's volume Vc, the wave speed of the volume it ends at counts too:
+// dt (un + sqrt(g hR)) <= cfl P / dx, P = the wet area and hR = V / P of V = Vc + q dt (k_cont_subfv's),
+// un the cell's larger |velocity component|. P / dx, not dx: on a steep bed the water stands on a few
+// low sub-cells and leaves through a side dx long, so it is gone in the time a wave takes to cross
+// P / dx (at r = 1 or a cell wet all over, dx). hR drops where the water spreads onto the next
+// sub-cell, so this is not monotone in dt: bisection, which keeps to the side where the step fits.
+// The step is never cut below Vc / q, which doubles the volume and would be left alone: without that
+// floor an established stream on a few low sub-cells kept its source cell all but empty, so the rule
+// held for the whole run and took 5 to 20 times the steps at r = 8.
+inline float mf_src_dt_sub(float dt, float q, float Vc, float un, float cfl, float dx, float g,
+                           device const float* sc, uint m, float asub) {
+    float V0 = fmax(Vc, 0.0f);
+    if (!(q * dt > V0)) {
+        return dt;
+    }
+    float lo = 0.0f, hi = dt, t = dt;
+    for (uint k = 0u; k < 20u; ++k) {
+        float Vn = V0 + q * t;
+        float P = mf_cell_area(sc, m, asub, mf_invert_eta(sc, m, asub, Vn));
+        if (t * (un + sqrt(g * Vn / fmax(P, asub))) <= cfl * fmax(P, asub) / dx) {
+            lo = t;
+            if (k == 0u) {
+                break;                                 // the step already fits
+            }
+        } else {
+            hi = t;
+        }
+        t = 0.5f * (lo + hi);
+    }
+    return fmax(lo > 0.0f ? lo : hi, V0 / q);
+}
+
 // one thread: this step's dt from the max wave speed, and the source rates
 kernel void k_begin_subfv(MF_ARGS_SUBFV) {
     device float* sf = (device float*)st;
@@ -825,18 +860,35 @@ kernel void k_begin_subfv(MF_ARGS_SUBFV) {
     if (p.dt0 > 0.0f) dt = fmin(dt, p.dt0);
     float remain = p.t_end - sf[S_T];
     if (dt > remain) dt = remain;
-    sf[S_DT] = (remain > 0.0f) ? dt : 0.0f;
     st[S_WNEXT] = 0u;
     float qin = 0.0f;
     if (p.n_culv != 0u) {
         mf_culvert_clear(src, s_cell, ser_q, p);   // before the point sources, which a cell may share
     }
-    for (uint i = 0; i < p.n_src; ++i) src[s_cell[i]] = 0.0f;
-    for (uint i = 0; i < p.n_src; ++i) {
-        float q = mf_series(s_series[i], p.t0 + sf[S_T] + dt, ser_off, ser_t, ser_q, cursor);
-        src[s_cell[i]] += q;
-        qin += q;
+    // the inflow's own wave speed counts in the CFL (mf_src_dt_sub); sources sharing a cell are
+    // summed first. The rates are those at the end of the step, so a step cut short reads them again
+    for (uint pass = 0u; pass < 4u; ++pass) {
+        qin = 0.0f;
+        for (uint i = 0; i < p.n_src; ++i) src[s_cell[i]] = 0.0f;
+        for (uint i = 0; i < p.n_src; ++i) {
+            float q = mf_series(s_series[i], p.t0 + sf[S_T] + dt, ser_off, ser_t, ser_q, cursor);
+            src[s_cell[i]] += q;
+            qin += q;
+        }
+        float cut = dt;
+        for (uint i = 0; pass < 3u && i < p.n_src; ++i) {
+            uint e = s_cell[i];
+            if (src[e] > 0.0f) {
+                float vf = MF_HVEL * p.dx * p.dx;
+                cut = mf_src_dt_sub(cut, src[e], V[e],
+                                    fmax(fabs(mf_vel(Px[e], V[e], vf)), fabs(mf_vel(Py[e], V[e], vf))),
+                                    cfl, p.dx, p.g, s + (size_t)e * p.m, p.m, p.wsub * p.wsub);
+            }
+        }
+        if (!(cut < dt)) break;
+        dt = cut;
     }
+    sf[S_DT] = (remain > 0.0f) ? dt : 0.0f;
     sf[S_QIN] = qin;
     st[S_QOUT] = 0u;
 }

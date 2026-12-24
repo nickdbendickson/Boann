@@ -1,4 +1,4 @@
-"""Boann 15.0.1: FV2 and DG2 make no water in the first step of an inflow onto dry ground.
+"""Boann 15.0.1 and 16.0.1: the first step of an inflow onto dry ground is short enough for it.
 
 The step came from the water already moving, so on dry ground it was initial_tstep long whatever the
 inflow. The predictor stood the step's whole inflow up in the source cell, the corrector drained it
@@ -6,6 +6,10 @@ at that depth's speed with a step many times too long for it, and the depth clip
 cell did not have: 407 m3 at Taum Sauk on 10 m cells with initial_tstep 10, 5 566 m3 on 5 m cells.
 Neither `cfl` nor a finer grid helped, only a short initial_tstep. mf_src_dt now counts the wave speed
 of the depth the inflow reaches in the step.
+
+FV1, fvq and sub-grid FV (16.0.1) made no water in the case below, but the source cell stood too high:
+22 m for 5.3 m at initial_tstep 10. FV1 and fvq did make water at a source whose inflow falls at once.
+They take the same rule, sub-grid FV by volume (mf_src_dt_sub).
 
 The case: a dam-break inflow, at its full rate from the start, along a line of cells near the top of
 a dry 20 % slope.
@@ -18,13 +22,16 @@ import numpy as np
 
 from common import Skip, grid, kernel_source, need_cpu_build, need_metal
 from boann.hydro import opencl_backend as ob
-from boann.hydro import engine_dg2, engine_fv
+from boann.hydro import engine_dg2, engine_fv, engine_fvq, engine_subfv
 from boann.hydro.cases import write_asc
 
 NY, NX, DX = 31, 40, 10.0
 Q = 2000.0            # m3/s over the source line
 ROWS = range(11, 20)  # the source line, column 4
 SIM = 60.0
+SOLVERS = ("fv2", "dg2", "fv1", "fvq", "sub1", "sub2", "sub4", "sub8")   # subN: sub-grid FV, r = N
+# the most steps each may take for 120 s of the steady stream below (about a tenth over what it takes)
+STEPS_120S = {"fv1": 1100, "fvq": 1100, "sub1": 1300, "sub2": 660, "sub4": 340, "sub8": 240}
 
 
 def _deck(folder, tstep, pool=0.0, sim=SIM):
@@ -57,13 +64,19 @@ def _deck(folder, tstep, pool=0.0, sim=SIM):
 def _run(solver, par, backend):
     if solver == "dg2":
         return engine_dg2.run_par(par, backend=backend)
-    return engine_fv.run_par(par, backend=backend, order=2)
+    if solver == "fvq":
+        return engine_fvq.run_par(par, backend=backend)
+    if solver.startswith("sub"):
+        with open(par, "a") as f:
+            f.write("subgrid {}\n".format(solver[3:]))
+        return engine_subfv.run_par(par, backend=backend)
+    return engine_fv.run_par(par, backend=backend, order=2 if solver == "fv2" else 1)
 
 
 def _check(backend):
     root = tempfile.mkdtemp(prefix="boann_first_step_")
     try:
-        for solver in ("fv2", "dg2"):
+        for solver in SOLVERS:
             st, peak = {}, {}
             for ts in (10.0, 0.02):
                 d = os.path.join(root, "{}_{:g}".format(solver, ts))
@@ -73,14 +86,15 @@ def _check(backend):
             assert s["injected_m3"] > 0.99 * Q * SIM, (solver, s["injected_m3"])
             assert s["clipped_m3"] < 1e-5 * s["injected_m3"], (solver, s["clipped_m3"])
             assert abs(s["mass_error_m3"]) < 1e-5 * s["injected_m3"], (solver, s["mass_error_m3"])
-            # the source cells peak where a run with every step 0.02 s or less has them
-            src = [peak[ts][list(ROWS), 4] for ts in (10.0, 0.02)]
-            assert np.abs(src[0] - src[1]).max() < 0.05 * src[1].max(), (solver, src)
+            # the source cells, and those round them, peak where a run with every step 0.02 s or
+            # less has them (at r = 4 the water stands beside the source cells, not in them)
+            near = [peak[ts][8:23, 1:9] for ts in (10.0, 0.02)]
+            assert np.abs(near[0] - near[1]).max() < 0.05 * near[1].max(), (solver, near)
     finally:
         shutil.rmtree(root, True)
 
 
-def test_boann_first_step_of_an_inflow_on_dry_ground_makes_no_water():
+def test_boann_first_step_of_an_inflow_on_dry_ground():
     need_cpu_build()
     _check("cpu")
 
@@ -97,6 +111,61 @@ def test_boann_first_step_metal():
     _check("metal")
 
 
+def _point_deck(folder, tstep, z, dx, cell, series, sim):
+    """run.par: one point source on dry ground z, open at the east edge."""
+    os.makedirs(folder, exist_ok=True)
+    ny, nx = z.shape
+    write_asc(os.path.join(folder, "run.dem.asc"), z, 0.0, 0.0, dx)
+    with open(os.path.join(folder, "run.bci"), "w") as f:
+        f.write("P {:g} {:g} QVAR in\nE 0 {:g} FREE\n".format(
+            (cell[1] + 0.5) * dx, (ny - cell[0] - 0.5) * dx, ny * dx))
+    with open(os.path.join(folder, "run.bdy"), "w") as f:
+        f.write("inflow\nin\n{} seconds\n".format(len(series)))
+        f.writelines("{:.8f} {:g}\n".format(q / dx, t) for t, q in series)
+    par = os.path.join(folder, "run.par")
+    with open(par, "w") as f:
+        f.write("\n".join(["DEMfile run.dem.asc", "resroot run", "dirroot results",
+                           "sim_time {:g}".format(sim), "initial_tstep {:g}".format(tstep),
+                           "massint {:g}".format(sim), "saveint {:g}".format(sim + 10.0),
+                           "fpfric 0.035", "bcifile run.bci", "bdyfile run.bdy"]) + "\n")
+    return par
+
+
+def test_boann_first_step_of_a_falling_inflow_makes_no_water():
+    """1000 m3/s that falls to 20 in 10 s, into one cell of a dry 10 % slope: the first step took the
+    full rate for initial_tstep, and FV1 and fvq then drained the cell below 0 (a fifth of the inflow
+    was water the depth clip made)."""
+    need_cpu_build()
+    z = np.tile(100.0 - (np.arange(48) + 0.5), (32, 1))
+    series = ((0, 1000.0), (10, 20.0), (1000, 20.0))
+    root = tempfile.mkdtemp(prefix="boann_first_step_")
+    try:
+        for solver in SOLVERS:
+            par = _point_deck(os.path.join(root, solver), 10.0, z, 10.0, (16, 8), series, 60.0)
+            s = _run(solver, par, "cpu")
+            assert s["clipped_m3"] < 1e-3 * s["injected_m3"], (solver, s["clipped_m3"],
+                                                              s["injected_m3"])
+    finally:
+        shutil.rmtree(root, True)
+
+
+def test_boann_first_step_rule_does_not_hold_for_a_steady_stream():
+    """0.5 m3/s down a channel 2 m wide on a 20 % slope, 1 m cells: once the stream runs, the rule
+    leaves the step alone, so the run takes about the steps it takes with a short initial_tstep."""
+    need_cpu_build()
+    z = np.tile(100.0 - 0.2 * (np.arange(48) + 0.5), (32, 1)) + 2.0
+    z[15:17] -= 2.0               # astride two coarse cells at r = 8
+    root = tempfile.mkdtemp(prefix="boann_first_step_")
+    try:
+        for solver, most in STEPS_120S.items():
+            par = _point_deck(os.path.join(root, solver), 10.0, z, 1.0, (15, 4),
+                              ((0, 0.5), (1000, 0.5)), 120.0)
+            n = _run(solver, par, "cpu")["steps"]
+            assert n < most, (solver, n)
+    finally:
+        shutil.rmtree(root, True)
+
+
 def test_boann_first_step_leaves_an_established_source_alone():
     """An inflow that does not double its cell's depth in a step does not touch the step: over 5 m of
     still water the first step is the CFL one, so a run a little shorter than it takes one step (the
@@ -104,7 +173,8 @@ def test_boann_first_step_leaves_an_established_source_alone():
     need_cpu_build()
     root = tempfile.mkdtemp(prefix="boann_first_step_")
     try:
-        for solver, cfl in (("fv2", 0.45), ("dg2", 1.0 / 3.0)):
+        for solver, cfl in (("fv2", 0.45), ("dg2", 1.0 / 3.0), ("fv1", 0.45), ("fvq", 0.45),
+                            ("sub1", 0.45)):
             still = cfl * DX / np.sqrt(9.80665 * 5.0)
             par = _deck(os.path.join(root, solver), 10.0, pool=5.0, sim=0.95 * still)
             st = _run(solver, par, "cpu")
@@ -115,11 +185,11 @@ def test_boann_first_step_leaves_an_established_source_alone():
 
 
 def test_boann_first_step_rule_is_one_copy():
-    """mf_src_dt is the same text in both kernels, and both call it."""
+    """mf_src_dt is the same text in the four kernels, and each calls it once."""
     body = []
-    for name in ("kernels_fv2.metal", "kernels_dg2.metal"):
+    for name in ("kernels_fv2.metal", "kernels_dg2.metal", "kernels_fv.metal", "kernels_fvq.metal"):
         s = kernel_source(name).replace("\r\n", "\n")
         i = s.index("inline float mf_src_dt(")
         body.append(s[i:s.index("\n}\n", i)])
         assert s.count("mf_src_dt(dt, src[e]") == 1, name
-    assert body[0] == body[1]
+    assert len(set(body)) == 1

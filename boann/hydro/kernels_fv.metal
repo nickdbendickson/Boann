@@ -13,7 +13,8 @@
 //     momentum rides the contact (passive advection), which HLL would smear;
 //   - the Audusse bed source (0.5 g (h^2 - h*^2)) added per face so still water stays still;
 //   - forward Euler in time; dt = min(initial_tstep, cfl dx / max_cell(|u|+c, |v|+c)), cfl capped
-//     at 0.45 for the 2-D explicit stability limit, computed on the GPU every step;
+//     at 0.45 for the 2-D explicit stability limit, computed on the GPU every step, at a point
+//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.1);
 //   - domain edges use ghost cells (Boann 9 spec, "FV1, FV2 and DG2 edge rules"; see
 //     mf_edge_face): closed = reflective wall; FREE = transmissive for OUTFLOW only (an inward
 //     velocity is cut to 0, so no water enters from outside the model); HFIX / HVAR = a water-level
@@ -1116,6 +1117,31 @@ inline BF mf_structure(device const float* ser_q, uint o, float zs, float sL, fl
     return out;
 }
 
+// The step for a cell that a point source fills (kernels_fv2.metal's mf_src_dt, word for word; here
+// since 16.0.1). S_WMAX knows only the water already there, so on dry ground a step used to be
+// initial_tstep long whatever the inflow, and the whole step's inflow stood up in the source cell:
+// the cell's peak, and the wave that ran off it, were too high, and where the inflow then fell or
+// stopped the cell drained below 0 and the depth clip made water. Where the step would more than double the cell's depth, the wave speed of the depth it ends at counts too:
+// dt (un + sqrt(g (hc + r dt))) <= cfl dx, r = q / dx^2, un the cell's larger |velocity component|.
+// A source in water it does not double (an established flow) leaves the step alone.
+inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float dx, float g) {
+    float r = q / (dx * dx);
+    float h0 = fmax(hc, 0.0f);
+    if (!(r * dt > h0)) {
+        return dt;
+    }
+    float t = dt;
+    for (uint k = 0u; k < 40u; ++k) {
+        float c = sqrt(g * (h0 + r * t));
+        float f = t * (un + c) - cfl * dx;
+        if (!(f > 1.0e-4f * cfl * dx)) {
+            break;                                     // the step already fits, or has converged
+        }
+        t -= f / (un + c + 0.5f * t * g * r / c);
+    }
+    return t;
+}
+
 kernel void k_begin_fv(MF_ARGS_FV) {
     device float* sf = (device float*)st;
     float t = sf[S_T];
@@ -1145,10 +1171,6 @@ kernel void k_begin_fv(MF_ARGS_FV) {
     if (wm > 1.0e-6f) {
         dt = fmin(dt, cfl * p.dx / wm);
     }
-    if (p.clip_end != 0u && dt >= rem) {
-        dt = rem;
-    }
-    sf[S_DT] = dt;
     st[S_WNEXT] = 0u;
     st[S_QOUT] = 0u;
     st[S_QOUT2] = 0u;
@@ -1167,6 +1189,20 @@ kernel void k_begin_fv(MF_ARGS_FV) {
         src[s_cell[i]] += q;
         qin += q;
     }
+    // the inflow's own wave speed counts in the CFL (mf_src_dt); sources sharing a cell are summed
+    // by now
+    for (uint i = 0; i < p.n_src; ++i) {
+        uint e = s_cell[i];
+        if (src[e] > 0.0f) {
+            float he = h[e];
+            dt = mf_src_dt(dt, src[e], he, fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he))),
+                           cfl, p.dx, p.g);
+        }
+    }
+    if (p.clip_end != 0u && dt >= rem) {
+        dt = rem;
+    }
+    sf[S_DT] = dt;
     sf[S_QIN] = qin;
     sf[S_VIN] += qin * dt;
     // the culverts are planned by k_culv_rate (one thread each, parallel) and booked by
