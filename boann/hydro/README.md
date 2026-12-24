@@ -134,7 +134,8 @@ value holds up to that time and the last from then on. Every solver ends a time 
 
 ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
 read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
-to half a step of the change. On dry ground a step is `initial_tstep` long: a 10 minute storm in
+to half a step of the change. On dry ground a step is `initial_tstep` long (shorter on FV2 and DG2
+where a point inflow enters it, 15.0.1): a 10 minute storm in
 one-minute rain data lost 4 % of its rain with `initial_tstep` 60, 1.6 to 1.9 % with 30, and 0.2 % or
 less with the default 10. Give these solvers an `initial_tstep` well under the spacing of the data,
 and write a sudden change as two knots at one time. They land on both knots of a lone jump written
@@ -207,9 +208,9 @@ the outflow over an open edge in steps of 1e-4 m3/s per cell face. Where a face 
 1e-3 m3/s (cells of 1 to 5 cm, or a thin sheet of rain water on cells of about 1 m), `outflow_m3`,
 the `.mass` outflow and the volume error can be well off, up to 90 % and more in tests. Depths and speeds
 do not use that sum. `run.json` warns when the error passes 1 % of the water. ACC on the CPU does not have
-this limit; on a GPU it adds the outflow up in the same steps. Since 16.0.0 FV1, FV2, DG2 and `fvq` do not have
-it either where rain or melt falls: they add in steps of 6e-8 m3/s, and plots of 1 to 10 m cells whose volume error
-read up to 18 % close to 0.02 %. Without rain they add as before, so that no `.mass` file moves. There the sum also
+this limit; on a GPU it adds the outflow up in the same steps. Since 16.0.0 FV1, FV2, DG2 and `fvq` add in
+steps of 6e-8 m3/s where rain or melt falls, and plots of 1 to 10 m cells whose volume error read up to 18 % close
+to 0.02 %. Cells of 1 to 5 cm still read 2 to 100 % under rain. Without rain they add as before, so that no `.mass` file moves. There the sum also
 begins again from 0 past 429,000 m3/s of outflow, in FV2 and DG2 past 215,000: a dam break past that has
 `outflow_m3` far too low and a warning of a volume error (35 % in a test), and right depths.
 
@@ -621,7 +622,7 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   banks, of which FV1 lost up to 94 %, and an inflow while it rains are kept too. On rain decks
   without deep water peak depths move by up to 1 mm and speeds by up to 0.001 m/s. With a pool 20 or 90 m deep in
   the grid (1 to 300 mm/h for 15 minutes, cells of 5 and 30 m) the pool's level moved by the rain regained or no
-  longer made, up to 0.05 m, depths elsewhere by up to 2 mm, and speeds by up to 0.007 m/s, in DG2 0.034 m/s. It
+  longer made, up to 0.05 m, depths elsewhere by a few mm, and speeds by up to 0.02 m/s, in DG2 0.04 m/s. It
   takes one more number a cell in FV1 and `fvq`, two in FV2 and DG2 (2 to 9 % of the grids' memory), and no run
   time that could be measured. Restart files hold them.
   *Without rain*, in runs whose rain or melt series is never above 0, these four compute as before, bit for bit
@@ -1793,7 +1794,14 @@ forward Euler in time:
   +266 %); without the limiter the 5 and 10 m cases hold too, while 1 m cells and 50 mm sheets hit
   unlimited DG2's float32 slope noise, as before.
 - `dt = min(initial_tstep, cfl · dx / max_cell(|u|+c, |v|+c))`, `cfl` capped at 0.45 (the 2-D
-  explicit stability limit), computed on the GPU every step. FREE edges let water out only, and
+  explicit stability limit), computed on the GPU every step. That is the speed of the water already
+  there. On FV2 and DG2 (15.0.1), where a point source would more than double the depth of its cell
+  in the step, the wave speed of the depth it reaches counts too (`mf_src_dt`): the first step of an
+  inflow on dry ground used to be `initial_tstep` long whatever the inflow, and the depth clip made
+  water (`test_boann_first_step.py`). FV1, `fvq` and sub-grid FV keep the old step. They make no
+  water, but a large inflow that starts at once can leave too high a peak in its own cell (22 m for
+  5.3 m in that test's case at `initial_tstep` 10); a short `initial_tstep` avoids it. FREE edges let
+  water out only, and
   (14.0.0) the ground and the water go on past them: the edge face is solved like an interior face
   against a ghost one cell out whose bed keeps the bed's fall to the edge and whose surface falls
   by that or by the surface's own fall into the edge cell, whichever is more; the edge cell keeps

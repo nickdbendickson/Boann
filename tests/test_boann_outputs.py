@@ -302,6 +302,10 @@ def test_boann_a_volume_error_is_held_against_the_inflow_too():
     def named(err, flow, start, **more):
         st = dict({"initial_volume_m3": start, "injected_m3": flow, "mass_error_m3": err, "scheme": "fv"}, **more)
         return [w for w in o.manifest_warnings(st, 100.0 * err / (start + flow), None) if "flowed in" in w]
+    rained = dict(initial_volume_m3=1000.0, injected_m3=100.0, rain_m3=100.0, mass_error_m3=-9.0, scheme="acc")
+    assert any("rain that fell" in w for w in o.manifest_warnings(rained, 0.8, None))
+    assert not any("rain that fell" in w or "flowed in" in w for w in
+                   o.manifest_warnings(dict(rained, outflow_rounding_m3=9.5), 0.8, None))
     lost = named(-123786.0, 129602.0, 226800000.0)
     assert len(lost) == 1 and "less" in lost[0] and "96% of the 1.296e+05 m3" in lost[0], lost
     assert "too low" in lost[0] and "use acc" in lost[0], lost
@@ -346,6 +350,49 @@ def test_boann_run_json_names_an_inflow_a_solver_lost():
                 assert len(said) == 1 and off < -0.5, (solver, off, said)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _thin_spill(backend):
+    """A pond spills 0.003 m3/s over an open edge 60 cells wide: too little a cell for the GPU's sum of the
+    outflow (steps of 1e-4 m3/s). No water is lost, so nothing may be said of the inflow or the levels."""
+    from boann.hydro import cli
+    tmp = tempfile.mkdtemp(prefix="boann_thin_spill_")
+    try:
+        x = np.tile(np.arange(30.0), (60, 1))
+        bed = np.where(x < 26, 9.0, 10.0 - 0.01 * (x - 26))
+        for name, a in (("dem", bed), ("start", np.where(x < 26, 1.004, 0.004))):
+            with open(os.path.join(tmp, name + ".asc"), "w") as f:
+                f.write("ncols 30\nnrows 60\nxllcorner 0\nyllcorner 0\ncellsize 5\nNODATA_value -9999\n")
+                np.savetxt(f, a)
+        for name, text in (("run.bci", "E 0 1e9 FREE\nP 12.5 152.5 QVAR q\n"),
+                           ("run.bdy", "c\nq\n2 seconds\n0.0006 0\n0.0006 1e6\n"),
+                           ("run.par", "DEMfile dem.asc\nstartfile start.asc\nresroot run\ndirroot results\n"
+                                       "sim_time 28800\ninitial_tstep 10\nmassint 7200\nsaveint 28800\n"
+                                       "fpfric 0.03\nbcifile run.bci\nbdyfile run.bdy\n")):
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(text)
+        for solver in ("acc", "accq"):
+            s = cli.run(os.path.join(tmp, "run.par"), solver=solver, backend=backend, quiet=True, products="none")
+            with open(os.path.join(tmp, "results", "run_run.json")) as f:
+                said = [w for w in json.load(f)["warnings"] if "flowed in" in w]
+            off = abs(s["mass_error_m3"])
+            assert s["injected_m3"] * 0.05 < off < s["outflow_rounding_m3"], (solver, off, s["outflow_rounding_m3"])
+            assert not said, (solver, off, said)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_a_thin_spill_on_a_gpu_is_no_lost_inflow_opencl():
+    _need_cpu_build()
+    from test_boann_acc9 import _need_opencl
+    _need_opencl()
+    _thin_spill("opencl")
+
+
+def test_boann_a_thin_spill_on_a_gpu_is_no_lost_inflow_metal():
+    from test_boann_acc9 import _need_metal
+    _need_metal()
+    _thin_spill("metal")
 
 
 def test_boann_run_json_names_no_storm_every_solver_keeps():

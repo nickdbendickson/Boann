@@ -1131,7 +1131,8 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     net = float(stats.get("rain_m3") or 0.0)
     rain = max(net, float(stats.get("rain_gross_m3") or 0.0))
     err = float(stats.get("mass_error_m3") or 0.0) if 1e-4 * held < net < 0.5 * held else 0.0
-    if abs(err) > max(RAIN_ERROR * rain, 1e-4 * held):
+    edge = float(stats.get("outflow_rounding_m3") or 0.0)      # what the outflow's booking can be off by
+    if abs(err) > max(RAIN_ERROR * rain, 1e-4 * held, edge):
         w.append("the grid holds {:.4g} m3 {} than the run's inflow, outflow and rain account for, {:.0f}% of "
                  "the {:.4g} m3 of rain that fell: levels and depths can be too {}".format(
                      abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / rain, rain,
@@ -1141,8 +1142,7 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
         # where no rain falls. By the same yardsticks, and over what the outflow's booking can be off by
         flow = float(stats.get("injected_m3") or 0.0) - net
         err = float(stats.get("mass_error_m3") or 0.0) if 1e-4 * held < flow < 0.5 * held else 0.0
-        if abs(err) > max(RAIN_ERROR * (flow + rain), 1e-4 * held,
-                          float(stats.get("outflow_rounding_m3") or 0.0)):
+        if abs(err) > max(RAIN_ERROR * (flow + rain), 1e-4 * held, edge):
             w.append("the grid holds {:.4g} m3 {} than the run's inflow and outflow account for, {:.0f}% of the "
                      "{:.4g} m3 that flowed in: levels and depths can be too {}{}".format(
                          abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / flow, flow,
