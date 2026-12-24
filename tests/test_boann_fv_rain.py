@@ -155,6 +155,109 @@ def test_boann_fv_rain_of_zero_is_no_rain():
         b.close()
 
 
+def _thin_runoff(backend):
+    y, x = np.mgrid[0:20, 0:20].astype(float)
+    # 10 mm/h on a plot of 1 m cells runs off over a free edge at 1e-5 m3/s a cell: booked to 1e-4, 18 % too
+    # much of it was
+    c = Case(10.0 + 0.02 * (20.0 - x), dx=1.0, sim=3600.0, n=0.03, rain=RAIN.format(10.0),
+             bci="E 0 1e9 FREE\n")
+    # a pond that a water-level edge fills by a trickle
+    e = Case(0.0 * x, dx=1.0, sim=600.0, n=0.03, rain=RAIN.format(1.0), start=0.0 * x + 0.05,
+             bci="W 0 1e9 HFIX 0.0505\n")
+    try:
+        for name, run in SOLVERS.items():
+            s = run(c.par, backend=backend)
+            assert s["outflow_m3"] > 0.5 * s["rain_m3"], (name, backend, s["outflow_m3"])
+            assert abs(s["mass_error_m3"]) < 1e-3 * s["rain_m3"], (name, backend, s["mass_error_m3"],
+                                                                   s["rain_m3"])
+            with open(os.path.join(c.d, "res", "run.mass"), encoding="utf-8") as f:
+                rate = float(f.read().split("\n")[-2].split()[8])
+            steady = 0.01 / 3600.0 * c.dx ** 2 * x.size
+            assert abs(rate - steady) < 0.05 * steady, (name, backend, rate, steady)
+            if name != "fvq":                   # which has no water-level edges
+                s = run(e.par, backend=backend)
+                came = s["injected_m3"] - s["rain_m3"]
+                assert came > 0.01 and abs(s["mass_error_m3"]) < 0.01 * came, (name, backend, came,
+                                                                               s["mass_error_m3"])
+    finally:
+        c.close()
+        e.close()
+
+
+def test_boann_fv_rain_books_thin_runoff_at_the_edges():
+    """What runs off a small plot, a hundred thousandth of a m3/s a cell, is booked as it is. Up to 15.0.0 each
+    cell's flow was rounded to 1e-4 m3/s and correct runs warned of volume errors of up to 18 %."""
+    need_cpu_build()
+    _thin_runoff("cpu")
+
+
+def test_boann_fv_rain_opencl_books_thin_runoff_at_the_edges():
+    """the same through OpenCL"""
+    need_cpu_build()
+    _need_opencl()
+    _thin_runoff("opencl")
+
+
+def test_boann_fv_rain_metal_books_thin_runoff_at_the_edges():
+    """the same on an Apple GPU"""
+    need_metal()
+    _thin_runoff("metal")
+
+
+def test_boann_fv_rain_books_a_flood_over_the_edge():
+    """A dam 80 m high gone at once sends more than 215,000 m3/s over the grid's edge, where the count of FV2
+    and DG2 ran over and began again from 0; where it rains it holds 2 million."""
+    need_cpu_build()
+    y, x = np.mgrid[0:40, 0:80].astype(float)
+    z = 32.0 + 1.6 * np.abs(y - 19.5) - 0.32 * x
+    c = Case(z, dx=90.0, start=np.where(x < 25, np.maximum(80.0 - z, 0.0), 0.0), sim=900.0, n=0.04,
+             rain=RAIN.format(1.0), bci="E 0 1e9 FREE\n")
+    try:
+        for name, run in SOLVERS.items():
+            s = run(c.par, backend="cpu")
+            with open(os.path.join(c.d, "res", "run.mass"), encoding="utf-8") as f:
+                peak = max(float(ln.split()[8]) for ln in f.read().split("\n")[1:] if ln)
+            assert peak > 2.2e5, (name, peak)
+            assert abs(s["mass_error_m3"]) < 1e-5 * s["initial_volume_m3"], (name, s["mass_error_m3"])
+    finally:
+        c.close()
+
+
+def test_boann_fv_rain_leaves_nothing_over_in_an_emptied_cell():
+    """A cell pumped dry has no water, so what rounding left over of its depth goes too."""
+    need_cpu_build()
+    rng = np.random.default_rng(0)
+    z = np.zeros((12, 12))
+    start = 0.01 * (1.0 + rng.random(z.shape))
+    at = [(r, c) for r in range(1, 12, 3) for c in range(1, 12, 3)]
+    q = 0.3 * (1.0 + rng.random(len(at)))
+    c = Case(z, start=start, sim=10.0, n=0.03, rain=RAIN.format(20.0),
+             bci="".join("P {} {} QVAR q{}\n".format(10 * i + 5, 115 - 10 * r, k)
+                         for k, (r, i) in enumerate(at)),
+             bdy="c\n" + "".join("q{0}\n2 seconds\n{1:.9g} 0\n{1:.9g} 1e6\n".format(k, -v)
+                                 for k, v in enumerate(q)))
+    seen = {}
+    was = engine_fv.Engine.batch, engine_fvq.Engine.batch
+
+    def spy(batch):
+        def run(self, *a, **k):
+            seen["eng"] = self
+            return batch(self, *a, **k)
+        return run
+    engine_fv.Engine.batch, engine_fvq.Engine.batch = (spy(b) for b in was)
+    try:
+        for name, run in SOLVERS.items():
+            s = run(c.par, backend="cpu")
+            a = seen["eng"].a
+            h = a["Uh"][0::3] if "Uh" in a else a["h"]
+            left = a["vmax"][2 * h.size:3 * h.size]
+            assert s["clipped_m3"] > 0.0 and (h == 0.0).sum() >= 10, (name, s["clipped_m3"])
+            assert not left[h == 0.0].any() and left[h > 0.0].any(), name
+    finally:
+        engine_fv.Engine.batch, engine_fvq.Engine.batch = was
+        c.close()
+
+
 def test_boann_fv_rain_grids_are_there_only_when_it_rains():
     """Without rain the kernels' buffers are 15.0.0's; with it vmax grows by one grid a cell (FV1, fvq)
     or two (FV2, DG2, whose second stage needs the step's start too)."""
@@ -169,10 +272,12 @@ def test_boann_fv_rain_grids_are_there_only_when_it_rains():
 
 
 def test_boann_fv_rain_kernels_share_the_sum():
-    """mf_add is word for word the same in the four kernel files, and mf_add_rk in the two-stage ones."""
+    """mf_add and the booking of the edges' flow are word for word the same in the four kernel files, and
+    mf_add_rk in the two-stage ones."""
     def func(src, name):
-        i = src.index("inline float {}(".format(name))
+        i = src.index(" {}(".format(name), src.index("inline float mf_add(") - 20)
         return src[i:src.index("\n}\n", i)]
     files = [kernel_source("kernels_{}.metal".format(k)) for k in ("fv", "fvq", "fv2", "dg2")]
-    assert len({func(s, "mf_add") for s in files}) == 1
+    for name in ("mf_add", "mf_book", "mf_booked"):
+        assert len({func(s, name) for s in files}) == 1, name
     assert func(files[2], "mf_add_rk") == func(files[3], "mf_add_rk")

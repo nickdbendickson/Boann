@@ -485,7 +485,7 @@ class Engine:
         return {"t_local": _f(st, S_T), "dt": _f(st, S_LASTDT), "steps": int(st[S_STEPS]),
                 "min_dt": _f(st, S_MINDT), "vin": _f(st, S_VIN), "vout": _f(st, S_VOUT),
                 "clip": int(st[S_CLIP]) * MF_FIX, "qin": _f(st, S_QIN),
-                "qout": int(st[S_QOUT]) * MF_FIX,
+                "qout": mfe.booked_out(st, p.rain),
                 "vrain": _f(st, S_RAIND) * self.rain_area, "raind": _f(st, S_RAIND)}
 
 
@@ -746,6 +746,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                           "mean_active_share": round(eng.active_tiles / max(1, eng.redraws)
                                                      / max(1, eng.nt), 4)}}
     stats.update(tally.stats(d, t, eng.gross_area))
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if lo is not None:
         bl._write_asc(root + ".infil", np.where(valid, lo.lost, NODATA), xll, yll, dx,

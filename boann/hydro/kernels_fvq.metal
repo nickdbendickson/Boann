@@ -46,6 +46,9 @@ using namespace metal;
 #define S_RAIND 17     // float: rainfall depth added in this batch (m)
 #define S_WORDS 32
 #define MF_FIX 1.0e-4f
+#define S_QOUT2 21     // uint, atomic: where it rains, what S_QOUT's coarser unit leaves over (mf_book)
+#define MF_FIXR 1.0e-3f
+#define MF_FIXN 16384.0f
 
 #define QT_NONE 0xFFFFFFFFu
 #define QT_PAST 0xFFFFFFFEu   // fnb of an interior face: the cell behind L / ahead of R is past the grid's edge (engine_fvq)
@@ -154,6 +157,27 @@ inline float mf_add(device float* left, float h, float d) {
     float b = sum - h;
     left[0] = (h - (sum - b)) + (y - b);
     return sum;
+}
+
+// Book a flow q (m3/s) through the grid's edge in word w of the step's state, and read the sum back. Without
+// rain in units of MF_FIX, as up to 15.0.0. That rounds each cell's thin runoff: small plots booked up to 18 %
+// more outflow than ran off, and warned of the volume error. Where it rains (Boann 16.0.0) w counts units of
+// MF_FIXR and w2 what is left over, in units of MF_FIXR / MF_FIXN: 6e-8 m3/s, and 4e6 m3/s before w is full.
+inline void mf_book(device uint* st, uint w, uint w2, float q, bool rain) {
+    if (!rain) {
+        atomic_fetch_add_explicit((device atomic_uint*)(st + w), uint(q / MF_FIX + 0.5f),
+                                  memory_order_relaxed);
+        return;
+    }
+    float u = q / MF_FIXR;
+    uint k = uint(u);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w), k, memory_order_relaxed);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w2), uint((u - float(k)) * MF_FIXN + 0.5f),
+                              memory_order_relaxed);
+}
+
+inline float mf_booked(device uint* st, uint w, uint w2, bool rain) {
+    return rain ? (float(st[w]) + float(st[w2]) / MF_FIXN) * MF_FIXR : float(st[w]) * MF_FIX;
 }
 
 inline float mf_mm(float a, float b) {          // minmod
@@ -889,6 +913,7 @@ kernel void k_begin_fvq(MF_ARGS_FVQ) {
     sf[S_DT] = dt;
     st[S_WNEXT] = 0u;
     st[S_QOUT] = 0u;
+    st[S_QOUT2] = 0u;
     float tm = p.t0 + t;
     if (p.n_culv != 0u) {
         mf_culvert_clear(src, s_cell, ser_q, p);   // before the point sources, which a cell may share
@@ -1016,8 +1041,7 @@ kernel void k_faces_fvq(MF_ARGS_FVQ) {
     }
     float tot = simd_sum(outflow);
     if (simd_is_first() && tot != 0.0f) {
-        atomic_fetch_add_explicit((device atomic_uint*)(st + S_QOUT),
-                                  uint(tot / MF_FIX + 0.5f), memory_order_relaxed);
+        mf_book(st, S_QOUT, S_QOUT2, tot, p.rain != 0u);
     }
 }
 
@@ -1180,6 +1204,6 @@ kernel void k_end_fvq(MF_ARGS_FVQ) {
     st[S_STEPS] = st[S_STEPS] + 1u;
     sf[S_MINDT] = fmin(sf[S_MINDT], dt);
     sf[S_LASTDT] = dt;
-    sf[S_VOUT] += float(st[S_QOUT]) * MF_FIX * dt;
+    sf[S_VOUT] += mf_booked(st, S_QOUT, S_QOUT2, p.rain != 0u) * dt;
     st[S_WMAX] = st[S_WNEXT];
 }

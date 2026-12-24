@@ -104,6 +104,10 @@ using namespace metal;
 #define S_TILES 18     // uint: 0 = every cell runs; 1 = the host turned the skip on (this batch's first redraw scans every cell); 2 = k_tgrow_dg2 has written ton
 #define S_WORDS 32
 #define MF_FIX 1.0e-4f
+#define S_QOUT2 21     // uint, atomic: where it rains, what S_QOUT's coarser unit leaves over (mf_book)
+#define S_QBIN2 22     // uint, atomic: the same of S_QBIN
+#define MF_FIXR 1.0e-3f
+#define MF_FIXN 16384.0f
 
 // Dry-tile skip. Same tiles as FV1 (MF_TILE 16, state word 18). Exact when all three hold
 // (tests/test_boann_fv_tiles.py, bit for bit):
@@ -226,6 +230,27 @@ inline float mf_add(device float* left, float h, float d) {
     float b = sum - h;
     left[0] = (h - (sum - b)) + (y - b);
     return sum;
+}
+
+// Book a flow q (m3/s) through the grid's edge in word w of the step's state, and read the sum back. Without
+// rain in units of MF_FIX, as up to 15.0.0. That rounds each cell's thin runoff: small plots booked up to 18 %
+// more outflow than ran off, and warned of the volume error. Where it rains (Boann 16.0.0) w counts units of
+// MF_FIXR and w2 what is left over, in units of MF_FIXR / MF_FIXN: 6e-8 m3/s, and 4e6 m3/s before w is full.
+inline void mf_book(device uint* st, uint w, uint w2, float q, bool rain) {
+    if (!rain) {
+        atomic_fetch_add_explicit((device atomic_uint*)(st + w), uint(q / MF_FIX + 0.5f),
+                                  memory_order_relaxed);
+        return;
+    }
+    float u = q / MF_FIXR;
+    uint k = uint(u);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w), k, memory_order_relaxed);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w2), uint((u - float(k)) * MF_FIXN + 0.5f),
+                              memory_order_relaxed);
+}
+
+inline float mf_booked(device uint* st, uint w, uint w2, bool rain) {
+    return rain ? (float(st[w]) + float(st[w2]) / MF_FIXN) * MF_FIXR : float(st[w]) * MF_FIX;
 }
 
 // the same through an SSP-RK2 step, U^{n+1} = 1/2 U^n + 1/2 (U* + dt L(U*)): each stage's depth is off the
@@ -1341,7 +1366,9 @@ kernel void k_begin_dg2(MF_ARGS_DG2) {
     // (counting only the corrector's flux mis-booked up to ~1 % of a draining basin's volume)
     if (stage == 0u) {
         st[S_QOUT] = 0u;
+        st[S_QOUT2] = 0u;
         st[S_QBIN] = 0u;
+        st[S_QBIN2] = 0u;
     }
 }
 
@@ -1819,14 +1846,12 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
 
     float tot = simd_sum(outflow);
     if (simd_is_first() && tot != 0.0f) {
-        atomic_fetch_add_explicit((device atomic_uint*)(st + S_QOUT),
-                                  uint(tot * p.dx / MF_FIX + 0.5f), memory_order_relaxed);
+        mf_book(st, S_QOUT, S_QOUT2, tot * p.dx, p.rain != 0u);
     }
     if (p.n_wl != 0u) {
         float tin = simd_sum(wlin);
         if (simd_is_first() && tin != 0.0f) {
-            atomic_fetch_add_explicit((device atomic_uint*)(st + S_QBIN),
-                                      uint(tin * p.dx / MF_FIX + 0.5f), memory_order_relaxed);
+            mf_book(st, S_QBIN, S_QBIN2, tin * p.dx, p.rain != 0u);
         }
     }
 }
@@ -2257,9 +2282,11 @@ kernel void k_end_dg2(MF_ARGS_DG2) {
     st[S_STEPS] = st[S_STEPS] + 1u;
     sf[S_MINDT] = fmin(sf[S_MINDT], dt);
     sf[S_LASTDT] = dt;
-    sf[S_VOUT] += 0.5f * float(st[S_QOUT]) * MF_FIX * dt;   // half the two-stage sum (k_begin)
-    if (st[S_QBIN] != 0u) {         // water-level inflow, half the two-stage sum as the outflow
-        float qb = 0.5f * float(st[S_QBIN]) * MF_FIX;
+    // half the two-stage sum (k_begin)
+    sf[S_VOUT] += 0.5f * mf_booked(st, S_QOUT, S_QOUT2, p.rain != 0u) * dt;
+    if (st[S_QBIN] != 0u || st[S_QBIN2] != 0u) {
+        // water-level inflow, half the two-stage sum as the outflow
+        float qb = 0.5f * mf_booked(st, S_QBIN, S_QBIN2, p.rain != 0u);
         sf[S_QIN] += qb;
         sf[S_VIN] += qb * dt;
     }

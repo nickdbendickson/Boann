@@ -668,11 +668,14 @@ class NetcdfFrames(object):
 
 # -- mass balance as CSV ---------------------------------------------------------------------
 
-# The keys that make up a run's water budget: the water the run started with or Boann put in.
+# The keys that make up a run's water budget: the water the run started with or Boann put in. Return flow
+# (return_frac) counts since 16.0.0: where all the rain soaked in it was the only water there, and a correct
+# run warned of a volume error of millions of per cent.
 # start_volume_m3 is the NIT engine's name for initial_volume_m3; an engine reports one or the
 # other, never both, so summing both is safe.
-WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3")
-RAIN_ERROR = 0.05        # a volume error over this share of the rain is named (manifest_warnings)
+WATER_BUDGET_KEYS = ("initial_volume_m3", "start_volume_m3", "injected_m3", "return_m3")
+RAIN_ERROR = 0.05        # a volume error over this share of the rain, or of the inflow, is named
+                         # (manifest_warnings)
 
 
 def water_budget_m3(stats):
@@ -1133,6 +1136,19 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                  "the {:.4g} m3 of rain that fell: levels and depths can be too {}".format(
                      abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / rain, rain,
                      "low" if err < 0.0 else "high"))
+    else:
+        # and against the inflow (16.0.0): the finite-volume solvers can lose a small one whole in deep water
+        # where no rain falls. By the same yardsticks, and over what the outflow's booking can be off by
+        flow = float(stats.get("injected_m3") or 0.0) - net
+        err = float(stats.get("mass_error_m3") or 0.0) if 1e-4 * held < flow < 0.5 * held else 0.0
+        if abs(err) > max(RAIN_ERROR * (flow + rain), 1e-4 * held,
+                          float(stats.get("outflow_rounding_m3") or 0.0)):
+            w.append("the grid holds {:.4g} m3 {} than the run's inflow and outflow account for, {:.0f}% of the "
+                     "{:.4g} m3 that flowed in: levels and depths can be too {}{}".format(
+                         abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / flow, flow,
+                         "low" if err < 0.0 else "high",
+                         ". This solver computes in float32 and can round a small inflow into deep water away, "
+                         "or up: use acc for it" if stats.get("scheme") in ("fv", "fv2", "dg2", "fvq") else ""))
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")

@@ -38,6 +38,8 @@ UNRUN = 2.0e-3             # s: time this short before a batch's end is taken as
 EVENT_MIN = 0.003          # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
+MF_FIX, MF_FIXR, MF_FIXN = 1.0e-4, 1.0e-3, 16384.0      # the kernels' units of edge flow (mf_book), m3/s
+S_QOUT, S_QOUT2 = 14, 21
 
 
 def _f(st, k):
@@ -448,12 +450,26 @@ def rains(deck):
     return deck.rain is not None and any(float(v) > 0.0 for v in deck.rain[1])
 
 
+def booked_out(st, rain):
+    """The step's flow out through the grid's edge, m3/s, from the kernels' state words (mf_booked)."""
+    return (int(st[S_QOUT]) + int(st[S_QOUT2]) / MF_FIXN) * MF_FIXR if rain else int(st[S_QOUT]) * MF_FIX
+
+
+def outflow_rounding(deck, t):
+    """The most, in m3, that a run of t seconds without rain can book wrong at the grid's edge: each step's
+    flow through each open edge cell is rounded to MF_FIX. 0 where it rains (mf_book)."""
+    if rains(deck):
+        return 0.0
+    v = deck.valid
+    sides = {"N": v[0], "S": v[-1], "W": v[:, 0], "E": v[:, -1]}
+    return 0.5 * MF_FIX * t * (sum(int(sides[e].sum()) for e in deck.free) + len(wl_faces(deck)))
+
+
 def refuse_rain(deck, engine):
-    """Sub-grid FV and the quadtree solvers do not add rainfall yet (ACC, NIT, FV1, FV2 and DG2 do):
-    stop rather than silently drop it."""
+    """Sub-grid FV does not add rainfall yet (the other solvers do): stop rather than silently drop it."""
     if getattr(deck, "rain", None) is not None:
         raise EngineError("the .par file asks for rainfall ('rainfall'), which Boann's {} engine "
-                          "does not add yet; run it with Boann ACC, NIT, FV1, FV2 or DG2".format(engine))
+                          "does not add yet; run it with Boann ACC, NIT, FV1, FV2, DG2, accq or fvq".format(engine))
 
 
 def refuse_restart(deck, engine, solver, say):

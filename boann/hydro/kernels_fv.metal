@@ -72,6 +72,10 @@ using namespace metal;
 #define S_TILES 18     // uint: 0 = every cell runs; 1 = the host turned the skip on (this batch's first redraw scans every cell); 2 = k_tgrow_fv has written ton (a later redraw may leave out a tile that was off)
 #define S_WORDS 32
 #define MF_FIX 1.0e-4f
+#define S_QOUT2 21     // uint, atomic: where it rains, what S_QOUT's coarser unit leaves over (mf_book)
+#define S_QBIN2 22     // uint, atomic: the same of S_QBIN
+#define MF_FIXR 1.0e-3f
+#define MF_FIXN 16384.0f
 
 // Dry-tile skip. The window is cut into MF_TILE x MF_TILE cell tiles. Every SKIP_CHUNK_FV steps
 // (8, engine_fv.py) k_tclear_fv / k_tseed_fv / k_tgrow_fv mark the tiles that hold a seed and the
@@ -191,6 +195,27 @@ inline float mf_add(device float* left, float h, float d) {
     float b = sum - h;
     left[0] = (h - (sum - b)) + (y - b);
     return sum;
+}
+
+// Book a flow q (m3/s) through the grid's edge in word w of the step's state, and read the sum back. Without
+// rain in units of MF_FIX, as up to 15.0.0. That rounds each cell's thin runoff: small plots booked up to 18 %
+// more outflow than ran off, and warned of the volume error. Where it rains (Boann 16.0.0) w counts units of
+// MF_FIXR and w2 what is left over, in units of MF_FIXR / MF_FIXN: 6e-8 m3/s, and 4e6 m3/s before w is full.
+inline void mf_book(device uint* st, uint w, uint w2, float q, bool rain) {
+    if (!rain) {
+        atomic_fetch_add_explicit((device atomic_uint*)(st + w), uint(q / MF_FIX + 0.5f),
+                                  memory_order_relaxed);
+        return;
+    }
+    float u = q / MF_FIXR;
+    uint k = uint(u);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w), k, memory_order_relaxed);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w2), uint((u - float(k)) * MF_FIXN + 0.5f),
+                              memory_order_relaxed);
+}
+
+inline float mf_booked(device uint* st, uint w, uint w2, bool rain) {
+    return rain ? (float(st[w]) + float(st[w2]) / MF_FIXN) * MF_FIXR : float(st[w]) * MF_FIX;
 }
 
 inline float mf_mm(float a, float b) {          // minmod
@@ -1126,7 +1151,9 @@ kernel void k_begin_fv(MF_ARGS_FV) {
     sf[S_DT] = dt;
     st[S_WNEXT] = 0u;
     st[S_QOUT] = 0u;
+    st[S_QOUT2] = 0u;
     st[S_QBIN] = 0u;
+    st[S_QBIN2] = 0u;
     float tm = p.t0 + t;
     if (p.n_culv != 0u) {
         mf_culvert_clear(src, s_cell, ser_q, p);   // before the point sources, which a cell may share
@@ -1472,14 +1499,12 @@ kernel void k_faces_fv(MF_ARGS_FV) {
 
     float tot = simd_sum(outflow);
     if (simd_is_first() && tot != 0.0f) {
-        atomic_fetch_add_explicit((device atomic_uint*)(st + S_QOUT),
-                                  uint(tot * p.dx / MF_FIX + 0.5f), memory_order_relaxed);
+        mf_book(st, S_QOUT, S_QOUT2, tot * p.dx, p.rain != 0u);
     }
     if (p.n_wl != 0u) {
         float tin = simd_sum(wlin);
         if (simd_is_first() && tin != 0.0f) {
-            atomic_fetch_add_explicit((device atomic_uint*)(st + S_QBIN),
-                                      uint(tin * p.dx / MF_FIX + 0.5f), memory_order_relaxed);
+            mf_book(st, S_QBIN, S_QBIN2, tin * p.dx, p.rain != 0u);
         }
     }
 }
@@ -1660,9 +1685,10 @@ kernel void k_end_fv(MF_ARGS_FV) {
     st[S_STEPS] = st[S_STEPS] + 1u;
     sf[S_MINDT] = fmin(sf[S_MINDT], dt);
     sf[S_LASTDT] = dt;
-    sf[S_VOUT] += float(st[S_QOUT]) * MF_FIX * dt;
-    if (st[S_QBIN] != 0u) {         // water-level inflow: booked as inflow (Qin, injected volume)
-        float qb = float(st[S_QBIN]) * MF_FIX;
+    sf[S_VOUT] += mf_booked(st, S_QOUT, S_QOUT2, p.rain != 0u) * dt;
+    if (st[S_QBIN] != 0u || st[S_QBIN2] != 0u) {
+        // water-level inflow: booked as inflow (Qin, injected volume)
+        float qb = mf_booked(st, S_QBIN, S_QBIN2, p.rain != 0u);
         sf[S_QIN] += qb;
         sf[S_VIN] += qb * dt;
     }

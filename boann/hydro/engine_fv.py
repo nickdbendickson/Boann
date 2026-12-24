@@ -369,7 +369,7 @@ class Engine:
                # FV2 / DG2 add the free-edge outflow in both SSP-RK2 stages (k_end takes half the
                # sum into VOUT); the .mass Qout is the step's rate, so it takes half too (Boann
                # 8.11.0: it was the two-stage sum, twice the true rate)
-               "qout": int(st[S_QOUT]) * MF_FIX * (0.5 if self.scheme in ("fv2", "dg2") else 1.0),
+               "qout": mfe.booked_out(st, p.rain) * (0.5 if self.scheme in ("fv2", "dg2") else 1.0),
                "vrain": _f(st, S_RAIND) * getattr(self, "rain_area", 0.0),
                "raind": _f(st, S_RAIND)}
         rmin, rmax, cmin, cmax = (int(st[k]) for k in (S_RMIN, S_RMAX, S_CMIN, S_CMAX))
@@ -765,6 +765,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
              "clipped_m3": clip, "rain_m3": vrain,
              "cell_steps": getattr(bk, "cells_run", None)}
     stats.update(tally.stats(d, t, eng.gross_area))
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
     if eng.is_dg2 and getattr(eng, "padapt", False):
         # p-adaptivity snapshot from the last redraw's tile map (bit 0 = on, bit 1 = p1): how many
         # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it. Count only
