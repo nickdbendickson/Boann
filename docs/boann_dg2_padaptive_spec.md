@@ -1,154 +1,144 @@
-# Boann DG2 p-adaptivity — implementation spec (Phase 0)
+# Boann DG2 p-adaptivity: design, results and decision
 
-Status: design, grounded in the current code (`boann/hydro`, Boann 14.14.0). No engine behaviour
-changes until Phase 1 lands. Scoping write-up: the project "Cheaper p-adaptive DG2" artifact.
+Status (23 December 2026): **Phase 1 shipped in Boann 14.15.0** (PR #38, merged 20 December 2026) as
+the deck word `padaptive`, off by default. It gives the right answers and **saves little time**: about
+1.05-1.15x on a CPU with a calm pool, and about 1.0x on the Intel Arc 140T GPU. This page first said
+about 1.5x. That was a forecast, and the measurements did not bear it out.
 
-## Goal
+## Decision
 
-Make DG2 cheaper by running the second-order scheme (p=1) only where it is needed — at wave fronts
-and wet/dry transitions — and dropping to first order (p=0) on calm, flat, or smoothly varying
-tiles. The speed comes from skipping the slope work (internal Gauss fluxes, slope residuals, the
-limiter) on p0 tiles. The global time step stays at DG2's 1/3 CFL (both SSP-RK2 stages run on every
-on tile), so the honest expected win is the per-cell slope work removed on p0 tiles (~1.5x on
-typical dam-break / flood scenes where fronts are a small fraction of wet cells), not a step-count
-win. Local time stepping is explicitly out of scope here.
+- Keep `padaptive` as a modest option that a deck asks for. Do not present it as the way to make DG2
+  fast, and do not turn it on by default.
+- For speed on a GPU, use **FV2**. It ran 2.9x as fast as DG2 on a real dam deck (below).
+- The compaction branch is closed as break-even, the hybrid FV1/DG2 is on hold, and so are the later
+  phases. The reasons are below.
 
-## What is already done (Phase 0)
+## What it does
 
-- **Clean-room SRM is already in this repo.** `mf_srm` / `mf_srm_bed` in `kernels_dg2.metal` carry the
-  header "written clean-room from the paper [Xia et al. 2017 WRR 53:3730] and the project's
-  functional spec (Boann 10)". The GPL-tainted transcription was replaced (DWR #675, Boann 12.0.0);
-  this standalone repo is past that. **No SRM rewrite is needed** — Phase 0 is just this spec.
+DG2 carries an average and two slopes for each of depth and the two momentums. `padaptive` runs full
+DG2 (p1) where the flow needs it and holds the slopes at zero (p0, first order) on calm tiles. It does
+not change the time step (DG2's 1/3 CFL) or the two SSP-RK2 stages, which run on every tile that is on.
 
-## Key facts the design rests on (read from the code)
+| Deck word | Default | Meaning |
+|---|---|---|
+| `padaptive` | off | turn p-adaptivity on |
+| `padapt_deta` | 0.005 m | a free-surface jump to a wet neighbour above this makes a cell p1 |
+| `padapt_fr` | 0.25 | a Froude number above this makes a cell p1 |
+| `padaptive_all` | off | every on tile p1: ordinary DG2, bit for bit, for checking |
 
-- A **p0 cell is exactly a DG2 cell with its six slope coefficients held at zero.** The kernels
-  already do this for dry cells: `k_limit_dg2` zeros the slopes at/below `MF_DRYSLOPE`
-  ("already first order, nothing to limit"), `mf_sx`/`mf_sy` return 0, and a flat reconstruction
-  (edge value = w0, both internal Gauss points = w0) falls out of the existing face code with no
-  change. So p0 reuses a proven, well-balanced, positivity-safe path.
-- **Lake-at-rest and mass are safe by construction** for a p0 cell: zero slopes + the SRM/Audusse
-  face is the same arithmetic the dry/limited path already uses; `k_cont_dg2` updates the element
-  average from face fluxes regardless of order.
-- **A p0/p1 face needs no new flux code.** The p0 side presents its average (flat); the p1 side
-  presents `w0 ± √3·w1`; `mf_srm` + `mf_hllc` already take arbitrary left/right states and are
-  well-balanced at rest (both sides present the same η).
-- **Metal's DG2 buffer set is full** (buffers 0..29 + Params at 30; see `dg2_buffer_layout`). A new
-  buffer is not possible. The per-tile order flag must ride an existing buffer.
+Only DG2 has it. The other solvers stop with an error if the deck asks for it
+(`fvdeck.refuse_padaptive`). A deck without the word runs ordinary DG2, bit for bit.
 
-## Storage: pack the order bit into `ton` (no new buffer)
+## Measured speed
 
-The dry-tile skip keeps one uint per tile in `ton` (buffer 29), written by `k_tgrow_dg2`; `mf_on()`
-reads it as 0 (off) / nonzero (on). Repurpose it as a small bitfield:
+| Machine and case | Against ordinary DG2 |
+|---|---|
+| CPU, calm pool | about 1.05-1.15x |
+| Arc 140T, basin flood, 60 % of on tiles p0 (PR #38) | 0.97x |
+| Arc 140T, the same basin, later run (PR #48) | 1.06x |
+| Arc 140T, lake at rest, every tile p0: the most it can save | 1.03x |
 
-- bit 0 — tile is **on** (unchanged; `mf_on` keeps reading this bit).
-- bit 1 — tile is **p1** (second order). A new inline `mf_p1(ton, tile)` reads it.
+The same basin gave 0.97x once and 1.06x once, so read the Arc figures as no clear change.
 
-`k_tgrow_dg2` sets bit 0 as today and, when p-adaptivity is enabled, sets bit 1 from the indicator
-(below). **Default (p-adaptivity off): every on tile is p1** → bit-for-bit uniform DG2.
+**Why so little.** A p0 tile skips only the slope arithmetic inside the cell. It still
+- reads and writes all three coefficients of each quantity, because they are stored side by side,
+- pays for the HLLC solve on every face, which costs the same for p0 and p1,
+- takes both SSP-RK2 stages at the 1/3 CFL step.
 
-`tseed`/`tclear`/`tgrow` keep their current sizes; only the meaning of `ton`'s bits widens. The
-dry-skip bit-for-bit argument is untouched because `mf_on` still reads bit 0 and an off tile is 0.
+Memory traffic is a large part of the cost but not all of it. Building the kernels with the GPU's
+faster, less exact divide and square root, with the same memory traffic, made DG2 about 1.25x faster
+(median, noisy runs). That option is not in Boann and would move results by rounding.
 
-Coupling to accept for Phase 1: p-adaptivity rides on the dry-tile skip being on (the only place a
-per-tile mask is maintained). When the skip is off — `DAMSAFETY_MF_TILES=0`, a raining batch, or an
-empty window — `S_TILES==0` means "every cell runs" and every cell is p1 (uniform DG2). Documented,
-not a silent fallback.
+## Gates
 
-## Indicator (per tile, in the tile pass, parameter-light)
+| Gate | Result |
+|---|---|
+| `padaptive_all` equals ordinary DG2, bit for bit | pass, CPU and Arc |
+| Lake at rest: every tile p0, no motion, drift at most 5e-4 m | pass, CPU and Arc |
+| Mass closes across the p0/p1 boundary | pass, CPU and Arc |
+| Basin flood against ordinary DG2 | pass, Arc: extent CSI 1.0000, depth RMS 0.7 mm |
+| Soukup: CSI within 0.005, at least 1.5x faster | **withdrawn**: no result recorded, and the speed is out of reach |
+| Soares-Frazao G1/G2 and Toce gauges against ordinary DG2 | no result recorded |
 
-Computed per cell in `k_tseed_dg2` (which seeds each tile's on/p1 bits); `k_tgrow_dg2` then only
-ORs those seed bits over the one-tile ring (it does not re-evaluate the indicator). A cheap
-JRL-style marker. Mark a tile **p1** if any cell in it (or its reach region, below) has, above
-small deadbands:
+The CPU gates are in `tests/test_boann_dg2_padapt.py`; `tools/padapt_gpu_check.py` runs them on a GPU.
+Anyone who wants `padaptive` on for a study should first compare it with ordinary DG2 on that deck.
 
-- a **surface-elevation jump** to a neighbour, `|Δη|` beyond `padapt_deta` (a front / shock) —
-  an **absolute** jump in metres (`padapt_deta` is in metres everywhere else), *not* a per-cell
-  slope `|Δη|/dx`; the as-built code tests `fabs(etaC - (z_nb + h_nb)) > padapt_deta`, or
-- a **Froude number** beyond `padapt_fr` (fast flow), or
-- a **wet/dry edge** (one neighbour wet, one dry), or
-- a **time-varying forcing location** — any cell or face whose forcing can raise a front within the
-  freeze window: a point source, a culvert patch cell, a water-level (HFIX/HVAR) edge cell, a
-  **breach cell** (its bed drops between batches with the depth unchanged, so the next redraw looks
-  calm), and a **structure / gate face with a time-series opening** (a closed gate at matched levels
-  can open mid-chunk). The surface/Froude/wet-dry tests see nothing at redraw, so force these tiles
-  **p1** unconditionally. Important: `k_tseed_dg2` seeds only wet cells, point sources, and culvert
-  cells — **breach cells and gate/structure faces are NOT dry-tile seeds** — so p-adaptivity must
-  keep its **own explicit p1 force-list** of these forcing locations (built host-side from the deck,
-  the same lists the engine already holds), not piggy-back on the dry-tile seed set.
+## Design as built
 
-Otherwise **p0**. A dry tile is already off (never reached). Thresholds live in `Params`
-(`padapt_deta`, `padapt_fr`); conservative defaults keep DG2 wherever in doubt (a looser indicator
-trades a little speed for safety).
+- **A p0 cell is a DG2 cell with its six slopes held at zero.** The dry-cell path already did this, so
+  p0 reuses a well-balanced, positivity-safe path. A face between p0 and p1 needs no new flux code.
+- **Storage.** DG2's Metal buffers are full (0..29, and Params at 30), so the order rides in the
+  dry-tile skip's word for each tile, `ton`: bit 0 is on, bit 1 is p1. The two thresholds use the
+  `Params` fields `maxhflow` and `velmin`, which DG2 does not otherwise read.
+- **Which cells ask for p1** (`mf_dg2_front`, called in `k_tseed_dg2`): a wet cell with a Froude number
+  or surface jump over its threshold, a dry neighbour, a source, or a bridge, weir, road, gate or
+  breakline face. The cells of point inflows, culverts, water-level edges and terrain breaches ask for
+  it whatever their depth.
+- **Reach.** `k_tgrow_dg2` spreads p1 over a one-tile ring, as it does the on tiles. The map is redrawn
+  every 4 steps. A front cannot cross the ring in that time, so it never runs into a p0 tile.
+- **`k_limit_dg2`** zeroes a p0 cell's slopes before each face sweep, in both stages and also with
+  `nolimitslopes`.
+- **`k_cont_dg2`** skips the slope terms on p0. The update of the averages runs everywhere.
+- **`k_faces_dg2`** is unchanged. The shortcut once planned for a face between two p0 cells was not
+  built.
+- **With the dry-tile skip off** (rain, `DAMSAFETY_MF_TILES=0`, an empty window) every cell is p1.
+- A run reports `on_tiles` and `p1_tiles` from the last redraw.
 
-**Reach / freeze window (bug 2).** The order is frozen for the dry-skip redraw chunk (4 steps for
-DG2 = 2 stages × 2). A front travels up to that chunk's reach before the next redraw, so a 1-cell
-ring is not enough: a tile a front reaches mid-chunk must already be p1. Grow the p1 region by the
-**same reach the dry-tile skip uses** — p1 tiles are dilated exactly as `k_tgrow` dilates the on-tile
-set for the chunk (chunk 4 + ring). Equivalently, redraw the order every time the dry skip redraws,
-with the same grow. This keeps the p1 set a superset of "cells any front can reach this chunk," the
-same exactness argument the dry-skip's ring rests on. The indicator reuses the reads the dry-skip
-pass already does over the same neighbourhood.
+## Follow-ons looked at
 
-## Kernel changes
+### Compaction: break-even, closed
 
-- `k_limit_dg2`: clear a p0 cell's six slopes to 0 **ahead of the limiter gate** — the p0 clear must
-  run regardless of `Params.limiter`. DG2's limiter is **off by default**, and `k_limit_dg2` returns
-  early when `limiter == 0`; if the p0 clear sat behind that gate (as the dry-cell clear does), a
-  tile demoted to p0 under `nolimitslopes` would keep its stale p1 slopes and present them to the
-  faces. So the kernel order is: `if (dt<=0 || !on) return;` → `if (p0) { zero the six slopes;
-  return; }` → `if (limiter==0) return;` → the minmod work. And `k_limit_dg2` is **dispatched
-  whenever p-adaptivity is on** (not only when the limiter is on). It runs before the face sweep in
-  **both** SSP-RK2 stages, so a p0 cell's slopes are zero before every face read, every stage.
-  p1 cells with the limiter off: unchanged (fall straight through to the `limiter==0` return).
-- `k_cont_dg2`: wrap the slope reads (`mf_sx`/`mf_sy`), the internal-Gauss physical fluxes, and the
-  six slope residuals (`dhx…dhvy`) in `if (p1) { … } else { slopes = 0; dh* = 0; }`. The element
-  average update (`dh0/dhu0/dhv0`), source, rainfall, friction, culvert/bridge terms, and the SSP-RK2
-  blend are unchanged and run on every on cell. On a p1 cell every float op is in the identical order
-  as today → bit-for-bit.
-- `k_faces_dg2`: optional speed-only skip of the second Gauss point when both cells on a face are p0
-  (correctness needs no change, since p0 slopes are 0). Gate behind p-adaptivity so p1 runs are
-  byte-identical; add in Phase 1b if the Phase-1a profile shows it pays.
+PR #48 (`claude/dg2-gpu-compaction`) stored averages and slopes in separate blocks, so that a p0 cell
+never loads its slopes. Results were bit-identical. On the Arc, against main at the time:
 
-## Deck / API
+- ordinary DG2 ran 6.6 % slower and `padaptive` tied (0.7 % slower),
+- `k_save_dg2` and `k_limit_dg2` took about half the time, but they are about 7 % of the total,
+- `k_cont_dg2` and `k_faces_dg2`, about 90 % of the total, did not gain from the skip, and the new
+  layout made `k_faces_dg2` about 13 % slower.
 
-- New `.par` word **`padaptive`** (bare word, like `limitslopes`), parsed into `deck.dg2_padapt`
-  (default False). `engine_fv.run_par(..., padapt=None)` reads the deck unless overridden. When off,
-  `k_tgrow_dg2` sets bit 1 on every on tile (uniform DG2).
-- `padapt_deta`, `padapt_fr` optional deck words → `Params` with conservative defaults.
-- TOML deck (`tomldeck.py`): `padaptive = true` in the model table, same as `limitslopes`.
-- Version: new option, no existing result moves → **minor** bump; a deck without `padaptive` is
-  bit-for-bit the current release.
+So cutting the slope traffic did cut bytes and did not cut the run time.
 
-## Gates (all CPU-verifiable in cloud; GPU on a kit)
+### Hybrid FV1/DG2: on hold
 
-1. **Bit-for-bit**: `padaptive` off, or `padaptive` on with the indicator forced all-p1, is
-   byte-identical to current DG2 across the regression result-hash suite (the 131-hash set).
-2. **Lake-at-rest**: `padaptive` on, indicator forced all-p0, over rough bathymetry — `vmax = 0`,
-   float32 drift < ~5e-4 (matches the existing DG2 lake test bound).
-3. **Mass**: a mixed-mask dam-break conserves mass to float32 rounding across the p0/p1 boundary.
-4. **Accuracy / speed** (scene gates, uniform DG2 as reference):
-   - **Soukup** (DWR-2653): CSI within 0.005 of uniform DG2, wall ≥ 1.5x faster.
-   - **Soares-Frazão G1/G2**: front arrival and building-face peak G4 unchanged vs uniform DG2
-     (p-adaptivity is a speed lever; it does **not** claim to fix the inviscid lateral-mixing miss).
-   - **Toce**: 9-gauge peak depth within 1–3 cm of uniform DG2.
-   Report the real per-case speedup; on an all-front scene it degrades to ≈ uniform DG2.
+The prototype (`claude/hybrid-fv1-dg2`, not on main) forecast 1.3-1.6x with 60 % calm cells. It
+counted bytes and assumed that time follows them, which the compaction result does not support.
 
-## Validation plan (no GPU in the build environment)
+The table below estimates it from measured run times instead. On four grids, one FV1 pass cost
+0.36-0.72 of a whole DG2 step (some of those timings were noisy). With 60 % calm cells, and nothing added for the front list or for
+joining the two schemes:
 
-- Build and run the shared kernel (`kernels_dg2.metal`, compiled directly by the CPU backend) under
-  `python tests/run_tests.py` for gates 1–3 and a new `test_boann_dg2_padapt.py` (modelled on
-  `test_boann_fv_tiles.py`). The Metal and OpenCL paths use the same `.metal` source
-  (OpenCL via `translate()`), so the CPU test exercises the exact kernel logic.
-- Ship a Mac (Metal) + PC (Arc OpenCL) verification kit asserting GPU within ~1 mm of the CPU build
-  on a mixed-mask deck and on all-p1 (byte-identical), plus the Soukup speed/accuracy gate on real
-  GPU — the established pattern, since the win is a GPU wall-time claim.
+| Hybrid | Estimate against DG2 |
+|---|---|
+| FV1 on all wet cells plus DG2 at the fronts, both stages (as proposed) | 0.5-0.9x |
+| FV1 on the calm cells only, both stages | 0.8-1.2x |
+| FV1 on the calm cells only, once a step | 1.2-1.6x |
 
-## Later phases (decide after Phase 1 shows results)
+These are estimates, not runs of a hybrid. Only the last one is worth building, and it needs a way to
+conserve water where one pass meets two stages. Before any kernel work, time a one-pass calm region
+next to a DG2 region on the Arc.
 
-- **Phase 2** — well-balanced node/face-wise FV↔DG blend (replaces minmod; arXiv:2605.02560), and/or
-  the ζ-prognostic formulation (free surface as the DG variable; arXiv:2505.18743) which makes
-  lake-at-rest exact by construction and removes the float32 limiter-on hack — a deep
-  prognostic-variable change with a real wet/dry-positivity risk, prototyped on two tests first.
-- **Phase 3** — DG2 on the existing fvq quadtree with subgrid conveyance, gated on a wide/flat case
-  that coarsens ≥3–6x (not ND ravine decks, where the quadtree is known to coarsen only ~1.2–1.4x).
+### FV2: already on main, and faster
+
+A real dam at 10 m cells, 3.1 million cells, 5 h, Arc 140T with nothing else running, median of 4 rounds:
+
+| Solver | Time | Against DG2 |
+|---|---|---|
+| DG2 | 71.5 s | 1.0x |
+| FV2 | 24.8 s | 2.9x |
+| FV1 | 13.0 s | 5.5x |
+
+At the same cell size DG2 was a little more accurate than FV2 (extent CSI 0.970 against 0.954, scored
+on a 5 m run). At about the same run time, FV2 on 7.5 m cells tied with DG2 on 10 m cells.
+
+## On hold
+
+None of these is scheduled. The first two change the limiter or the variables, which is not where the
+time goes.
+
+- **Well-balanced FV/DG blend** in place of the minmod limiter (arXiv:2605.02560).
+- **Free surface as the DG variable** (arXiv:2505.18743). It would hold a lake at rest exactly, but it
+  is a deep change with a risk at wet/dry edges.
+- **Local time stepping.** It would cut steps on calm water rather than bytes, so the results above do
+  not rule it out. It is a large change and has not been measured in Boann.
+- **DG2 on the quadtree.** Only for a wide, flat case that coarsens at least 3-6x. The steep North
+  Dakota ravine decks coarsen about 1.2-1.4x.
