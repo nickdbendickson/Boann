@@ -69,6 +69,7 @@ python3 boann.py init [CASE.toml] [--preset everyday|final|screen]   # a comment
 python3 boann.py check        # the device a run would use here
 python3 boann.py solvers      # the solvers and the Runner engine words that pick each
 python3 boann.py version      # Boann's version (version.py) and each solver's
+python3 boann.py DECK.par [--solver ...] [--backend ...] [-v]   # the old short form of run: no other option
 ```
 
 From a Boann checkout use the repo-root `boann.py`, `python -m boann.hydro`, or after
@@ -686,7 +687,9 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   [length=end-to-end] [n=0.013] [ke=from inlet] [inlet=box_wingwall_30_75|...] [wall=0.15]
   [br=0] [tr=0] [bm=area|energy]`
   (metres, map coordinates; the ends are just outside the embankment toes; `rise` is the pipe
-  diameter). An empty file changes nothing. Optional .par keys: `culvert_coupling patch|cell`
+  diameter). Every number must be finite, `length` and `n` above 0, `ke` and `wall` 0 or more; any
+  other value stops the run with the file, the line and the key (15.0.2). An empty file changes
+  nothing. Optional .par keys: `culvert_coupling patch|cell`
   (default patch; cell = one cell each end, for comparison only), `culvert_sense` (m from each
   patch to the cells the levels are read on; default the rise, at least one cell; 0 = the
   patches themselves), `culvert_relax` (s, default 10), `culvert_drawcap` (default 0.5),
