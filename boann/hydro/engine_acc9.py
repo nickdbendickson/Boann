@@ -380,6 +380,17 @@ def _kernel_tables(d):
                     np.asarray(s_ser, np.uint32)), ekind, eser, rain, cblock
 
 
+def outflow_rounding(d, kind, t):
+    """The most, in m3, that a run of t seconds can book wrong at the grid's edge (outputs.manifest_warnings):
+    on a GPU each step's flow through an open edge cell is rounded to 1e-4 m3/s (the kernels' A9_FIXQ). The
+    CPU build sums it as it is."""
+    if kind not in ("metal", "opencl"):
+        return 0.0
+    v, k = d.valid, d.bounds.edge_kind
+    return 0.5e-4 * t * sum(int(((np.asarray(k[s]) != 0) & e).sum())
+                            for s, e in (("N", v[0]), ("S", v[-1]), ("W", v[:, 0]), ("E", v[:, -1])))
+
+
 def _always_cells(d, s_cell, ekind):
     """(rows, cols) that must stay inside the window: point sources and level-edge cells."""
     nx, ny = d.nx, d.ny
@@ -994,6 +1005,7 @@ def _run(d, bk, progress, cancel, say):
         "outflow_m3": tot["vout"], "rain_m3": tot["rain"], "clipped_m3": tot["clip"],
         "mass_error_m3": v_end - v_start - (tot["vin"] + tot["rain"]) + tot["vout"]
         + tot["runon"] - tot.get("ret", 0.0),
+        "outflow_rounding_m3": outflow_rounding(d, bk.kind, d.sim_time),
         "window": list(eng.win) if eng.win else None,
     }
     if lo is not None:
