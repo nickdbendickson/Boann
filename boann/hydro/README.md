@@ -209,7 +209,11 @@ the outflow over an open edge in steps of 1e-4 m3/s per cell face. Where a face 
 1e-3 m3/s (cells of 1 to 5 cm, or a thin sheet of rain water on cells of about 1 m), `outflow_m3`,
 the `.mass` outflow and the volume error can be well off, up to 90 % and more in tests. Depths and speeds
 do not use that sum. `run.json` warns when the error passes 1 % of the water. ACC on the CPU does not have
-this limit; on a GPU it adds the outflow up in the same steps.
+this limit; on a GPU it adds the outflow up in the same steps. Since 16.0.0 FV1, FV2, DG2 and `fvq` add in
+steps of 6e-8 m3/s where rain or melt falls, and plots of 1 to 10 m cells whose volume error read up to 18 % close
+to 0.02 %. Cells of 1 to 5 cm still read 2 to 100 % under rain. Without rain they add as before, so that no `.mass` file moves. There the sum also
+begins again from 0 past 429,000 m3/s of outflow, in FV2 and DG2 past 215,000: a dam break past that has
+`outflow_m3` far too low and a warning of a volume error (35 % in a test), and right depths.
 
 **0 for an interval.** An interval in the deck is in seconds of simulated time. A negative one, or
 one that is not a number, stops the run. `sampleint` and `ncint` longer than the run, or `inf`, count as 0;
@@ -597,23 +601,49 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   one `lossint` is a few micrometres, and on 150 m of water 10 and 15 mm of it came to 0, on 70 m 44 mm
   to 17 (ACC). Each cell is now owed what has not landed, and gets it with the next interval's: 1 to
   12.5 mm/h on 5 to 300 m come back to 0.02 mm in ACC, `accq` and NIT, and FV1 no longer loses it on deep water.
-  *Not cured in the finite-volume solvers.* FV1, FV2, DG2 and `fvq` compute in float32 on every backend, the
-  CPU included, and still lose rain on deep water, or make it, as in 14.19.1, and not only a light one. What a
-  flat closed pool gained of half an hour's rain, on cells of 10, 30 and 90 m (FV2 and `fvq` as FV1):
+  *The finite-volume solvers (Boann 16.0.0).* FV1, FV2, DG2 and `fvq` compute in float32 on every backend, the
+  CPU included, and up to 15.0.0 lost rain on deep water, or made it, and not only a light one. What a flat
+  closed pool gained of half an hour's rain then, on cells of 10, 30 and 90 m (FV2 and `fvq` as FV1):
 
-  | Rain | FV1 | DG2 |
-  |---|---|---|
-  | 2 mm/h on 5 m of water | 134, 89, 104 % | 180, 120, 100 % |
-  | 5 mm/h on 20 m | 0, 143, 95 % | 0, 192, 128 % |
-  | 20 mm/h on 70 m | 0, 0, 89 % | 0, 0, 120 % |
-  | 100 mm/h on 70 m | 160, 107, 107 % | 0, 72, 96 % |
-  | 100 mm/h on 90 m | 181, 121, 101 % | 0, 82, 109 % |
+  | Rain | FV1, 15.0.0 | DG2, 15.0.0 | all four, 16.0.0 |
+  |---|---|---|---|
+  | 2 mm/h on 5 m of water | 134, 89, 104 % | 180, 120, 100 % | 100.0 % |
+  | 5 mm/h on 20 m | 0, 143, 95 % | 0, 192, 128 % | 100.0 % |
+  | 20 mm/h on 70 m | 0, 0, 89 % | 0, 0, 120 % | 100.0 % |
+  | 100 mm/h on 70 m | 160, 107, 107 % | 0, 72, 96 % | 100.0 % |
+  | 100 mm/h on 90 m | 181, 121, 101 % | 0, 82, 109 % | 100.0 % |
 
-  Of 300 mm in a day the 90 m deep reservoir rose 0 m on 30 m cells in FV1 and DG2; on 90 m cells 0 m in DG2 and
-  0.48 m in FV1, FV2 and `fvq`. For rain on a reservoir use ACC or NIT, which gained all of it in every
-  case here. `run.json` and the console now warn where the volume error is over 5 % of the rain (and over
-  0.01 % of all the water: 9 mm on 90 m). They cannot where the pool is a small part of a grid whose other
-  cells keep their rain.
+  Of 300 mm in a day the 90 m deep reservoir rose 0 m on 30 m cells in FV1 and DG2; it now rises 0.300 m in all
+  four, on 30 and 90 m cells, and a breach waiting on `trigger_level_m` fires. In a run where rain falls each
+  cell keeps what rounding leaves over of its depth and adds it at the next step (`mf_add`; `mf_add_rk` through
+  FV2's and DG2's two stages): rain, its share under `losses`, the flow between cells and inflows alike. On
+  still pools 0 to 300 m deep, cells of 2 to 90 m and 1 to 200 mm/h for up to half an hour, with and without losses
+  and run-on, the CPU build and OpenCL were off by no more than half the spacing of float32 numbers a cell
+  (4 micrometres at 70 m), which a cell still keeps when the run ends, and 0.1 % of the rain. The runoff of a pool's
+  banks, of which FV1 lost up to 94 %, and an inflow while it rains are kept too. On rain decks
+  without deep water peak depths move by up to 1 mm and speeds by up to 0.001 m/s. With a pool 20 or 90 m deep in
+  the grid (1 to 300 mm/h for 15 minutes, cells of 5 and 30 m) the pool's level moved by the rain regained or no
+  longer made, up to 0.05 m, depths elsewhere by a few mm, and speeds by up to 0.02 m/s, in DG2 0.04 m/s. It
+  takes one more number a cell in FV1 and `fvq`, two in FV2 and DG2 (2 to 9 % of the grids' memory), and no run
+  time that could be measured. Restart files hold them.
+  *Without rain*, in runs whose rain or melt series is never above 0, these four compute as before, bit for bit
+  (a melt series above 0 counts even where there is no snow to melt), and so *still lose a small inflow, or thin
+  runoff, into deep water*. FV1 kept, of an hour's inflow at one cell of a closed lake of 3.2 km2 (90 m cells): of
+  0.1 m3/s 5 % at 20 m and none at 70 m; of 1 m3/s 95 % at 20 m, 2 % at 70 m and 1 % at 150 m; of 10 m3/s 101, 105
+  and 72 %. FV2 kept 62 % of 1 m3/s at 20 m and 2 % of 10 m3/s at 150 m. Of 12 hours' inflow into
+  the same lake:
+
+  | Inflow | FV1, `fvq` | FV2 | DG2 | ACC |
+  |---|---|---|---|---|
+  | 1 m3/s, 20 m deep | 94.9 % | 57.9 % | 42.8 % | 100.0 % |
+  | 3 m3/s, 20 m | 97.6 % | 106.8 % | 98.1 % | 100.0 % |
+  | 1 m3/s, 70 m | 0.2 % | 0.1 % | 0.1 % | 100.0 % |
+  | 3 m3/s, 70 m | 4.5 % | 0.5 % | 0.3 % | 100.0 % |
+
+  Use ACC for these. `run.json` and the console warn where the volume error is over 5 % of the rain, or since
+  16.0.0 of the inflow (and over 0.01 % of all the water: 9 mm on 90 m), in any solver. They cannot where the
+  pool is a small part of a grid whose other cells keep their water, and an inflow under 0.01 % of the water is
+  too small to be named.
   *NIT in float32* also keeps its clock to the time the steps add up to: it rounded each constant step the
   same way and ran up to 1.6 % fast or slow over days, and an inflow's volume with it (now under 0.001 %
   over 72 h). And it lands on snapshots and a `sim_time` float32 cannot hold exactly, 600.1 s say, where
@@ -688,7 +718,7 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   [br=0] [tr=0] [bm=area|energy]`
   (metres, map coordinates; the ends are just outside the embankment toes; `rise` is the pipe
   diameter). Every number must be finite, `length` and `n` above 0, `ke` and `wall` 0 or more; any
-  other value stops the run with the file, the line and the key (15.0.2). An empty file changes
+  other value stops the run with the file, the line and the key (16.0.1). An empty file changes
   nothing. Optional .par keys: `culvert_coupling patch|cell`
   (default patch; cell = one cell each end, for comparison only), `culvert_sense` (m from each
   patch to the cells the levels are read on; default the rise, at least one cell; 0 = the
@@ -890,8 +920,9 @@ the area to float32 rounding and is FV1's volume bit for bit; on the 200 m kinem
 1 % DG2 drains 0.952 / 0.928 of the rain against FV1's 0.955 / 0.930 and the exact kinematic plane's
 0.964 / 0.942, its peak depths within 2 mm of FV1's; a zero rain writes the same files as none; a
 rain run with losses resumes from a restart bit for bit; the losses and return-flow tests pass on
-DG2. A deck without rain runs as before on FV1, FV2 and DG2 (byte-identical to 14.7.0). FV2 and
-sub-grid FV still stop with a message on a rain deck.
+DG2. Since 16.0.0 rain on deep water is kept (see "Rain and inflow in float32"). A deck without rain
+runs as before on FV1, FV2 and DG2 (byte-identical to 14.7.0). Only sub-grid FV still stops with a
+message on a rain deck.
 
 ## Ice cover, depth-varying n and DG2 eddy viscosity (Boann 14.6.0)
 
@@ -1746,8 +1777,8 @@ forward Euler in time:
   a dam-break film's momentum at the front.
 - **Rainfall on FV2 (Boann 14.10.0)**: FV1's single-rate series, sampled at the step start, adds
   rate x dt of depth to every valid cell at each SSP-RK2 stage (so the blend books rate x dt),
-  times each cell's share under `losses`. A flat closed box matches ACC within 1e-6 m. DG2 and
-  sub-grid FV stop with a message on a rainfall deck.
+  times each cell's share under `losses`. A flat closed box matches ACC within 1e-6 m. Only
+  sub-grid FV stops with a message on a rainfall deck.
 - **FV2 friction inside each RK2 stage (Boann 8.11.0)**: `U* = F(U^n + dt L(U^n))`,
   `U^{n+1} = ½ U^n + ½ F(U* + dt L(U*))`. With friction only on the blended step, the frictionless
   predictor drove a thin sheet on a slope 10–20× past its steady speed and the corrector's fluxes

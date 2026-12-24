@@ -28,7 +28,8 @@ from . import fvdeck as mfe
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing (HLLC finite volume, on the GPU via Metal)"
-VERSION = "0.16.0"    # 0.16.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
+VERSION = "0.17.0"    # 0.17.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.
+# was: VERSION = "0.16.0"    # 0.16.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
 # was: VERSION = "0.15.2"    # 0.15.2 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
 # was: VERSION = "0.15.1"    # 0.15.1 (Boann 14.14.1): reports initial_volume_m3, so post_run never has to infer the starting volume from the first .mass row (an inference with no run-on term, which read a run-on run's soaked water as a negative starting volume and reported a -100% cumulative error); no computed result moves. 0.15.0 (Boann 14.7.0): the FV1 culverts run as two kernels, k_culv_rate (one thread per culvert, parallel) and k_culv_apply (one thread, deck order), instead of one serial loop inside k_begin_fv; bit for bit the old loop (CPU float64 / float32, every result grid byte-identical; Metal / OpenCL by the kit), no result moves. 0.14.0 (Boann 14.6.0): FV1 / DG2 ice cover and depth-varying n (k_ndep_fv / k_ndep_dg2), off by default. 0.13.0 (Boann 14.3.0): FV1 face structures (weirs, roads, gates; pumps; structure.py). 0.12.0 (Boann 14.0.0): the FREE edge holds a river at normal depth (ghost one cell out on the falling ground, floor capped by the bed fall; results move at FREE edges). 0.11.0 (Boann 13.3.0): FV1 run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default). 0.10.0 (Boann 11.2.0): FV1 rainfall losses (losses scs / greenampt; off by default, no result moves). 0.9.0 (Boann 11.1.0): FV1 breaklines (breaklinefile; new input, no existing result moves). 0.8.0 (Boann 11.0.0): FV1 bridge cap on the upstream energy level (bridge results move). 0.7.0 (Boann 10.11.0): FV1 bridges (bridgefile; new input, no existing result moves). 0.6.0 (Boann 10.7.0): FV1 culverts (culvertfile; new input, no existing result moves). 0.5.0 (Boann 8.5.0): edge ghost cells restated from the Boann 9 spec; only water-level edges move. 0.4.0 (Boann 6.8.0): water-level (HFIX / HVAR) edge faces (new input, no existing
                       # result moves). 0.3.1: FV1's GPU dry-tile skip (no result moves). 0.3.0 (Runner 3.98.0): FV1 adds
@@ -121,6 +122,8 @@ class Engine:
         self.loss = (self.scheme in ("fv", "fv2", "dg2") and d.rain is not None
                      and getattr(d, "losses", None) is not None)
         kw = {"loss": True} if self.loss else {}
+        if mfe.rains(d):
+            kw["rain"] = True      # vmax: what rounding leaves over of each depth (mf_add)
         if is_fv2 and bblock.size:
             kw["split"] = True     # FV2: the bridge / structure faces' + side surplus (hs)
         # depth-varying n (roughness.py, Boann 14.6.0): five curve grids after n2's (k_ndep_*)
@@ -213,10 +216,10 @@ class Engine:
             p.zbase = b0 + n_bf * brg.BLOCK
         p.dx, p.dt0, p.alpha, p.g = d.dx, d.dt0, d.cfl, G
         p.dry, p.arr_depth = DRY_M, d.arr_depth
-        p.rain = int(d.rain is not None)          # FV1 / FV2 / DG2 rainfall (ACC-matched)
+        p.rain = int(mfe.rains(d))                # FV1 / FV2 / DG2 rainfall (ACC-matched)
         self.rain_area = float(d.valid.sum()) * d.dx * d.dx
         self.gross_area = self.rain_area
-        if self.loss:
+        if self.loss and p.rain:
             p.rain = 2                            # rain x each cell's share (kernels_fv / _dg2)
         if self.is_dg2:
             # the DG2 slope limiter: on by default (float32 rest stability), the deck's
@@ -366,7 +369,7 @@ class Engine:
                # FV2 / DG2 add the free-edge outflow in both SSP-RK2 stages (k_end takes half the
                # sum into VOUT); the .mass Qout is the step's rate, so it takes half too (Boann
                # 8.11.0: it was the two-stage sum, twice the true rate)
-               "qout": int(st[S_QOUT]) * MF_FIX * (0.5 if self.scheme in ("fv2", "dg2") else 1.0),
+               "qout": mfe.booked_out(st, p.rain) * (0.5 if self.scheme in ("fv2", "dg2") else 1.0),
                "vrain": _f(st, S_RAIND) * getattr(self, "rain_area", 0.0),
                "raind": _f(st, S_RAIND)}
         rmin, rmax, cmin, cmax = (int(st[k]) for k in (S_RMIN, S_RMAX, S_CMIN, S_CMAX))
@@ -734,7 +737,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     cells = ny * nx
     hmax = a["hmax"].reshape(shape).astype(np.float64)
     vmax = a["vmax"][:cells].reshape(shape).astype(np.float64)
-    dv = a["vmax"][cells:].reshape(shape).astype(np.float64)
+    dv = a["vmax"][cells:2 * cells].reshape(shape).astype(np.float64)
     arrival = a["arr"].reshape(shape).astype(np.float64)
     tmax = a["tmax"].reshape(shape).astype(np.float64)
     bl._write_asc(root + ".max", np.where(valid, hmax, NODATA), xll, yll, dx)
@@ -762,6 +765,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
              "clipped_m3": clip, "rain_m3": vrain,
              "cell_steps": getattr(bk, "cells_run", None)}
     stats.update(tally.stats(d, t, eng.gross_area))
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
     if eng.is_dg2 and getattr(eng, "padapt", False):
         # p-adaptivity snapshot from the last redraw's tile map (bit 0 = on, bit 1 = p1): how many
         # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it. Count only

@@ -151,18 +151,23 @@ def test_boann_restart_inside_a_split_step_resumes_bit_for_bit():
 
 def test_boann_restart_keeps_the_rain_still_to_fall_in_float32():
     """15.0.0: in float32 each NIT cell keeps the part of its rain too small to add for its next step, and
-    each ACC cell what rounding left over of its depth. A restart file holds it: a run resumed from there
-    writes the uninterrupted run's results."""
+    each ACC cell what rounding left over of its depth (16.0.0: FV1, FV2 and DG2 cells too). A restart
+    file holds it: a run resumed from there writes the uninterrupted run's results."""
     _need_cpu_build()
-    from boann.hydro import engine_acc9, engine_nit, restart
+    from boann.hydro import engine_acc9, engine_fv, engine_nit, restart
     from test_boann_acc9 import _rain_pool
     from test_boann_nit import _deck
     z, h = _rain_pool(22, 21)
     fine = np.ones((2, 2))
     decks = {"nit": (np.kron(z, fine), 45.0, np.kron(h, fine), ("subgrid 2",), "a__src", "a__V"),
-             "acc": (z, 90.0, h, (), "a__inq", "a__h")}
+             "acc": (z, 90.0, h, (), "a__inq", "a__h"),
+             "fv": (z, 90.0, h, (), "a__vmax", "a__h"), "fv2": (z, 90.0, h, (), "a__vmax", "a__h"),
+             "dg2": (z, 90.0, h, (), "a__vmax", "a__hmax")}
     runs = {"nit": lambda p: engine_nit.run_par(p, backend="cpu", precision="f32"),
-            "acc": lambda p: engine_acc9.run_par(p, backend="cpu32")}
+            "acc": lambda p: engine_acc9.run_par(p, backend="cpu32"),
+            "fv": lambda p: engine_fv.run_par(p, backend="cpu", order=1),
+            "fv2": lambda p: engine_fv.run_par(p, backend="cpu", order=2),
+            "dg2": lambda p: engine_fv.run_par(p, backend="cpu", order=3)}
     tmp = tempfile.mkdtemp(prefix="boann_restart_r32_")
     try:
         for solver, extra in ((s, e) for s in runs for e in ((), ("losses scs", "cn 80"))):
@@ -177,7 +182,8 @@ def test_boann_restart_keeps_the_rain_still_to_fall_in_float32():
             ck = os.path.join(res["b"], "run.restart.npz")
             with np.load(ck) as f:
                 n = f[water].size
-                left = f[carry][n:]
+                # vmax: peak speed, peak depth x speed, then what is left over
+                left = f[carry][2 * n:3 * n] if carry == "a__vmax" else f[carry][n:]
                 assert left.size == n and left.max() > 0.0, (solver, extra, left.size)
             assert not _compare(res["a"], res["b"]), (solver, extra, "restart files moved a result")
             keep = os.path.join(tmp, "ck.npz")

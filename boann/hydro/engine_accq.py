@@ -817,6 +817,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         - tot["ret"] + tot["runon"],
         "quadtree": dict(m.stats(), block_map=blocks, **eng.mesh_notes),
         "dry_skip": eng.skip_stats(),
+        "outflow_rounding_m3": e9.outflow_rounding(d, bk.kind, d.sim_time),
     }
     if lo is not None:
         dio._write_asc(root + ".infil", np.where(d.valid, lo.lost, NODATA), d.xll, d.yll, d.dx,

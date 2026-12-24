@@ -488,6 +488,7 @@ def _run(d, bk, progress, cancel, say):
              "initial_volume_m3": vol0,   # Boann 14.14.1: see engine_fv.py
              "final_volume_m3": vol, "mass_error_m3": vol - (vol0 + vin - vout), "clipped_m3": clip}
     stats.update(tally.stats(d, t))
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
     if eng.notes:
         stats["notes"] = list(eng.notes)
     if eng.culverts:

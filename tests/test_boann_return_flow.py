@@ -197,3 +197,27 @@ def test_boann_return_flow_refusals():
             assert word in str(e), (par, e)
         else:
             raise AssertionError("not refused: {}".format(par))
+
+
+def test_boann_return_flow_alone_is_water_the_run_held():
+    """16.0.0: 3 mm/h on dry ground that takes 5 all soak in, and half of it comes back: the only water there.
+    The volume error was held against the rain left on the grid, 3e-13 m3, and correct runs warned of errors of
+    up to 511288218 %."""
+    need_cpu_build()
+    import json
+    from boann.hydro import cli
+    from test_boann_acc9 import Case
+    y, x = np.mgrid[0:14, 0:14].astype(float)
+    c = Case(30.0 * (0.05 * np.abs(x - 7.0) + 0.02 * y), dx=30.0, n=0.03, sim=3600.0,
+             rain="c\n2 seconds\n3 0\n3 1e6\n",
+             extra="losses greenampt\nga_ks 5\nga_psi 50\nga_dtheta 0.2\nreturn_frac 0.5\nreturn_k_h 0.3\n")
+    try:
+        for solver in ("acc", "accq", "nit", "fv", "fv2", "dg2", "fvq"):
+            s = cli.run(c.par, solver=solver, backend="cpu", quiet=True, products="none")
+            assert s["return_m3"] > 100.0 and s["rain_m3"] < 1e-3, (solver, s["return_m3"], s["rain_m3"])
+            with open(os.path.join(c.d, "res", "run_run.json"), encoding="utf-8") as f:
+                r = json.load(f)
+            assert not [w for w in r["warnings"] if "volume error" in w], (solver, r["warnings"])
+            assert abs(r["mass_balance"]["error_pct"]) < 1e-4, (solver, r["mass_balance"])
+    finally:
+        c.close()
