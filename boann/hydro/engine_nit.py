@@ -482,8 +482,9 @@ class Model:
                                                             t.zbed, d.par)
                 d.notes.extend(cnotes)
                 if self.culverts:
-                    cells, kinds, _ci, cblock = cv.kernel_pack(self.culverts, cgrid, _cs,
-                                                               len(points))
+                    cells, kinds, _ci, cblock = cv.kernel_pack(
+                        self.culverts, cgrid, _cs, len(points),
+                        points=[j * nxc + i for j, i, *_pt in points])
                     cpts = (cells, kinds, _ci)
             except cv.CulvertError as e:
                 raise EngineError(str(e))
@@ -504,7 +505,8 @@ class Model:
                 if pumps:
                     _ps = cv.Settings.from_par(d.par)
                     cells, kinds, _ci, pblock = cv.kernel_pack(
-                        self.culverts + pumps, cgrid, _ps, len(points))
+                        self.culverts + pumps, cgrid, _ps, len(points),
+                        points=[j * nxc + i for j, i, *_pt in points])
                     self.culverts = self.culverts + pumps
                     cpts, cblock = (cells, kinds, _ci), pblock
                 stc.crossings(self.structures, [lk.c.name for lk in self.culverts])
@@ -512,6 +514,7 @@ class Model:
                 raise EngineError(str(e))
             except OSError as e:
                 raise EngineError("cannot read the structure file: {}".format(e))
+        self.c_block = cblock
         n_cp = len(cpts[0])
         # bridges: rules on the coarse faces the deck line crosses (road crest and opening read
         # on the deck's own DEM); their block goes after the culverts' in ser_v
@@ -553,7 +556,8 @@ class Model:
                                            n_values + cblock.size + bblock.size + sblock.size,
                                            real=real,
                                            loss=share, nlev=d.conv_levels,
-                                           rain=d.rain_index is not None))
+                                           rain=d.rain_index is not None,
+                                           n_share=cv.share_words(cblock, len(self.culverts))))
         a["s"][:] = t.s.reshape(-1)
         if d.conv_levels:          # each face: its r sills, then its ladder (kernels_nit.metal)
             a["sx"][:] = np.concatenate([t.sx, t.cx], axis=-1).reshape(-1)
@@ -604,6 +608,7 @@ class Model:
                 a["pval"][s0 + 4] = a["pval"][s0 + 5] = big
                 self.c_state.append(s0)
             p.n_culv, p.cblk = len(self.culverts), n_values
+            p.shared_cells = cv.shared_cells(cblock, p.n_culv)       # backends.draw_plan
         if bblock.size:
             b0 = n_values + cblock.size
             a["ser_v"][b0:b0 + bblock.size] = bblock
@@ -694,6 +699,10 @@ class Model:
         left them."""
         pv = self.a["pval"]
         return [tuple(float(v) for v in pv[s0:s0 + cv.N_STATE]) for s0 in self.c_state]
+
+    def culvert_cuts(self):
+        """culvert.cuts: [(m3 asked for, m3 cut)] per culvert, on cells links share"""
+        return cv.cuts(self.a["pval"], self.c_state, self.c_block, len(self.culverts))
 
     def eta(self):
         return self.a["eta"].reshape(self.nyc, self.nxc).astype(np.float64)
@@ -1219,7 +1228,9 @@ def _run(d, bk, progress, cancel, say):
         stats["losses"] = lo.summary()
     if m.culverts:
         cv.write_series(root, m.culverts, culvert_rows)
-        stats["culverts"] = cv.summary(m.culverts, m.culvert_state(), say)
+        stats["culverts"] = cv.summary(m.culverts, m.culvert_state(), say,
+                                       m.culvert_cuts())
+        stats.update(cv.cut_warnings(stats["culverts"]))       # run.json
     if m.bridges:
         stats["bridges"] = br.summary(m.bridges, m.bridge_settings, say)
     if struct_on:

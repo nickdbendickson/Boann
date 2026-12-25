@@ -76,14 +76,20 @@ def tile_count(ny, nx):
 # calls them (the profiler lists none).
 OPTIONAL_KERNELS = frozenset(("k_ndep", "k_ndep_fv", "k_ndep_dg2", "k_viscn_dg2", "k_viscf_dg2",
                               "k_visca_dg2", "k_culv_rate", "k_culv_apply", "k_culv_rate_fv2",
-                              "k_culv_apply_fv2", "k_culv_rate_subfv", "k_culv_apply_subfv"))
-FV_KERNELS = ("k_begin_fv", "k_culv_rate", "k_culv_apply", "k_ndep_fv", "k_faces_fv", "k_cont_fv", "k_end_fv",
+                              "k_culv_apply_fv2", "k_culv_rate_subfv", "k_culv_apply_subfv",
+                              "k_culv_draw_subfv", "k_draw", "k_draw_nit")
+                             + tuple("k_culv_" + k + s for k in ("room", "draw", "book")
+                                     for s in ("", "_fv2", "_dg2", "_fvq")))
+FV_KERNELS = ("k_begin_fv", "k_culv_rate", "k_culv_apply", "k_culv_room", "k_culv_draw",
+              "k_culv_book", "k_ndep_fv", "k_faces_fv", "k_cont_fv", "k_end_fv",
               "k_tclear_fv", "k_tseed_fv", "k_tgrow_fv")
-FV2_KERNELS = ("k_stage_p_fv2", "k_begin_fv2", "k_culv_rate_fv2", "k_culv_apply_fv2", "k_save_fv2",
+FV2_KERNELS = ("k_stage_p_fv2", "k_begin_fv2", "k_culv_rate_fv2", "k_culv_apply_fv2",
+               "k_culv_room_fv2", "k_culv_draw_fv2", "k_culv_book_fv2", "k_save_fv2",
                "k_faces_fv2", "k_cont_fv2", "k_stage_c_fv2", "k_end_fv2", "k_tclear_fv2",
                "k_tseed_fv2", "k_tgrow_fv2")
 DG2_KERNELS = ("k_stage_p_dg2", "k_begin_dg2", "k_ndep_dg2", "k_save_dg2", "k_limit_dg2",
-               "k_faces_dg2",
+               "k_faces_dg2", "k_culv_room_dg2", "k_culv_draw_dg2",
+               "k_culv_book_dg2",
                "k_cont_dg2", "k_stage_c_dg2", "k_end_dg2", "k_viscn_dg2", "k_viscf_dg2",
                "k_visca_dg2",
                "k_tclear_dg2", "k_tseed_dg2", "k_tgrow_dg2")
@@ -133,7 +139,7 @@ def _wl_counts(ny, nx, n_src, n_wl):
 
 
 def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                     loss=False, ndep=False, rain=False, part=False):
+                     loss=False, ndep=False, rain=False, part=False, n_share=0):
     """[(name, dtype, count)] in the order of kernels_fv.metal's buffer indices 0..27.
     fxs / fys are the normal momentum flux + bed term seen by the face's + side cell (Boann 8.9.0,
     Xia et al. 2017 surface reconstruction: fxhu / fyhv carry the - side's), one float per face;
@@ -145,12 +151,13 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
     (Boann 14.6.0): five more grids, the depth-varying n curves (roughness.kernel_grids). rain
     (Boann 16.0.0): vmax carries a third grid, what rounding left over of each depth (mf_add). part
     (a FREE side that is a wall on some of its cells): ok carries one byte per row, then one per
-    column, past the cells (fvdeck.shut_bytes; mf_free_x / mf_free_y)."""
+    column, past the cells (fvdeck.shut_bytes; mf_free_x / mf_free_y). n_share: the words after the
+    culverts' in src for links that share cells (culvert.share_words)."""
     cells = ny * nx
     ndep_cells = 5 * cells if ndep else 0
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
     if n_culv_src:
-        nsrcb += n_culv_src
+        nsrcb += n_culv_src + n_share
         n_src += 1 + n_culv_src
     xf, yf = ny * (nx + 1), (ny + 1) * nx
     f, u = np.float32, np.uint32
@@ -166,7 +173,7 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
 
 
 def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                      split=False, loss=False, rain=False, part=False):
+                      split=False, loss=False, rain=False, part=False, n_share=0):
     """[(name, dtype, count)] in the order of kernels_fv2.metal's buffer indices 0..29: the FV1
     layout without its tile buffers (0..23), the previous-step state h0/hu0/hv0 and the
     stage-start depth hs, then tseed/ton. Params is bound at 30 (30 buffers + Params = 31 slots,
@@ -185,7 +192,7 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     base = [("vmax", f, (4 if rain else 2) * cells) if b[0] == "vmax" else b
             for b in fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl,
                                         n_culv_src=n_culv_src, n_cblock=n_cblock, loss=loss,
-                                        part=part)
+                                        part=part, n_share=n_share)
             if b[0] not in ("tseed", "ton", "fxs", "fys")]
     nhs = cells + (ny * (nx + 1) + (ny + 1) * nx if split else 0)
     return base + [("h0", f, cells), ("hu0", f, cells), ("hv0", f, cells), ("hs", f, nhs),
@@ -193,7 +200,7 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
 
 
 def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                      loss=False, ndep=False, rain=False, part=False):
+                      loss=False, ndep=False, rain=False, part=False, n_share=0):
     """[(name, dtype, count)] in the order of kernels_dg2.metal's buffer indices 0..29. The three
     conserved variables (Uh, Uhu, Uhv) and their previous-step RK2 copy (Uh0, Uhu0, Uhv0) are stored
     packed, three modal coefficients per cell (3*cells floats): [3 i + 0] element average, [3 i + 1]
@@ -211,7 +218,7 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     cells = ny * nx
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
     if n_culv_src:
-        nsrcb += n_culv_src
+        nsrcb += n_culv_src + n_share
         n_src += 1 + n_culv_src
     xf, yf = ny * (nx + 1), (ny + 1) * nx
     f, u = np.float32, np.uint32
@@ -259,6 +266,21 @@ def _tiles_on(spec, params, chunk):
             and int(getattr(params, "wc", 0)) > 0)
 
 
+def draw_plan(p, name):
+    """The one-thread kernel that settles what links sharing a cell draw (culvert.share_table),
+    only when the deck has such links: the engine sets shared_cells on its params, how many cells
+    they share."""
+    return [(name, (1, 1, 1))] if getattr(p, "shared_cells", 0) else []
+
+
+def settle_plan(p, scheme="", book=True):
+    """The FV solvers' three, after the faces: what each shared cell has (one thread each), the
+    draws where that is too little (one thread), and what each link moved (one thread each)."""
+    nc = int(getattr(p, "shared_cells", 0))
+    out = [("k_culv_room" + scheme, (nc, 1, 1)), ("k_culv_draw" + scheme, (1, 1, 1))]
+    return (out + [("k_culv_book" + scheme, (int(p.n_culv), 1, 1))] * book) if nc else []
+
+
 def _fv_plan(p):
     one = (1, 1, 1)
     faces = (p.wc + 1, p.wr + 1, 1)
@@ -273,8 +295,8 @@ def _fv_plan(p):
     # Boann 14.6.0: k_ndep_fv (depth-varying n) only when the deck asks for it
     if p.ndep:
         out += [("k_ndep_fv", cells)]
-    out += [("k_faces_fv", faces), ("k_cont_fv", cells), ("k_end_fv", one)]
-    return out
+    return out + [("k_faces_fv", faces)] + settle_plan(p) + [
+        ("k_cont_fv", cells), ("k_end_fv", one)]
 
 
 def _fv_tile_plan(p):
@@ -298,9 +320,10 @@ def _fv2_plan(p):
     nc = int(getattr(p, "n_culv", 0))
     culv = [("k_culv_rate_fv2", (nc, 1, 1)), ("k_culv_apply_fv2", one)] if nc else []
     return [("k_stage_p_fv2", one), ("k_begin_fv2", one)] + culv + [("k_save_fv2", cells),
-            ("k_faces_fv2", faces), ("k_cont_fv2", cells),
+            ("k_faces_fv2", faces)] + settle_plan(p, "_fv2", False) + [("k_cont_fv2", cells),
             ("k_stage_c_fv2", one), ("k_begin_fv2", one), ("k_save_fv2", cells),
-            ("k_faces_fv2", faces), ("k_cont_fv2", cells), ("k_end_fv2", one)]
+            ("k_faces_fv2", faces)] + settle_plan(p, "_fv2") + [
+            ("k_cont_fv2", cells), ("k_end_fv2", one)]
 
 
 def _fv2_tile_plan(p):
@@ -320,9 +343,11 @@ def _dg2_plan(p):
     # k_save_dg2 copies U^n once at stage 0; k_limit_dg2 is a no-op when Params.limiter is 0.
     return [("k_stage_p_dg2", one), ("k_begin_dg2", one)] + (
             [("k_ndep_dg2", cells)] if p.ndep else []) + [("k_save_dg2", cells),
-            ("k_limit_dg2", cells), ("k_faces_dg2", faces), ("k_cont_dg2", cells),
+            ("k_limit_dg2", cells), ("k_faces_dg2", faces)] + settle_plan(p, "_dg2", False) + [
+            ("k_cont_dg2", cells),
             ("k_stage_c_dg2", one), ("k_begin_dg2", one), ("k_save_dg2", cells),
-            ("k_limit_dg2", cells), ("k_faces_dg2", faces), ("k_cont_dg2", cells)] + (
+            ("k_limit_dg2", cells), ("k_faces_dg2", faces)] + settle_plan(p, "_dg2") + [
+            ("k_cont_dg2", cells)] + (
             # Boann 14.6.0: the Wu eddy viscosity after the corrector (only when asked)
             [("k_viscn_dg2", cells), ("k_viscf_dg2", faces), ("k_visca_dg2", cells)]
             if (p.visc3d > 0.0 or p.visc2d > 0.0) else []) + [("k_end_dg2", one)]
@@ -340,7 +365,8 @@ DG2_SPEC = Spec("dg2", DG2_KERNEL_SOURCE, SHIM, DG2_CPU_SOURCE, DG2_KERNELS, Par
 # -- the quadtree FV1 (Boann quadtree phase Q2; kernels_fvq.metal, qtmesh.py, engine_fvq.py) ----
 FVQ_KERNEL_SOURCE = os.path.join(HERE, "kernels_fvq.metal")
 FVQ_CPU_SOURCE = os.path.join(HERE, "cpu_kernels_fvq.cpp")
-FVQ_KERNELS = ("k_begin_fvq", "k_faces_fvq", "k_cont_fvq", "k_end_fvq")
+FVQ_KERNELS = ("k_begin_fvq", "k_faces_fvq", "k_culv_room_fvq", "k_culv_draw_fvq",
+               "k_culv_book_fvq", "k_cont_fvq", "k_end_fvq")
 FVQ_GW = 256          # threads a row of the 1-D lists' dispatch grid
 
 
@@ -354,7 +380,7 @@ class FvqParams(ctypes.Structure):
 
 
 def fvq_buffer_layout(nc, nf, nside, n_src, n_series, n_values, n_culv_src=0, n_cblock=0,
-                      nt=1, loss=False, rain=False):
+                      nt=1, loss=False, rain=False, n_share=0):
     """[(name, dtype, count)] in the order of kernels_fvq.metal's buffer indices 0..29 (Params
     at 30, Metal's last buffer slot). Dry-tile skip (Boann 13.7.0): tsk = 2 nt + nc words, the
     tiles' run and held-water flags, then each cell's tile (tsk_cells). Cells nc, faces nf,
@@ -362,12 +388,13 @@ def fvq_buffer_layout(nc, nf, nside, n_src, n_series, n_values, n_culv_src=0, n_
     (Params.rain 2). rain (Boann 16.0.0): vmax carries a third list, what rounding left over of
     each depth (mf_add). Culverts (Boann 12.4.0): n_culv_src
     entries after the point sources and one header word in s_cell, one float each after the
-    cells in src; their block (n_cblock floats) after the series values in ser_q."""
+    cells in src; their block (n_cblock floats) after the series values in ser_q. n_share: the
+    words after those in src for links that share cells (culvert.share_words)."""
     f, u = np.float32, np.uint32
     n_ce = (1 + n_culv_src) if n_culv_src else 0
     return [("z", f, nc), ("n2", f, nc * (2 if loss else 1)), ("h", f, nc), ("hu", f, nc),
             ("hv", f, nc),
-            ("src", f, nc + n_culv_src), ("hmax", f, nc), ("tmax", f, nc), ("arr", f, nc),
+            ("src", f, nc + n_culv_src + n_share), ("hmax", f, nc), ("tmax", f, nc), ("arr", f, nc),
             ("vmax", f, (3 if rain else 2) * nc), ("cs", f, nc), ("s_cell", u, n_src + n_ce),
             ("s_series", u, n_src), ("ser_off", u, n_series + 1), ("ser_t", f, n_values),
             ("ser_q", f, n_values + n_cblock),
@@ -382,8 +409,8 @@ def _fvq_plan(p):
     gw = max(int(p.gw), 1)
     faces = (gw, max(-(-int(p.nf) // gw), 1), 1)
     cells = (gw, max(-(-int(p.nc) // gw), 1), 1)
-    return [("k_begin_fvq", one), ("k_faces_fvq", faces), ("k_cont_fvq", cells),
-            ("k_end_fvq", one)]
+    return [("k_begin_fvq", one), ("k_faces_fvq", faces)] + settle_plan(p, "_fvq") + [
+        ("k_cont_fvq", cells), ("k_end_fvq", one)]
 
 
 FVQ_SPEC = Spec("fvq", FVQ_KERNEL_SOURCE, SHIM, FVQ_CPU_SOURCE, FVQ_KERNELS, FvqParams, _fvq_plan)

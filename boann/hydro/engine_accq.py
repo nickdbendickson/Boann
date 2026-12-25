@@ -285,7 +285,7 @@ class Engine:
             d.dt_max)
         lay = ab.accq_layout(nc, nf, m.cface.size, len(s_cell), len(series), real,
                              n_cblock=cblock.size + bblock.size + self.level_rows.size, nt=self.nt,
-                             loss=self.loss)
+                             loss=self.loss, n_share=cv.share_words(cblock, len(d.culverts)))
         a = self.a = backend.allocate(lay)
         a["z"][:] = m.z
         a["nm"][:nc] = m.n
@@ -347,7 +347,7 @@ class Engine:
         a["cface"][:] = m.cface
         self.has_level_edge = bool((ek == ab.LEVEL).any())
         self.n_culv = len(d.culverts)
-        self.c_state = []
+        self.c_state, self.c_block = [], cblock
         if self.n_culv:
             base = 2 * len(series)
             a["ser_ab"][base:base + cblock.size] = cblock
@@ -371,6 +371,7 @@ class Engine:
         p.wr = ab.accq_rows(nc, nf)
         p.n_src, p.n_series = len(s_cell), len(series)
         p.n_culv = self.n_culv
+        p.shared_cells = cv.shared_cells(cblock, self.n_culv)      # backends.draw_plan
         p.n_bface, p.bbase = self.n_bface, self.bbase
         p.fric2d = 1 if d.fric2d else 0
         p.rain = rain
@@ -505,6 +506,10 @@ class Engine:
         step's), as engine_acc9.Engine.culvert_state"""
         sdh = self.bk.arrays["sdh"]
         return [tuple(float(v) for v in sdh[s0:s0 + cv.N_STATE]) for s0 in self.c_state]
+
+    def culvert_cuts(self):
+        """culvert.cuts: [(m3 asked for, m3 cut)] per culvert, on cells links share"""
+        return cv.cuts(self.bk.arrays["sdh"], self.c_state, self.c_block, self.n_culv)
 
     # -- rainfall losses (Boann 13.7.0): losses.py works on the fine grid; a leaf takes the mean
     # of its fine cells' factors, and water given back lands on the leaf over its fine cells
@@ -813,7 +818,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
             for r in culvert_rows:
                 f.write("{:.3f} ".format(r[0]) + " ".join("{:.4f}".format(v) for v in r[1:])
                         + "\n")
-        culverts_out = cv.summary(d.culverts, eng.culvert_state(), say)
+        culverts_out = cv.summary(d.culverts, eng.culvert_state(), say, eng.culvert_cuts())
     if d.breach is not None:
         d.breach.write_bed(root + ".bed", eng.zfine)
         if pool is not None:
@@ -853,6 +858,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         stats["losses"] = lo.summary()
     if culverts_out:
         stats["culverts"] = culverts_out
+        stats.update(cv.cut_warnings(culverts_out))       # run.json
     if d.bridges:
         stats["bridges"] = br.summary(d.bridges, d.bridge_settings, say)
     bw = list(getattr(d, "breakline_warnings", None) or [])

@@ -5,6 +5,11 @@ capped them together, so links sharing a cell delivered more than it held: ACC b
 water as inflow, so its mass check stayed clean, or lost the whole pool to NaN (0 / 0 in the
 limiter); NIT stopped as unstable; the FV solvers made water and called it clipped volume.
 
+The first cure held such a cell too hard and too dearly. FV1 let the links have half of what stood
+in it, the others what stood in it, though the faces bring it more in the same step (a third of a
+pump's flow lost in a metre of water), and every link was held against every other each step. Now
+the draws are cut only where the cell would end the step below empty, and a run says so.
+
 The decks are closed 40 x 12 m boxes with a wall across the middle: nothing runs in or out, so the
 water at the end is the water at the start."""
 import json
@@ -28,16 +33,18 @@ def _pump(name, x, y, x2, y2, q=20.0, **more):
                  "curve": [[0, q], [20, q]]}, **more), [[x, y], [x2, y2]]
 
 
-def _run(solver, backend="cpu", pumps=(), culverts=(), west=0.3, east=0.0, sim=5.0, extra=FREE):
-    """(stats, final depths) of the box."""
+def _run(solver, backend="cpu", pumps=(), culverts=(), west=0.3, east=0.0, sim=5.0, extra=FREE,
+         dx=1.0, rough=0.0):
+    """(stats, final depths) of the box; dx: the cells' side; rough: bed bumps up to this (m).
+    stats["warnings"]: run.json's."""
     d = tempfile.mkdtemp(prefix="share_")
     try:
-        z = np.zeros((12, 40))
+        z = np.random.default_rng(1).random((12, 40)) * rough
         z[:, 19:21] = 6.0
         h = np.zeros((12, 40))
         h[:, :19], h[:, 21:] = west, east
-        _asc(os.path.join(d, "dem.asc"), z, 1.0)
-        _asc(os.path.join(d, "start.asc"), h, 1.0)
+        _asc(os.path.join(d, "dem.asc"), z, dx)
+        _asc(os.path.join(d, "start.asc"), h, dx)
         lines = ["DEMfile dem.asc", "startfile start.asc", "resroot run", "dirroot res",
                  "sim_time {:g}".format(sim), "initial_tstep 1", "massint 10",
                  "saveint {:g}".format(sim), "fpfric 0.03", "z_units metres", "xy_units metres"]
@@ -64,6 +71,8 @@ def _run(solver, backend="cpu", pumps=(), culverts=(), west=0.3, east=0.0, sim=5
             s["series"] = f.read()
         with open(os.path.join(d, "res", "run-0001.wd"), "rb") as f:
             s["depths"] = f.read()
+        with open(os.path.join(d, "res", "run_run.json")) as f:
+            s["warnings"] = json.load(f)["warnings"]
         return s, np.loadtxt(os.path.join(d, "res", "run-0001.wd"), skiprows=6)
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -158,6 +167,101 @@ def test_boann_shared_intake_reports_the_flow_that_moved():
         assert h[6, 5] == 0.0, (solver, h[6, 5])
 
 
+def _unmarked(real, seen=None):
+    """culvert.kernel_pack with the marks of links that share a cell taken off: nothing is held."""
+    def pack(*a, **k):
+        out = real(*a, **k)
+        caps = out[3][15:len(a[0]) * cv.BLOCK:cv.BLOCK]
+        if seen is not None:
+            seen.append(list(np.sign(caps)))
+        caps[:] = np.abs(caps)
+        return out
+    return pack
+
+
+def _both(solver, **kw):
+    """The deck's stats as it runs, and with nothing held."""
+    s = _run(solver, **kw)[0]
+    real = cv.kernel_pack
+    cv.kernel_pack = _unmarked(real)
+    try:
+        return s, _run(solver, **kw)[0]
+    finally:
+        cv.kernel_pack = real
+
+
+def test_boann_shared_intake_is_not_cut_where_the_faces_bring_the_water():
+    """Four pumps on one 5 m cell of a metre deep pool, and four culverts at one cell for the
+    quadtree FV1. They ask for more in a step than half of the cell, and on ACC and NIT for more
+    than all of it, but the faces bring the rest: with nothing held no water is made, so nothing
+    is cut."""
+    need_cpu_build()
+    pumps = [_pump(n, 27.5, 27.5, 177.5, 7.5 + 10 * k, q=10.0) for k, n in enumerate("abcd")]
+    decks = [(sv, dict(pumps=pumps, dx=5.0, west=1.0, sim=60.0, extra=[]))
+             for sv in ("fv", "fv2", "dg2", "acc", "nit", "subfv")]
+    boxes = ["c{} 18.5 6.5 22.5 {} shape=box span=1 rise=1.5 inv_up=0 inv_dn=0 length=4".format(
+        k, 2.5 + 2 * k) for k in range(4)]
+    decks.append(("fvq", dict(culverts=boxes, west=1.0, sim=20.0, extra=[])))
+    for solver, kw in decks:
+        held, free = _both(solver, **kw)
+        assert _made(free) < 2e-3, (solver, _made(free))
+        q = [[round(c["peak_q_m3s"], 3) for c in s["culverts"]] for s in (held, free)]
+        assert q[0] == q[1], "{}: peak flows {} held, {} not".format(solver, *q)
+        assert held["series"] == free["series"] and held["depths"] == free["depths"], solver
+        assert not any("asked for" in w for w in held["warnings"]), (solver, held["warnings"])
+
+
+def test_boann_shared_intake_on_a_rough_bed_makes_no_water():
+    """FV2 and DG2 draw at both stages of a step and rebuild the bed's slope: three pumps that take
+    all a cell of a rough, shallow pool has leave no stage of it below empty."""
+    need_cpu_build()
+    pumps = [_pump(n, 11.5, 6.5, 35.5, 3.5 + 2 * k, q=5.0) for k, n in enumerate("abc")]
+    for solver in ("fv2", "dg2", "fv", "nit"):
+        s, _h = _run(solver, pumps=pumps, west=0.1, rough=0.1, sim=20.0, extra=[])
+        assert _made(s) < 1e-4, "{}: {:.2e} m3 made".format(solver, _made(s))
+
+
+def test_boann_shared_intake_at_draw_cap_1_makes_no_water():
+    """FV1 has no limit on what a cell's faces take: with culvert_drawcap 1 the links and they took
+    the water twice."""
+    need_cpu_build()
+    for solver in ("fv", "fv2", "dg2"):
+        s, _h = _run(solver, pumps=THREE[:2], sim=15.0, extra=FREE + ["culvert_drawcap 1"])
+        assert _made(s) < 1e-4, "{}: {:.2e} m3 made".format(solver, _made(s))
+
+
+def test_boann_shared_intake_that_is_cut_says_so():
+    """Three pumps on a cell of a 0.3 m pool get less than they ask for: run.json names them, and
+    the stats hold the volumes. A pump on its own does not."""
+    need_cpu_build()
+    alone = _pump("alone", 12.5, 9.5, 35.5, 9.5, q=0.01)
+    for solver in ("acc", "nit", "fv", "fv2", "dg2", "subfv"):
+        s, _h = _run(solver, pumps=THREE + [alone])
+        said = [w for w in s["warnings"] if "delivered less than asked for" in w]
+        assert len(said) == 1 and said[0].startswith("3 culverts or pumps"), (solver, s["warnings"])
+        cut = [c.get("shared_cut_m3", 0.0) for c in s["culverts"]]
+        ask = [c.get("shared_asked_m3", 0.0) for c in s["culverts"]]
+        assert min(cut[:3]) > 0.01 * max(ask) and cut[3] == 0.0, (solver, cut, ask)
+
+
+def test_boann_shared_intake_costs_a_step_what_is_shared():
+    """The kernels look only at the entries on shared cells, so twice the links are twice the work:
+    a run of 300 pairs of pumps with nine cells each against the same run with nothing held.
+    Holding every link against every other took five times (ACC) to 25 times (FV1) as long."""
+    need_cpu_build()
+    at = [(x + 0.5, y + 0.5) for y in range(12) for x in list(range(19)) + list(range(21, 33))]
+    pumps = [_pump("p{}{}".format(k, e), x, y, 35.5, 5.5, q=0.001, radius=1.6)
+             for k, (x, y) in enumerate(at[:300]) for e in "ab"]
+    kw = dict(pumps=pumps, west=1.0, east=1.0, sim=10.0, extra=[])
+    for solver in ("acc", "nit", "fv"):
+        least = [1e9, 1e9]
+        for _ in range(2):
+            t = [s["profile"]["host"]["run_s"] for s in _both(solver, **kw)]
+            least = [min(a, b) for a, b in zip(least, t)]
+        assert least[0] < 3.0 * least[1] + 0.05, "{}: {:.3f} s against {:.3f} s".format(
+            solver, *least)
+
+
 def test_boann_shared_intake_that_holds_enough_changes_nothing():
     """Links that share a cell with water for all of them run byte for byte as they did: the same
     deck with the marks of culvert.kernel_pack taken off, on every solver that runs pumps."""
@@ -165,18 +269,9 @@ def test_boann_shared_intake_that_holds_enough_changes_nothing():
     pumps = [_pump("a", 5.5, 5.5, 35.5, 5.5, q=0.05), _pump("b", 5.5, 5.5, 30.5, 5.5, q=0.04),
              _pump("c", 9.5, 5.5, 33.5, 5.5, q=0.03)]
     real, seen = cv.kernel_pack, []
-
-    def unmarked(*a, **k):
-        cells, kinds, cidx, block = real(*a, **k)
-        n = len(a[0])
-        caps = block[15:n * cv.BLOCK:cv.BLOCK]
-        seen.append(list(np.sign(caps)))
-        caps[:] = np.abs(caps)
-        return cells, kinds, cidx, block
-
     for solver in ("acc", "nit", "fv", "fv2", "dg2", "subfv"):
         runs = [_run(solver, pumps=pumps, extra=[])[0]]
-        cv.kernel_pack = unmarked
+        cv.kernel_pack = _unmarked(real, seen)
         try:
             runs.append(_run(solver, pumps=pumps, extra=[])[0])
         finally:

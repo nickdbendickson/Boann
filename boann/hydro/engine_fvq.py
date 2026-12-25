@@ -301,7 +301,9 @@ class Engine:
         if self.culverts:
             # entries after the point sources and one header word, on the zref datum
             cpack = cv.kernel_pack(self.culverts, d.grid, d.culvert_settings,
-                                   len(d.src_cells) + 1, zshift=self.zref)
+                                   len(d.src_cells) + 1, zshift=self.zref,
+                                   points=list(d.src_cells),
+                                   every=d.culvert_settings.drawcap > cv.DRAWCAP)
         # bridges (Boann 13.9.0): the uniform FV1's block, keyed on the quadtree face between
         # each bridge face's two fine cells, after the culverts' in ser_q, on the zref datum
         self.bridges = list(getattr(d, "bridges", None) or [])
@@ -317,7 +319,8 @@ class Engine:
             nc, nf, m.cface.size, len(d.src_cells), len(self.series), n_values,
             n_culv_src=len(cpack[0]) if cpack else 0,
             n_cblock=csize + bblock.size, nt=self.nt, loss=self.loss,
-            rain=mfe.rains(d)))
+            rain=mfe.rains(d),
+            n_share=cv.share_words(cpack[3], len(self.culverts)) if cpack else 0))
         if bblock.size:
             a["ser_q"][n_values + csize:n_values + csize + bblock.size] = bblock
         a["z"][:] = m.z - self.zref
@@ -391,6 +394,8 @@ class Engine:
         p.dry, p.arr_depth = DRY_M, d.arr_depth
         p.rain = int(mfe.rains(d))
         p.n_culv = len(self.culverts)
+        self.c_block = cpack[3] if cpack is not None else np.zeros(0)
+        p.shared_cells = cv.shared_cells(self.c_block, p.n_culv)      # backends.draw_plan
         if bblock.size:
             p.n_bface, p.bbase = bblock.size // brg.BLOCK, n_values + csize
         self._skip_setup(d, m, tile, nty, ntx)
@@ -540,6 +545,10 @@ class Engine:
                 v[k] += self.zref
             out.append(tuple(v))
         return out
+
+    def culvert_cuts(self):
+        """culvert.cuts: [(m3 asked for, m3 cut)] per culvert, on cells links share"""
+        return cv.cuts(self.a["src"], self.c_state, self.c_block, len(self.culverts))
 
     def batch(self, t, t_event, nsteps, clip, land=False):
         st = self.a["st"]
@@ -844,7 +853,9 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         stats["breach"] = br.stats()
     if eng.culverts:
         cv.write_series(root, eng.culverts, culvert_rows)
-        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say)
+        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say,
+                                       eng.culvert_cuts())
+        stats.update(cv.cut_warnings(stats["culverts"]))       # run.json
     if eng.bridges:
         stats["bridges"] = brg.summary(eng.bridges, d.bridge_settings, say)
     bw = list(getattr(d, "breakline_warnings", None) or [])

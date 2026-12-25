@@ -744,12 +744,20 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   their water and the limiter keeps that water in them; the other patch's cells get equal shares.
   Volume moves cell to cell, so mass is exact.
 - **Links that share a cell.** Several culverts or pumps may draw from one cell. Each keeps its own
-  draw cap, and where their draws on that cell add up to more than it holds, every one of them is
-  scaled by the same factor to what it holds (FV1 and the quadtree FV1, which have no positivity
-  limit: to `culvert_drawcap` of it). A link so cut delivers, and reports as its Q, what it draws. A
-  cell may also take water from one link and give it to another. Up to 16.0.1 the links could deliver
-  water no cell gave: ACC booked it as inflow or lost the pool to NaN, NIT stopped as unstable, the FV
-  solvers reported it as clipped volume. Links that share no cell run as before.
+  draw cap; together they are held to the water the cell really has in the step: what it holds, what
+  its faces, point sources and rain bring it, and what other links deliver to it. Where they ask for
+  more, every one of them is scaled on that cell by the same factor to just that, so no water is
+  made and the cell ends the step at empty at worst; where they do not, the run is what it would be
+  with nothing held. A link so cut delivers, and reports as its Q, what it draws. How much each
+  asked for and was cut is in its entry of the stats' culverts (`shared_asked_m3`,
+  `shared_cut_m3`), and a run where a link lost more than 0.1 % of what it asked for warns in
+  run.json and names it. On FV1 and the quadtree FV1 a `culvert_drawcap` above 0.5 holds a link on
+  its own cells the same way. Who shares what is worked out once, at load, so a step costs what the
+  shared patch cells number, however many links there are. What is left: at a flood front on a dry
+  bed FV1, FV2 and the quadtree FV1 can take more through a cell's own faces than it holds, links or
+  not; the clip fills that, and the stats report it as clipped volume (FV1, the quadtree FV1).
+  Up to 16.0.1 the links could deliver water no cell gave: ACC booked it as inflow or lost the pool
+  to NaN, NIT stopped as unstable, the FV solvers reported it as clipped volume.
 - **Levels one rise out.** Read on the patches themselves the levels include the drawdown at the
   inlet and the mound at the outlet, which the HDS-5 entrance and exit losses already count:
   the flat-channel pool then sits 6-7 cm above the HDS-5 headwater at every cell size. Read one
