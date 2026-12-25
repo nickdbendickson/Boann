@@ -9,6 +9,7 @@
     boann check          which device a run would use here (Apple GPU, shipped CPU build, compiler)
     boann solvers        the solvers and the Runner engine words that pick each
     boann version        Boann's version and each solver's
+    boann DECK.par [--solver ...] [--backend ...] [-v]   the old short form of run (_legacy)
 """
 import argparse
 import importlib
@@ -618,18 +619,30 @@ def _parser():
 
 
 def _legacy(argv):
-    """The old form `boann.py run.par [-backend metal|cpu|opencl] [-v]`: the ACC solver."""
-    rest = argv[1:]
-    backend = "auto"
-    pars = [a for a in rest if a.lower().endswith(".par")]
-    for k, a in enumerate(rest):
-        if a in ("-backend", "--backend") and k + 1 < len(rest):
-            backend = rest[k + 1]
+    """The old form `boann.py run.par [--solver WORD] [-backend auto|metal|cpu|opencl] [-v]`, words
+    in any order: ACC unless --solver names another, quiet unless -v. It takes no other word; one
+    it does not know stops it before the run."""
+    p = argparse.ArgumentParser(prog="boann", add_help=False, allow_abbrev=False,
+                                usage="boann run DECK.par [--solver ...] [--backend ...]")
+    p.add_argument("--solver", "-solver", "-s", default="acc")
+    p.add_argument("--backend", "-backend", "-b", default="auto", type=str.lower,
+                   choices=("auto", "metal", "cpu", "opencl"))
+    p.add_argument("-v", dest="verbose", action="store_true")
+    # the .par is picked from the words argparse leaves, so it can stand anywhere among them
+    args, left = p.parse_known_args(argv[1:])
+    pars = [a for a in left if a.lower().endswith(".par") and not a.startswith("-")]
+    other = [a for a in left if a not in pars]
+    if other:
+        p.error("without a command only DECK.par, --solver, --backend and -v are taken, not: {} "
+                "(use `boann run DECK.par|CASE.toml ...`; `boann run -h` lists its options)".format(
+                    " ".join(other)))
+    if not args.solver.strip():             # an unset shell variable: run() would take it as ACC
+        p.error("--solver names no solver")
     if len(pars) != 1:
-        print("usage: boann run DECK.par [--solver ...] [--backend ...]", file=sys.stderr)
+        p.print_usage(sys.stderr)
         return 2
     try:
-        run(pars[0], "acc", backend, quiet="-v" not in rest)
+        run(pars[0], args.solver, args.backend, quiet=not args.verbose)
     except Exception as e:  # noqa: BLE001  (the old form printed the error and returned 1)
         print("error: {}".format(e), file=sys.stderr)
         return 1

@@ -81,6 +81,98 @@ def test_boann_culvert_reader_refuses_bad_lines():
         shutil.rmtree(d, ignore_errors=True)
 
 
+_FINITE = ("inv_up", "inv_dn", "span", "rise", "br", "tr")
+_BAD_NUMBERS = (
+    [("length", v, "a finite number above 0") for v in ("0", "-5", "nan", "inf")]
+    + [("n", v, "a finite number above 0") for v in ("0", "-0.013", "nan", "inf")]
+    + [("ke", v, "a finite number, 0 or more") for v in ("-0.5", "nan", "inf")]
+    + [("wall", v, "a finite number, 0 or more") for v in ("-0.15", "nan", "inf")]
+    + [(k, v, "a finite number") for k in _FINITE for v in ("nan", "inf", "-inf")])
+_ENDS = ("x_up", "y_up", "x_dn", "y_dn")
+
+
+def _refusal(f, *a, **k):
+    """The message of the CulvertError f raises."""
+    try:
+        f(*a, **k)
+    except cv.CulvertError as e:
+        return str(e)
+    raise AssertionError("accepted: {} {}".format(a, k))
+
+
+def test_boann_culvert_refuses_bad_numbers():
+    """A length or n that is 0, negative or not finite, a negative ke or wall, and any other
+    number that is not finite: a CulvertError with the culvert, the key and the value. They used
+    to end in a ZeroDivisionError or a NaN headwater, or to run."""
+    good = dict(x_up=0.0, y_up=0.0, x_dn=10.0, y_dn=0.0, shape="box", span=2.0, rise=1.0,
+                inv_up=0.0, inv_dn=0.0)
+    bad = _BAD_NUMBERS + [(k, v, "a finite number") for k in _ENDS + ("barrels",)
+                          for v in ("nan", "inf", "-inf")]
+    for key, val, rule in bad:
+        msg = _refusal(cv.Culvert, "c1", **dict(good, **{key: float(val)}))
+        assert msg == "c1: {} must be {}, not {!r}".format(key, rule, float(val)), msg
+    # the limits themselves are fine, and length None is the distance between the ends
+    c = cv.Culvert("c1", ke=0.0, wall=0.0, br=0.0, tr=0.0, length=None, **good)
+    assert c.length == 10.0 and c.ke == 0.0 and c.wall == 0.0
+    assert np.isfinite(c.headwater(3.0, 0.9)[0])
+
+
+def test_boann_culvert_reader_refuses_bad_numbers_with_the_line():
+    """The same values in a culvert file: the message starts with the file and the line. A line
+    without length takes the distance between the ends."""
+    d = tempfile.mkdtemp(prefix="culv_")
+    try:
+        p = os.path.join(d, "run.culvert")
+
+        def write(ends, kv):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("# two culverts\nok 0 9 10 9 shape=box span=2 rise=1 inv_up=0 inv_dn=0\n")
+                f.write("c1 {} {}\n".format(" ".join(ends), " ".join(
+                    "{}={}".format(k, v) for k, v in kv.items())))
+        ends = ["0", "0", "10", "0"]
+        good = dict(shape="box", span="2", rise="1", inv_up="0", inv_dn="0")
+        write(ends, good)
+        assert [c.length for c in cv.read_culverts(p)] == [10.0, 10.0]
+        for key, val, rule in _BAD_NUMBERS:
+            write(ends, dict(good, **{key: val}))
+            msg = _refusal(cv.read_culverts, p)
+            assert msg == "run.culvert line 3: c1: {} must be {}, not {!r}".format(
+                key, rule, float(val)), msg
+        for k, key in enumerate(_ENDS):
+            write(ends[:k] + ["nan"] + ends[k + 1:], good)
+            msg = _refusal(cv.read_culverts, p)
+            assert msg == "run.culvert line 3: c1: {} must be a finite number, not nan".format(
+                key), msg
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_culvert_engines_report_a_bad_number():
+    """ACC, NIT, FV1 and sub-grid FV stop on a deck whose culvert has n=0 with an EngineError that
+    carries the file, the line and the key."""
+    need_cpu_build()
+    from boann.hydro import engine_subfv as es
+
+    def run_subfv(par):
+        return es.run_par(par, backend="cpu", log=_quiet)
+    for run, extra in ((_run, []), (_run_nit, ["subgrid 2"]), (_run_fv, []),
+                       (run_subfv, ["subgrid 2"])):
+        d = tempfile.mkdtemp(prefix="culv_")
+        try:
+            par = cc.u2_box(d, dx=1.0, sim=60.0, extra=extra)
+            with open(os.path.join(d, "run.culvert"), "a", encoding="utf-8") as f:
+                f.write("c2 17.5 6 22.5 6 shape=box span=1 rise=1 inv_up=0.2 inv_dn=0.2 n=0\n")
+            try:
+                run(par)
+            except e9.EngineError as e:
+                assert "run.culvert line 2: c2: n must be a finite number above 0, not 0.0" \
+                    in str(e), str(e)
+            else:
+                raise AssertionError("the run started")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_culvert_box_at_rest_stays_still():
     """Equal water both sides of the wall: no flow, nothing moves, float64 and float32."""
     need_cpu_build()
