@@ -717,9 +717,9 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   [length=end-to-end] [n=0.013] [ke=from inlet] [inlet=box_wingwall_30_75|...] [wall=0.15]
   [br=0] [tr=0] [bm=area|energy]`
   (metres, map coordinates; the ends are just outside the embankment toes; `rise` is the pipe
-  diameter). Every number must be finite, `length` and `n` above 0, `ke` and `wall` 0 or more; any
-  other value stops the run with the file, the line and the key (16.0.1). An empty file changes
-  nothing. Optional .par keys: `culvert_coupling patch|cell`
+  diameter, and a pipe's `span` must equal it, to within 1 %, or the run stops (16.0.2)). Every
+  number must be finite, `length` and `n` above 0, `ke` and `wall` 0 or more; any other value
+  stops the run with the file, the line and the key (16.0.1). An empty file changes nothing. Optional .par keys: `culvert_coupling patch|cell`
   (default patch; cell = one cell each end, for comparison only), `culvert_sense` (m from each
   patch to the cells the levels are read on; default the rise, at least one cell; 0 = the
   patches themselves), `culvert_relax` (s, default 10), `culvert_drawcap` (default 0.5),

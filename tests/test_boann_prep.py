@@ -168,6 +168,43 @@ def test_boann_prep_culverts_guess_the_crossing_and_feed_the_deck():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_boann_prep_a_pipe_with_one_size_is_written_round():
+    """The shared file's writer gives a pipe with one size that size as its diameter, not the
+    box guess for the other, so the deck file made from it is one the engine reads. Two sizes are
+    written as given, and a box still gets the guess for a size it lacks."""
+    from boann.grid import crossings as X
+    from boann.hydro import culvert as CV
+    base = {"name": "c", "barrel_line": [(0.0, 0.0), (10.0, 0.0)], "invert_up_m": 1.0,
+            "invert_dn_m": 0.9}
+    d = tempfile.mkdtemp()
+    try:
+        gj, cf = os.path.join(d, "c.geojson"), os.path.join(d, "c.culvert")
+        for units in ("us", "si"):
+            for shape, sizes, want in (
+                    ("pipe", {"height_m": 0.6}, (0.6, 0.6)),
+                    ("pipe", {"width_m": 1.5}, (1.5, 1.5)),
+                    ("pipe", {}, (0.9, 0.9)),
+                    ("pipe", {"width_m": 1.5, "height_m": 1.5}, (1.5, 1.5)),
+                    ("box", {"height_m": 0.6}, (1.2, 0.6)),
+                    ("box", {"width_m": 1.5}, (1.5, 0.9)),
+                    ("box", {}, (1.2, 0.9))):
+                X.write_geojson(gj, [dict(base, shape=shape, **sizes)], units=units)
+                X.write_culvert_file(cf, X.specs(X.read_geojson(gj)))
+                c = CV.read_culverts(cf)[0]
+                assert c.shape == shape and abs(c.span - want[0]) < 1e-3 and \
+                    abs(c.rise - want[1]) < 1e-3, (units, shape, sizes, c.span, c.rise)
+        X.write_geojson(gj, [dict(base, shape="pipe", width_m=3.0, height_m=1.0)])
+        X.write_culvert_file(cf, X.specs(X.read_geojson(gj)))
+        try:
+            CV.read_culverts(cf)
+        except CV.CulvertError as e:
+            assert "c.culvert line 2: c: a pipe is round" in str(e), str(e)
+        else:
+            raise AssertionError("an unequal pipe was accepted")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_prep_guess_crossings_bbox_skip_finds_the_same_rows():
     from boann.grid import crossings as X
     rng = np.random.default_rng(3)
