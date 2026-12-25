@@ -12,6 +12,7 @@ import tempfile
 
 import numpy as np
 
+from boann.hydro import bc9
 from boann.hydro import breakline as bl
 from boann.hydro import engine_acc9 as e9
 from boann.hydro import engine_accq as eaq
@@ -32,9 +33,11 @@ RUN = {"acc": lambda p, b: e9.run_par(p, backend=b),
        "fvq": lambda p, b: efq.run_par(p, backend=b)}
 
 
-def _run(kind, wall="line", sim=300.0, backend="cpu", weir_c=None, structure=None, col=WALL, **spec):
+def _run(kind, wall="line", sim=300.0, backend="cpu", weir_c=None, structure=None, col=WALL,
+         lines=None, **spec):
     """(stats, final depths, bytes of the grids) of a walled flat basin, bed 10 m, with 4 m of water
-    west of a wall 15 m high: a breakline ("line"), the breach cells' own bed ("dem") or none."""
+    west of a wall 15 m high: a breakline ("line"; lines: the coordinates of others instead), the
+    breach cells' own bed ("dem") or none."""
     d = tempfile.mkdtemp(prefix="brbl_{}_".format(kind))
     try:
         z = np.full((NY, NX), 10.0)
@@ -51,7 +54,7 @@ def _run(kind, wall="line", sim=300.0, backend="cpu", weir_c=None, structure=Non
         if wall == "line":
             x = WALL * DX
             _geojson(os.path.join(d, "l.geojson"), [[x, 0.0, 15.0], [x, NY * DX, 15.0]],
-                     {"name": "levee"})
+                     {"name": "levee"}, lines)
             words.append("breaklinefile l.geojson")
             if weir_c:
                 words.append("breakline_weir_c {}".format(weir_c))
@@ -81,11 +84,11 @@ def _run(kind, wall="line", sim=300.0, backend="cpu", weir_c=None, structure=Non
         shutil.rmtree(d, ignore_errors=True)
 
 
-def _geojson(path, xy, props):
+def _geojson(path, xy, props, lines=None):
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"type": "FeatureCollection", "features": [
             {"type": "Feature", "properties": props,
-             "geometry": {"type": "LineString", "coordinates": xy}}]}, f)
+             "geometry": {"type": "LineString", "coordinates": c}} for c in lines or [xy]]}, f)
 
 
 def _passed(h):
@@ -255,3 +258,109 @@ def test_boann_breach_beside_a_breakline_it_does_not_touch_warns():
     s, _h, _ = _run("acc", sim=50.0, col=WALL + 12)
     if (s["breaklines"].get("warnings") or []) != []:
         raise AssertionError(s["breaklines"])
+
+
+def _notes(stats):
+    return [w for w in stats["breaklines"].get("warnings") or [] if "hold the water back" in w]
+
+
+def _shoulders(gap=2):
+    """A road with a breakline on each shoulder, gap cells apart."""
+    return [[[x * DX, 0.0, 15.0], [x * DX, NY * DX, 15.0]] for x in (WALL, WALL + gap)]
+
+
+def test_boann_breach_behind_a_second_breakline_warns():
+    """Breach cells along one shoulder of a road only: the other shoulder's breakline holds the water,
+    and every engine says so, with the cells to list. With both listed the breach opens and there is
+    no warning (before: no message in either)."""
+    _need_cpu_build()
+    both = [[r, c, (r + 0.5 - NY / 2) * DX] for r in range(1, NY - 1) for c in (WALL, WALL + 1)]
+    for kind in RUN:
+        s, h, _ = _run(kind, lines=_shoulders())
+        if float(h[1:-1, WALL + 2:-1].sum()) * DX * DX > 0.02 * _passed(_run(kind, sim=300.0)[1]):
+            raise AssertionError("{}: the second line did not hold the water".format(kind))
+        said = _notes(s)
+        if len(said) != 1 or "6 breakline face(s)" not in said[0] or "[7, 15] and [7, 16]" not in said[0]:
+            raise AssertionError((kind, said))
+        s, h, _ = _run(kind, lines=_shoulders(), cells=both)
+        if not float(h[1:-1, WALL + 2:-1].sum()) * DX * DX > 1000.0 or _notes(s):
+            raise AssertionError((kind, float(h[1:-1, WALL + 2:-1].sum()), _notes(s)))
+
+
+class _FakeBreach:
+    """What notch_faces reads of a breach: every listed cell cut to 10 m."""
+
+    def __init__(self, cells, shape):
+        self.rows = np.array([r for r, _c in cells])
+        self.cols = np.array([c for _r, c in cells])
+        self.valid = np.ones(shape, bool)
+
+    def final_notch(self):
+        return np.full(len(self.rows), 10.0)
+
+
+def test_boann_breach_second_line_check_leaves_the_cut_line_alone():
+    """The cut line carrying on past the ends of the notch does not warn, straight, at an angle, in
+    steps or bent back round the notch, nor does a line that meets it end on or a second one out of
+    reach; a second line across the way out does, at any angle and on either side."""
+    n = 40
+    g = bc9.Grid(n, n, 10.0, 0.0, 0.0)
+    z = np.zeros((n, n))
+
+    def said(cells, *lines):
+        crest = bl.place([bl.Line("l", [(10.0 * x, 10.0 * (n - y)) for x, y in xy], None, 15.0)
+                          for xy in lines], g, z)
+        notes = []
+        if bl.notch_faces(crest, _FakeBreach(cells, (n, n)), n, None, notes) is None:
+            raise AssertionError("the breach cuts no line")
+        return len(notes)
+
+    col = [(r, 20) for r in range(17, 23)]
+    diag = [(k, k) for k in range(17, 23)]
+    apex = [(r, 20) for r in range(19, 21)]
+    down = [(20, 0), (20, 40)]
+    for cells, lines in ((col, [down]), (diag, [[(0, 0), (40, 40)]]),
+                         (col, [[(18, 0), (20, 20), (23, 40)]]),        # steps through the notch
+                         (diag, [[(13, 0), (27, 40)], [(0, 0), (40, 40)]][1:]),
+                         (apex, [[(20, 0), (20, 21), (22, 21), (22, 0)][:3]]),   # turns off beside it
+                         (apex, [[(30, 5), (20, 20), (30, 35)]]),       # a sharp bend at the notch
+                         (apex, [[(20, 17), (22, 17), (22, 23), (20, 23), (20, 17)]]),   # a ring
+                         (col, [down, [(20, 14), (40, 14)]]),           # another line meets it
+                         (col, [down, [(25, 0), (25, 40)]])):           # 4 cells past the breach's
+        if said(cells, *lines):
+            raise AssertionError(("a false warning", lines))
+    for cells, lines in ((col, [down, [(22, 0), (22, 40)]]), (col, [down, [(18, 0), (18, 40)]]),
+                         (col, [down, [(24, 0), (24, 40)]]), (col, [down, [(24, 0), (20.6, 40)]]),
+                         (diag, [[(0, 0), (40, 40)], [(3, 0), (40, 37)]])):
+        if said(cells, *lines) != 1:
+            raise AssertionError(("no warning", lines))
+
+
+def test_boann_breach_where_a_low_road_took_the_breakline_does_not_warn():
+    """A road on the breakline's faces, its crest the ground, whether along the whole line or only at
+    the notch: the breach is open and nothing warns that a line may hold the water (before: 'no
+    breakline runs along an edge of a breach cell ... 12 face(s) ... may hold the water back')."""
+    _need_cpu_build()
+    x = WALL * DX
+    for y0, y1 in ((0.0, NY * DX), (60.0, 140.0)):
+        road = ([[x, y0], [x, y1]], {"type": "road", "name": "track"})
+        for kind in ("acc", "fv1"):
+            s, h, _ = _run(kind, sim=100.0, structure=road)
+            if not _passed(h) > 1000.0 or _notes(s):
+                raise AssertionError((kind, y0, _passed(h), _notes(s)))
+
+
+def test_boann_breach_at_once_or_with_a_cell_given_twice_runs():
+    """formation_s 0 never uses the start invert, so one below the final invert runs, and so does a
+    breach cell given twice with one offset: each byte for byte the run of the plain file, on every
+    engine (before: both stopped, the first saying the notch would not fall)."""
+    _need_cpu_build()
+    k = dict(formation_s=0.0, sim=50.0)
+    cells = [[r, WALL, (r + 0.5 - NY / 2) * DX] for r in range(1, NY - 1)]
+    for kind in RUN:
+        a = _run(kind, **k)[2]
+        for spec in (dict(invert_start_m=0.0), dict(cells=cells + cells[5:7])):
+            b = _run(kind, **dict(k, **spec))[2]
+            bad = [n for n in a if a[n] != b[n]]
+            if bad:
+                raise AssertionError((kind, spec, bad))

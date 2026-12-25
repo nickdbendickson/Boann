@@ -629,6 +629,7 @@ class Breach:
         self.update_s = float(spec["update_s"])
         self.rows, self.cols, self.offset = rows, cols, offset
         self.pool_mask = pool_mask
+        self.valid = grid.valid
         # 14.13.0: optional level-and-duration start (breach_trigger.py)
         from . import breach_trigger as btr
         try:
@@ -742,7 +743,9 @@ def load_breach(path, grid, solver=None, rain=math.inf):
         raise DeckError("{}: formation_s is negative".format(path))
     if not float(spec["update_s"]) > 0.0:
         raise DeckError("{}: update_s must be positive".format(path))
-    if float(spec["invert_final_m"]) > float(spec["invert_start_m"]):
+    # an instant breach (formation_s 0) goes straight to invert_final_m and never uses invert_start_m
+    if (float(spec["formation_s"]) > 0.0
+            and float(spec["invert_final_m"]) > float(spec["invert_start_m"])):
         raise DeckError("{}: the breach file's invert_final_m is above invert_start_m ({:g} m above "
                         "{:g} m), so the notch would not fall: swap them if they are the wrong way "
                         "round".format(path, float(spec["invert_final_m"]),
@@ -771,11 +774,17 @@ def load_breach(path, grid, solver=None, rain=math.inf):
     if np.any(bad):
         k = int(np.argmax(bad))
         raise DeckError("{}: cell [{}, {}] is a no-data cell".format(path, rows[k], cols[k]))
-    flat, first = np.unique(rows * grid.nx + cols, return_index=True)
-    if flat.size < rows.size:
-        k = int(np.setdiff1d(np.arange(rows.size), first)[0])
-        raise DeckError("{}: breach cell ({}, {}) is listed twice: keep the entry with its right "
-                        "offset_m".format(path, rows[k], cols[k]))
+    _flat, first, back = np.unique(rows * grid.nx + cols, return_index=True, return_inverse=True)
+    if first.size < rows.size:
+        other = first[back.ravel()]                      # each entry's first one for the same cell
+        differ = np.flatnonzero(arr[:, 2] != arr[other, 2])
+        if differ.size:
+            k = int(differ[0])
+            raise DeckError("{}: breach cell ({}, {}) is listed twice, with offset_m {:g} and {:g}: "
+                            "keep the entry with its right offset_m".format(
+                                path, rows[k], cols[k], arr[other[k], 2], arr[k, 2]))
+        first = np.sort(first)                           # the same entry again changes nothing
+        rows, cols, arr = rows[first], cols[first], arr[first]
     mask_path = os.path.join(os.path.dirname(os.path.abspath(path)), str(spec["pool_mask"]))
     head, m = read_asc(mask_path)
     if m.shape != (grid.ny, grid.nx):

@@ -1375,9 +1375,11 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   the top), and a face takes the LOWEST of its points, so a gap in the fill wider than the point
   spacing (a bridge opening, a low spot) stays open. Where two lines share a face the higher crest
   wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
-  past the grid's edge: its crest out there does not touch the faces on the grid. Where the
-  `breaklinedem` has no height (NoData) the crest read before the gap carries on along the line,
-  and with none read before it the line gives no crest there; a line with none at all warns.
+  past the grid's edge or along its border: its crest out there does not touch the faces on the
+  grid. Where the `breaklinedem` has no height (NoData) the crest read before the gap, in the
+  direction the line is drawn, carries on along the line, and the faces before the first crest read
+  are open at ground level; `run.json` warns with the count and place of both, and when a line has
+  no crest at all.
 - **ACC.** The face's flow depth is measured from the crest (`a9_zface`), and a crest face passes
   at most critical flow over a broad crest, q = 1.705 H^1.5 with H the upstream level over the
   crest, drowned past a downstream head of 0.67 H (the bridge deck's weir form; `a9_crest_cap`).
@@ -1420,7 +1422,9 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   lower of the two where both its cells are breach cells). Before the breach starts, and where the
   notch stays above the crest, the line holds. Only faces on an edge of a listed cell are cut, so list
   the cells beside the line; `run.json` warns when the breach touches no line and one within 3 cells
-  of it stands above the finished notch. Faces of a weir, road or gate (`structurefile`) are never cut,
+  of it stands above the finished notch, and when a second line (the other shoulder of a road) stands
+  above it within 3 cells in front of the faces it opens. A line that ends close to the notch, or
+  high ground there, is not weighed, nor is a second line of the `structurefile`. Faces of a weir, road or gate (`structurefile`) are never cut,
   and `run.json` warns when they stand in the notch. The run record's `breaklines.breach` holds the
   number of faces cut and the lowest crest. Before, the bed fell and the crest stayed, so the breach
   stayed shut (tests/test_boann_breach_breakline.py).
@@ -1578,10 +1582,12 @@ structurefile works.geojson
   stage's face flux.
 - **Crest of a weir or road.** As for breaklines; with neither z, `crest_z` nor a `breaklinedem`, the
   model DEM's own ground. A `breaklinedem` the crest comes from is checked as for breaklines (one
-  that misses the grid, or reads as feet, stops). Where it has no height the faces take the nearest
-  crest read along the line, with a warning when that is more than one face from it
-  (`structure_warnings` in the run's stats, and run.json); a line with no readable crest at all, or a `crest_z` or `sill` that is not a finite
-  number, stops.
+  that misses the grid, or reads as feet, stops). Where it has no height between two places where it
+  has, the faces take the crest between those two, linear along the line; where the line runs on past
+  the last crest read (a road leaving the levee the lidar was clipped to) they are at the model
+  ground. Both warn when a face is more than one face from a crest read (`structure_warnings` in the
+  run's stats, and run.json). A line with no readable crest at all stops, and so does a `crest_z` or
+  `sill` that is used and is not a finite number (in a gate a `crest_z` of NaN counts as not given).
 - **Share.** A line drawn at an angle runs along more cell edges than its own length; each face's
   law is scaled by (line length) / (staircase length), and a gate by `width` / staircase length.
 - **Output.** `<resroot>.structure`: each structure's signed Q at every mass row, and for a road

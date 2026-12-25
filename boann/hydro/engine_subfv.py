@@ -280,7 +280,8 @@ class Engine:
                 width = float(par.get("breakline_width", brk.WIDTH_DEFAULT))
                 self.crest = brk.place(brk.read_lines(path("breaklinefile")), cg, zb, src, width,
                                        brk.weir_number(par.get("breakline_weir_c"),
-                                                       "breakline_weir_c"))
+                                                       "breakline_weir_c"),
+                                       ext=brk._extent(d.grid))
         except (cv.CulvertError, stc.StructureError, brg.BridgeError, brk.BreaklineError) as e:
             raise EngineError(str(e))
         except OSError as e:
