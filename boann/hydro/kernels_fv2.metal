@@ -63,6 +63,7 @@ using namespace metal;
 #define MF_S 2u
 #define MF_E 4u
 #define MF_W 8u
+#define MF_PART 16u     // a FREE side is a wall on some of its cells (mf_free_x / mf_free_y)
 
 // words of the state buffer (uint; the float ones are read through a float pointer). Shared with
 // kernels_fv.metal: S_WMAX/S_WNEXT carry the max wave speed. S_STAGE carries the RK stage (0 or 1).
@@ -152,6 +153,16 @@ struct Params {
 // Buffer layout for the FV2 scheme (its own order, 0..29; Params at 30, the last Metal slot).
 // 0..23 match FV1 without the tile buffers, then h0/hu0/hv0/hs, then tseed/ton (see MF_TILE).
 inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
+
+// The FREE sides as row r's W / E edge cell and column c's N / S edge cell see them. A .bci line may
+// make only part of a side FREE; then free_mask has MF_PART and ok goes on past the cells with one
+// byte per row, then one per column: the bits of the sides that are a wall there (fvdeck.shut_bytes).
+inline uint mf_free_x(device const uchar* ok, uint r, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + r] : p.free_mask;
+}
+inline uint mf_free_y(device const uchar* ok, uint c, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + p.ny + c] : p.free_mask;
+}
 
 #define MF_ARGS_FV2 \
     device const float* z B(0), \
@@ -1309,6 +1320,7 @@ kernel void k_faces_fv2(MF_ARGS_FV2) {
 
     if (xon) {                        // x-face at (row r, face column c), 0..nx
         uint f = r * (nx + 1u) + c;
+        uint fm = mf_free_x(ok, r, p);       // this row's FREE sides
         F3 fl;
         fl.h = 0.0f; fl.mn = 0.0f; fl.mt = 0.0f;
         if (c > 0u && c < nx) {       // interior face between l and rr
@@ -1318,10 +1330,10 @@ kernel void k_faces_fv2(MF_ARGS_FV2) {
                 // x-slopes of L and R, computed inline from their own x-neighbours
                 bool hlL = (c > 1u) && ok[l - 1u] != 0;          // L's left neighbour
                 Slp sL = mf_slopes(z, h, hu, hv, l, (c > 1u) ? l - 1u : l, rr, hlL, true,
-                                   c == 1u && (p.free_mask & MF_W) != 0u);
+                                   c == 1u && (fm & MF_W) != 0u);
                 bool hhR = (c + 1u < nx) && ok[rr + 1u] != 0;    // R's right neighbour
                 Slp sR = mf_slopes(z, h, hu, hv, rr, l, (c + 1u < nx) ? rr + 1u : rr, true, hhR,
-                                   c + 1u == nx && (p.free_mask & MF_E) != 0u);
+                                   c + 1u == nx && (fm & MF_E) != 0u);
                 // reconstructed free surface at the shared face: L from its +x edge, R from its -x
                 float etaL = (z[l] + h[l]) + 0.5f * sL.e;
                 float etaR = (z[rr] + h[rr]) - 0.5f * sR.e;
@@ -1407,7 +1419,7 @@ kernel void k_faces_fv2(MF_ARGS_FV2) {
             if (ok[ii] != 0) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + (west ? r : ny + r)] : MF_WL_NONE;
                 uint jn = nx > 1u ? (west ? ii + 1u : ii - 1u) : ii;   // one step inward
-                bool fr = (p.free_mask & (west ? MF_W : MF_E)) != 0u;
+                bool fr = (fm & (west ? MF_W : MF_E)) != 0u;
                 // the edge cell's state at the edge (its slope is 0 but at a FREE edge, so
                 // elsewhere this is the cell's own state, bit for bit)
                 bool hin = nx > 1u && ok[jn] != 0;
@@ -1428,6 +1440,7 @@ kernel void k_faces_fv2(MF_ARGS_FV2) {
 
     if (yon) {                        // y-face at (face row r, col c), 0..ny. Normal = y (south +).
         uint f = r * nx + c;
+        uint fm = mf_free_y(ok, c, p);       // this column's FREE sides
         F3 fl;
         fl.h = 0.0f; fl.mn = 0.0f; fl.mt = 0.0f;
         if (r > 0u && r < ny) {
@@ -1437,10 +1450,10 @@ kernel void k_faces_fv2(MF_ARGS_FV2) {
                 // y-slopes of U and D, computed inline from their own y-neighbours (stride nx)
                 bool hlU = (r > 1u) && ok[u - nx] != 0;          // U's up neighbour
                 Slp sU = mf_slopes(z, h, hu, hv, u, (r > 1u) ? u - nx : u, d, hlU, true,
-                                   r == 1u && (p.free_mask & MF_N) != 0u);
+                                   r == 1u && (fm & MF_N) != 0u);
                 bool hhD = (r + 1u < ny) && ok[d + nx] != 0;     // D's down neighbour
                 Slp sD = mf_slopes(z, h, hu, hv, d, u, (r + 1u < ny) ? d + nx : d, true, hhD,
-                                   r + 1u == ny && (p.free_mask & MF_S) != 0u);
+                                   r + 1u == ny && (fm & MF_S) != 0u);
                 float etaU = (z[u] + h[u]) + 0.5f * sU.e;
                 float etaD = (z[d] + h[d]) - 0.5f * sD.e;
                 float hUe = h[u] + 0.5f * sU.h;   // fv2_bed: reconstructed edge depths and bed
@@ -1518,7 +1531,7 @@ kernel void k_faces_fv2(MF_ARGS_FV2) {
             if (ok[ii] != 0) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + 2u * ny + (north ? c : nx + c)] : MF_WL_NONE;
                 uint jn = ny > 1u ? (north ? ii + nx : ii - nx) : ii;   // one step inward
-                bool fr = (p.free_mask & (north ? MF_N : MF_S)) != 0u;
+                bool fr = (fm & (north ? MF_N : MF_S)) != 0u;
                 bool hin = ny > 1u && ok[jn] != 0;
                 Slp se = north ? mf_slopes(z, h, hu, hv, ii, ii, jn, false, hin, fr)
                                : mf_slopes(z, h, hu, hv, ii, jn, ii, hin, false, fr);
@@ -1584,8 +1597,9 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
     float hW = (c > 0u) ? mf_hstart(h, hs, r, c - 1u, nx, p) : h0c;
     float hE = (c + 1u < nx) ? mf_hstart(h, hs, r, c + 1u, nx, p) : h0c;
     // a FREE edge cell extends its inward slope outward (mf_minmod_e)
-    bool exx = (c == 0u && (p.free_mask & MF_W) != 0u) || (c + 1u == nx && (p.free_mask & MF_E) != 0u);
-    bool exy = (r == 0u && (p.free_mask & MF_N) != 0u) || (r + 1u == ny && (p.free_mask & MF_S) != 0u);
+    uint fmx = mf_free_x(ok, r, p), fmy = mf_free_y(ok, c, p);
+    bool exx = (c == 0u && (fmx & MF_W) != 0u) || (c + 1u == nx && (fmx & MF_E) != 0u);
+    bool exy = (r == 0u && (fmy & MF_N) != 0u) || (r + 1u == ny && (fmy & MF_S) != 0u);
     float sxe_i = mf_sle_d(z, i, (c > 0u) ? i - 1u : i, (c + 1u < nx) ? i + 1u : i, h0c, hW, hE,
                            hlx, hhx, exx);
     bool hly = (r > 0u) && ok[i - nx] != 0;
@@ -1617,7 +1631,7 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
     if (hhx) {                          // east neighbour i+1: its west edge bed
         bool h2 = (c + 2u < nx) && ok[i + 2u] != 0;
         float hEE = (c + 2u < nx) ? mf_hstart(h, hs, r, c + 2u, nx, p) : hE;
-        bool e2 = c + 2u == nx && (p.free_mask & MF_E) != 0u;
+        bool e2 = c + 2u == nx && (fmx & MF_E) != 0u;
         float se = mf_sle_d(z, i + 1u, i, (c + 2u < nx) ? i + 2u : i + 1u, hE, h0c, hEE, true, h2, e2);
         float sh = mf_slh_d(hE, h0c, hEE, true, h2, e2);
         zxR = fmax(zexR, ((z[i + 1u] + hE) - 0.5f * se) - (hE - 0.5f * sh));
@@ -1625,7 +1639,7 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
     if (hlx) {                          // west neighbour i-1: its east edge bed
         bool h2 = (c > 1u) && ok[i - 2u] != 0;
         float hWW = (c > 1u) ? mf_hstart(h, hs, r, c - 2u, nx, p) : hW;
-        bool e2 = c == 1u && (p.free_mask & MF_W) != 0u;
+        bool e2 = c == 1u && (fmx & MF_W) != 0u;
         float se = mf_sle_d(z, i - 1u, (c > 1u) ? i - 2u : i - 1u, i, hW, hWW, h0c, h2, true, e2);
         float sh = mf_slh_d(hW, hWW, h0c, h2, true, e2);
         zxL = fmax(((z[i - 1u] + hW) + 0.5f * se) - (hW + 0.5f * sh), zexL);
@@ -1633,7 +1647,7 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
     if (hhy) {                          // south neighbour i+nx: its north edge bed
         bool h2 = (r + 2u < ny) && ok[i + 2u * nx] != 0;
         float hSS = (r + 2u < ny) ? mf_hstart(h, hs, r + 2u, c, nx, p) : hS;
-        bool e2 = r + 2u == ny && (p.free_mask & MF_S) != 0u;
+        bool e2 = r + 2u == ny && (fmy & MF_S) != 0u;
         float se = mf_sle_d(z, i + nx, i, (r + 2u < ny) ? i + 2u * nx : i + nx, hS, h0c, hSS, true, h2, e2);
         float sh = mf_slh_d(hS, h0c, hSS, true, h2, e2);
         zyD = fmax(zeyD, ((z[i + nx] + hS) - 0.5f * se) - (hS - 0.5f * sh));
@@ -1641,7 +1655,7 @@ kernel void k_cont_fv2(MF_ARGS_FV2) {
     if (hly) {                          // north neighbour i-nx: its south edge bed
         bool h2 = (r > 1u) && ok[i - 2u * nx] != 0;
         float hNN = (r > 1u) ? mf_hstart(h, hs, r - 2u, c, nx, p) : hN;
-        bool e2 = r == 1u && (p.free_mask & MF_N) != 0u;
+        bool e2 = r == 1u && (fmy & MF_N) != 0u;
         float se = mf_sle_d(z, i - nx, (r > 1u) ? i - 2u * nx : i - nx, i, hN, hNN, h0c, h2, true, e2);
         float sh = mf_slh_d(hN, hNN, h0c, h2, true, e2);
         zyU = fmax(((z[i - nx] + hN) + 0.5f * se) - (hN + 0.5f * sh), zeyU);

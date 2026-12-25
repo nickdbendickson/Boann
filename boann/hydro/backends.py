@@ -133,7 +133,7 @@ def _wl_counts(ny, nx, n_src, n_wl):
 
 
 def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                     loss=False, ndep=False, rain=False):
+                     loss=False, ndep=False, rain=False, part=False):
     """[(name, dtype, count)] in the order of kernels_fv.metal's buffer indices 0..27.
     fxs / fys are the normal momentum flux + bed term seen by the face's + side cell (Boann 8.9.0,
     Xia et al. 2017 surface reconstruction: fxhu / fyhv carry the - side's), one float per face;
@@ -143,7 +143,9 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
     culvert block (n_cblock floats) after the series values in ser_q. loss (FV1 rainfall losses,
     Params.rain = 2): n2 carries a second grid, each cell's share of the rain (losses.py). ndep
     (Boann 14.6.0): five more grids, the depth-varying n curves (roughness.kernel_grids). rain
-    (Boann 16.0.0): vmax carries a third grid, what rounding left over of each depth (mf_add)."""
+    (Boann 16.0.0): vmax carries a third grid, what rounding left over of each depth (mf_add). part
+    (a FREE side that is a wall on some of its cells): ok carries one byte per row, then one per
+    column, past the cells (fvdeck.shut_bytes; mf_free_x / mf_free_y)."""
     cells = ny * nx
     ndep_cells = 5 * cells if ndep else 0
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
@@ -154,7 +156,7 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
     f, u = np.float32, np.uint32
     return [("z", f, cells), ("n2", f, cells * (2 if loss else 1) + ndep_cells), ("h", f, cells),
             ("hu", f, cells), ("hv", f, cells), ("src", f, nsrcb), ("hmax", f, cells), ("tmax", f, cells),
-            ("arr", f, cells), ("vmax", f, (3 if rain else 2) * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:2 cells) peak depth x speed; then the leftovers (rain)
+            ("arr", f, cells), ("vmax", f, (3 if rain else 2) * cells), ("ok", np.uint8, cells + (ny + nx if part else 0)),  # vmax: [0:cells) peak speed; [cells:2 cells) peak depth x speed; then the leftovers (rain)
             ("s_cell", u, n_src), ("s_series", u, n_src), ("ser_off", u, n_series + 1),
             ("ser_t", f, n_values), ("ser_q", f, n_values + n_cblock), ("cursor", u, n_series),
             ("st", u, S_WORDS), ("fxh", f, xf), ("fxhu", f, xf), ("fxhv", f, xf),
@@ -164,7 +166,7 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
 
 
 def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                      split=False, loss=False, rain=False):
+                      split=False, loss=False, rain=False, part=False):
     """[(name, dtype, count)] in the order of kernels_fv2.metal's buffer indices 0..29: the FV1
     layout without its tile buffers (0..23), the previous-step state h0/hu0/hv0 and the
     stage-start depth hs, then tseed/ton. Params is bound at 30 (30 buffers + Params = 31 slots,
@@ -177,12 +179,13 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     structure face (kernels_fv2.metal mf_fsplit). loss (rainfall losses, Boann 14.10.0): n2
     carries FV1's second grid, each cell's share of the rain (Params.rain 2). rain (Boann 16.0.0):
     vmax carries a third and a fourth grid, what rounding left over of the depth in h and of the
-    one in h0 (mf_add_rk)."""
+    one in h0 (mf_add_rk). part: ok's rows and columns, as FV1's."""
     cells = ny * nx
     f, u = np.float32, np.uint32
     base = [("vmax", f, (4 if rain else 2) * cells) if b[0] == "vmax" else b
             for b in fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl,
-                                        n_culv_src=n_culv_src, n_cblock=n_cblock, loss=loss)
+                                        n_culv_src=n_culv_src, n_cblock=n_cblock, loss=loss,
+                                        part=part)
             if b[0] not in ("tseed", "ton", "fxs", "fys")]
     nhs = cells + (ny * (nx + 1) + (ny + 1) * nx if split else 0)
     return base + [("h0", f, cells), ("hu0", f, cells), ("hv0", f, cells), ("hs", f, nhs),
@@ -190,7 +193,7 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
 
 
 def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
-                      loss=False, ndep=False, rain=False):
+                      loss=False, ndep=False, rain=False, part=False):
     """[(name, dtype, count)] in the order of kernels_dg2.metal's buffer indices 0..29. The three
     conserved variables (Uh, Uhu, Uhv) and their previous-step RK2 copy (Uh0, Uhu0, Uhv0) are stored
     packed, three modal coefficients per cell (3*cells floats): [3 i + 0] element average, [3 i + 1]
@@ -204,7 +207,7 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     Params.rain = 2): n2 carries a second grid, each cell's share of the rain, as FV1's. ndep
     (Boann 14.6.0): five more grids after those, the depth-varying n curves
     (roughness.kernel_grids). rain (Boann 16.0.0): vmax carries FV2's two grids of leftovers, of
-    the averages in Uh and Uh0."""
+    the averages in Uh and Uh0. part: ok's rows and columns, as FV1's."""
     cells = ny * nx
     nsrcb, n_src = _wl_counts(ny, nx, n_src, n_wl)
     if n_culv_src:
@@ -216,7 +219,7 @@ def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     return [("z", f, cells), ("n2", f, cells * n2_grids), ("Uh", f, 3 * cells),
             ("Uhu", f, 3 * cells),
             ("Uhv", f, 3 * cells), ("src", f, nsrcb), ("hmax", f, cells), ("tmax", f, cells),
-            ("arr", f, cells), ("vmax", f, (4 if rain else 2) * cells), ("ok", np.uint8, cells),  # vmax: [0:cells) peak speed; [cells:2 cells) peak depth x speed; then the leftovers (rain)
+            ("arr", f, cells), ("vmax", f, (4 if rain else 2) * cells), ("ok", np.uint8, cells + (ny + nx if part else 0)),  # vmax: [0:cells) peak speed; [cells:2 cells) peak depth x speed; then the leftovers (rain)
             ("s_cell", u, n_src), ("s_series", u, n_src), ("ser_off", u, n_series + 1),
             ("ser_t", f, n_values), ("ser_q", f, n_values + n_cblock), ("cursor", u, n_series),
             ("st", u, S_WORDS), ("fxh", f, xf), ("fxhu", f, xf), ("fxhv", f, xf),

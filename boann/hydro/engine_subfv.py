@@ -98,6 +98,12 @@ class Engine:
         okc = vpad.reshape(nyc, r, nxc, r).any(axis=(1, 3))
         self.okc = okc
         zfx, nf2x, zfy, nf2y = sg.all_faces(t)
+        # a side that is FREE on some cells only: the others' sub-edges stand as high as a NoData
+        # cell's do (hi), so the coarse edge face passes water over its FREE sub-edges alone
+        for side, shut in mfe.shut_cells(d).items():
+            prof = {"W": zfx[:, 0], "E": zfx[:, nxc], "N": zfy[0], "S": zfy[nyc]}[side]
+            for k in np.flatnonzero(shut):
+                prof[k // r, k % r] = hi
         # culverts, pumps, bridges, breaklines and weirs / roads / gates on the coarse grid
         self.notes = []
         self._place(d, t, okc)

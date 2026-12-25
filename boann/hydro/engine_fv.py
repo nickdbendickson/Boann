@@ -50,7 +50,6 @@ SKIP_CHUNK_DG2 = 4
 EngineError = bl.EngineError
 Cancelled = bl.Cancelled
 
-_FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
 # state words (kernels_fv.metal): S_WMAX carries the max wave speed, not the max depth
 S_T, S_DT, S_WMAX, S_WNEXT, S_VIN, S_VOUT, S_CLIP, S_STEPS, S_MINDT = range(9)
 S_RMIN, S_RMAX, S_CMIN, S_CMAX, S_QIN, S_QOUT, S_LASTDT = range(9, 16)
@@ -124,6 +123,9 @@ class Engine:
         kw = {"loss": True} if self.loss else {}
         if mfe.rains(d):
             kw["rain"] = True      # vmax: what rounding leaves over of each depth (mf_add)
+        shut = mfe.shut_bytes(d)
+        if shut.any():
+            kw["part"] = True      # ok: the wall cells of a side that is FREE in part
         if is_fv2 and bblock.size:
             kw["split"] = True     # FV2: the bridge / structure faces' + side surplus (hs)
         # depth-varying n (roughness.py, Boann 14.6.0): five curve grids after n2's (k_ndep_*)
@@ -156,7 +158,8 @@ class Engine:
             a["Uh"][0::3] = d.h0.ravel()
         else:
             a["h"][:] = d.h0.ravel()
-        a["ok"][:] = d.valid.ravel()
+        a["ok"][:ny * nx] = d.valid.ravel()
+        a["ok"][ny * nx:] = shut[:a["ok"].size - ny * nx]
         a["hmax"][:] = 0.0
         a["tmax"][:] = NODATA
         a["arr"][:] = NODATA
@@ -203,7 +206,7 @@ class Engine:
                           else None)
         p = self.p = be.Params()
         p.nx, p.ny = nx, ny
-        p.free_mask = sum(_FREE_BITS[e] for e in d.free)
+        p.free_mask = mfe.free_mask(d)
         p.n_src, p.n_series = len(d.src_cells), len(d.series)
         p.n_wl = len(mfe.wl_faces(d))
         p.n_culv = len(self.culverts)
@@ -241,7 +244,7 @@ class Engine:
                     # redraw (MF_OK_BREACH = bit 7 of ok, unused by every kernel); a breach cell dry
                     # or sub-threshold at a redraw would otherwise sit first order through the chunk.
                     br, bc = np.asarray(self.breach_rc[0], int), np.asarray(self.breach_rc[1], int)
-                    a["ok"].reshape(ny, nx)[br, bc] |= np.uint8(128)
+                    a["ok"][:ny * nx].reshape(ny, nx)[br, bc] |= np.uint8(128)
             if getattr(d, "visc", None) is not None:
                 p.visc3d, p.visc2d = d.visc          # Boann 14.6.0 Wu eddy viscosity
         self.win = self._window_from(hgrid > 0)

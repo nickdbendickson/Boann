@@ -19,6 +19,11 @@ It reads a `.par` deck (`.par`, `.dem.asc`, `.bci`, `.bdy`, optional `.n.asc`, `
 `.inittm`, `.maxtm`, `.mxe`, `-NNNN.wd`) plus `.mass`, `.discharge` and, only when a breach file is
 set, `.bed` and `.pool`.
 
+A `.bci` edge line opens the edge cells whose centres it covers and no others; the rest of the side
+is a wall. (FV1, FV2, DG2, the quadtree FV1 and sub-grid FV opened a whole side for one FREE cell up
+to 16.0.1.) The quadtree keeps the cells at the ends of an opening fine; sub-grid FV closes the
+others' share of a coarse edge face; NIT goes by the centres of its coarse cells.
+
 On a Mac with a Metal GPU it runs there. On Windows with an Intel Arc, ACC, FV1, FV2, DG2 and
 sub-grid FV run on the Arc through OpenCL (Boann 14.19.0). Everything else runs on the CPU build of
 the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU runs when asked for.

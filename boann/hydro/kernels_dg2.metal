@@ -81,6 +81,7 @@ using namespace metal;
 #define MF_S 2u
 #define MF_E 4u
 #define MF_W 8u
+#define MF_PART 16u     // a FREE side is a wall on some of its cells (mf_free_x / mf_free_y)
 
 // words of the state buffer (shared with kernels_fv2.metal)
 #define S_T 0
@@ -176,6 +177,16 @@ struct Params {
 // normal-momentum flux folded in. tseed and ton are the dry-tile skip (one uint per tile). 30
 // buffers plus Params fill Metal's 31-slot cap.
 inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
+
+// The FREE sides as row r's W / E edge cell and column c's N / S edge cell see them. A .bci line may
+// make only part of a side FREE; then free_mask has MF_PART and ok goes on past the cells with one
+// byte per row, then one per column: the bits of the sides that are a wall there (fvdeck.shut_bytes).
+inline uint mf_free_x(device const uchar* ok, uint r, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + r] : p.free_mask;
+}
+inline uint mf_free_y(device const uchar* ok, uint c, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + p.ny + c] : p.free_mask;
+}
 
 #define MF_ARGS_DG2 \
     device const float* z B(0), \
@@ -1639,6 +1650,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
 
     if (xon) {                        // x-face at (row r, face column c), 0..nx
         uint f = r * (nx + 1u) + c;
+        uint fm = mf_free_x(ok, r, p);       // this row's FREE sides
         uint xfn = mf_fs_x(p);
         mf_fs_zero(fs, 0u, xfn, f);
         F3 fl;
@@ -1692,7 +1704,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                     fs[2u * xfn + f] = sc.bL; fs[3u * xfn + f] = sc.bR;
                 } else {
                     // face depths from the surface reconstruction of the two modal edge depths
-                    DS q = mf_dg2_srm_x(z, Uh, Uhu, Uhv, ok, l, c - 1u, nx, p.free_mask, g);
+                    DS q = mf_dg2_srm_x(z, Uh, Uhu, Uhv, ok, l, c - 1u, nx, fm, g);
                     mf_fs(fs, 0u, xfn, f, q, g);
                     hLs = q.s.sL;
                     hRs = q.s.sR;
@@ -1734,7 +1746,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + (west ? r : ny + r)] : MF_WL_NONE;
                 float hi = Uh[3u * ii];
                 uint jn = nx > 1u ? (west ? ii + 1u : ii - 1u) : ii;   // one step inward
-                bool fr = (p.free_mask & (west ? MF_W : MF_E)) != 0u;
+                bool fr = (fm & (west ? MF_W : MF_E)) != 0u;
                 if (fr && !(lev > MF_WL_CUT) && hi > MF_HVEL) {
                     float fac = west ? -MF_SQ3 : MF_SQ3;
                     float se = mf_sx(Uh, ii, hi);
@@ -1765,6 +1777,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
 
     if (yon) {                        // y-face at (face row r, col c), 0..ny. Normal = y (south +).
         uint f = r * nx + c;
+        uint fm = mf_free_y(ok, c, p);       // this column's FREE sides
         uint yb = 4u * mf_fs_x(p), yfn = mf_fs_y(p);
         mf_fs_zero(fs, yb, yfn, f);
         F3 fl;
@@ -1814,7 +1827,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                     fs[yb + f] = sc.bL;          fs[yb + yfn + f] = sc.bR;
                     fs[yb + 2u * yfn + f] = sc.bL; fs[yb + 3u * yfn + f] = sc.bR;
                 } else {
-                    DS q = mf_dg2_srm_y(z, Uh, Uhu, Uhv, ok, u, r - 1u, nx, ny, p.free_mask, g);
+                    DS q = mf_dg2_srm_y(z, Uh, Uhu, Uhv, ok, u, r - 1u, nx, ny, fm, g);
                     mf_fs(fs, yb, yfn, f, q, g);
                     hUs = q.s.sL;
                     hDs = q.s.sR;
@@ -1854,7 +1867,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + 2u * ny + (north ? c : nx + c)] : MF_WL_NONE;
                 float hi = Uh[3u * ii];
                 uint jn = ny > 1u ? (north ? ii + nx : ii - nx) : ii;   // one step inward
-                bool fr = (p.free_mask & (north ? MF_N : MF_S)) != 0u;
+                bool fr = (fm & (north ? MF_N : MF_S)) != 0u;
                 if (fr && !(lev > MF_WL_CUT) && hi > MF_HVEL) {
                     float fac = north ? -MF_SQ3 : MF_SQ3;
                     float se = mf_sy(Uh, ii, hi);
