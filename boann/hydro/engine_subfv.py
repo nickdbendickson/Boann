@@ -501,6 +501,8 @@ def _run(d, bk, progress, cancel, say):
         peaks = [max([abs(rw[1][k]) for rw in struct_rows] or [0.0])
                  for k in range(len(eng.structures.rows))]
         stats["structures"] = stc.summary(eng.structures, peaks, say)
+        if eng.structures.warnings:
+            stats["structure_warnings"] = list(eng.structures.warnings)     # run.json
     # breaklines: the crest faces on the coarse grid (their rise over the coarse cells' lowest
     # sub-cells); breakline.load's warnings from the deck go into the run record, as on the other
     # engines

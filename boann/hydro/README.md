@@ -1333,7 +1333,10 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   ground across a `breakline_width` transect (a line drawn a few metres off the crest still finds
   the top), and a face takes the LOWEST of its points, so a gap in the fill wider than the point
   spacing (a bridge opening, a low spot) stays open. Where two lines share a face the higher crest
-  wins. A face whose crest is not above both cells changes nothing and is dropped.
+  wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
+  past the grid's edge: its crest out there does not touch the faces on the grid. Where the
+  `breaklinedem` has no height (NoData) the crest read before the gap carries on along the line;
+  with none read before it the line gives no crest there, and warns.
 - **ACC.** The face's flow depth is measured from the crest (`a9_zface`), and a crest face passes
   at most critical flow over a broad crest, q = 1.705 H^1.5 with H the upstream level over the
   crest, drowned past a downstream head of 0.67 H (the bridge deck's weir form; `a9_crest_cap`).
@@ -1523,6 +1526,12 @@ structurefile works.geojson
   drowned within 0.8 % of the law, submerged gate within 0.3 %, a closed gate holds, the pump
   stops at its off level, still water over a crest stays still. The `.structure` Q is the last
   stage's face flux.
+- **Crest of a weir or road.** As for breaklines; with neither z, `crest_z` nor a `breaklinedem`, the
+  model DEM's own ground. A `breaklinedem` the crest comes from is checked as for breaklines (one
+  that misses the grid, or reads as feet, stops). Where it has no height the faces take the nearest
+  crest read along the line, with a warning when that is more than one face from it
+  (`structure_warnings` in the run's stats, and run.json); a line with no readable crest at all, or a `crest_z` or `sill` that is not a finite
+  number, stops.
 - **Share.** A line drawn at an angle runs along more cell edges than its own length; each face's
   law is scaled by (line length) / (staircase length), and a gate by `width` / staircase length.
 - **Output.** `<resroot>.structure`: each structure's signed Q at every mass row, and for a road

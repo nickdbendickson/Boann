@@ -811,6 +811,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         peaks = [max([abs(r[1][k]) for r in struct_rows] or [0.0])
                  for k in range(len(eng.structures.rows))]
         stats["structures"] = stc.summary(eng.structures, peaks, say)
+        if eng.structures.warnings:
+            stats["structure_warnings"] = list(eng.structures.warnings)     # run.json
     bw = list(getattr(eng.d, "breakline_warnings", None) or [])
     if getattr(eng, "crest", None) or bw:
         stats["breaklines"] = brk.summary(getattr(eng, "crest", None) or {}, eng.d.z, eng.d.nx,
