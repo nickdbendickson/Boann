@@ -750,6 +750,10 @@ def _run(d, bk, progress, cancel, say):
     pool = bc9.PoolLog(d.breach.pool_mask, d.dx) if (d.breach is not None and
                                                     d.breach.pool_mask.any()) else None
 
+    # the bed now, for the product samples: the host's own copy, as looking the grid up on a GPU
+    # with its own memory would send it back up before the next batch
+    bed = np.array(d.z, np.float64) if d.breach is not None else None
+
     def apply_bed(t):
         z = eng.grid("z")
         zz = np.array(z, np.float64)
@@ -759,6 +763,8 @@ def _run(d, bk, progress, cancel, say):
         n = d.breach.apply(zz, t)
         if n:
             z[...] = zz
+            r, c = d.breach.rows, d.breach.cols
+            bed[r, c] = z[r, c]                  # as the engine holds it (float32 on a GPU)
         if pool is not None:
             qx, qy = eng.faces()
             pool.record(t, h_now(), np.asarray(qx, np.float64), np.asarray(qy, np.float64))
@@ -777,7 +783,7 @@ def _run(d, bk, progress, cancel, say):
         h = h_now()
         qx, qy = eng.faces()
         u, v = tracker.cell_velocity(qx, qy, h)
-        trk.sample(t, h, u, v, faces=(qx, qy))
+        trk.sample(t, h, u, v, faces=(qx, qy), z=bed)
 
     # the batch halts for each product sample due on its way (run_steps)
     halts = dict(due=lambda: trk.next_t, sample=track) if trk is not None else {}

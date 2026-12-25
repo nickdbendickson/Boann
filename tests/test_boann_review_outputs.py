@@ -86,3 +86,113 @@ def test_boann_downscale_command_writes_no_data_outside_and_says_so():
         assert "does not lie on the coarse grid" in err.getvalue() and not os.path.exists(p("no.asc"))
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# --- #10: the bed under the sampled water surface ----------------------------------------------
+
+def _breach_run(solver, backend):
+    """A pool behind a 2 m ridge that is cut to the ground in 20 s; the ridge's middle is a gauge."""
+    from test_boann_terrain_breach import _ridge_deck, _spec, _write_breach
+    d = tempfile.mkdtemp(prefix="boann_trk_bed_")
+    try:
+        z, cells, pool = _ridge_deck(d, sim_s=90.0, h0=1.5)
+        par = _write_breach(d, _spec(cells), pool)
+        with open(os.path.join(d, "pts.csv"), "w") as f:
+            f.write("crest,85,55\npool,55,55\n")                 # cells (6, 8) and (6, 5)
+        with open(par, "a") as f:
+            f.write("pointfile pts.csv\nsampleint 5\nncint 5\n")
+        cli.run(par, solver=solver, backend=backend, quiet=True, products="csv,nc")
+        r = os.path.join(d, "results")
+        pt = np.genfromtxt(os.path.join(r, "run_points.csv"), delimiter=",", names=True)
+        bed = read_asc(os.path.join(r, "run.bed"))
+        with open(os.path.join(r, "run_results.nc"), "rb") as f:
+            nc = f.read()
+        return z, pt, bed, nc
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _bed_under(solver, backend):
+    z, pt, bed, nc = _breach_run(solver, backend)
+    who = (solver, backend)
+    assert z[6, 8] == 12.0 and abs(bed[6, 8] - 10.0) < 1e-3, who
+    wet = np.isfinite(pt["crest_wse_m"])
+    assert wet.sum() >= 5 and pt["crest_depth_m"][-1] > 0.1, (who, pt["crest_depth_m"])
+    under = (pt["crest_wse_m"] - pt["crest_depth_m"])
+    late = wet & (pt["time_s"] > 21.0)                      # the notch is done at 20 s
+    assert late.sum() >= 4 and np.abs(under[late] - 10.0).max() < 2e-3, (
+        "{}: the water surface at the cut crest stands on a bed of {:.3f} m, and it is 10 m".format(
+            who, under[late][np.abs(under[late] - 10.0).argmax()]))
+    # downstream of a pool that never held 12 m the surface cannot be over it
+    assert np.nanmax(pt["crest_wse_m"]) < 11.6, (who, np.nanmax(pt["crest_wse_m"]))
+    ok = np.isfinite(pt["pool_wse_m"])
+    assert np.abs((pt["pool_wse_m"] - pt["pool_depth_m"])[ok] - 10.0).max() < 2e-3, who
+    try:
+        from scipy.io import netcdf_file
+    except Exception:                                                        # noqa: BLE001
+        return
+    with netcdf_file(io.BytesIO(nc), "r", mmap=False) as f:
+        t = f.variables["time"][:].copy()
+        h = f.variables["depth"][:].astype(np.float64)
+        w = f.variables["wse"][:].astype(np.float64)
+        n = 0
+        for k in np.flatnonzero(t * (3600.0 if t.max() < 1.0 else 1.0) > 21.0):
+            m = (h[k] > 0.01) & (w[k] > -9000.0)
+            n += int(m[:, 8].sum())
+            assert np.abs(w[k] - h[k] - bed)[m].max() < 2e-3, (who, float(t[k]))
+        assert n >= 20, (who, n)
+        m0 = (h[0] > 0.01)
+        assert m0.any() and np.abs(w[0] - h[0] - z)[m0].max() < 2e-3, who
+
+
+def test_boann_sampled_water_surface_stands_on_the_breached_bed():
+    need_cpu_build()
+    for solver, backend in (("acc", "cpu"), ("acc", "cpu32"), ("fv", "cpu"), ("fv2", "cpu"),
+                            ("dg2", "cpu")):
+        _bed_under(solver, backend)
+
+
+def test_boann_sampled_water_surface_stands_on_the_breached_bed_through_opencl():
+    from test_boann_acc9 import _need_opencl
+    from test_boann_terrain_breach import _env
+    need_cpu_build()
+    _need_opencl()
+    for zero_copy in ("0", None):
+        with _env(DAMSAFETY_MF_CL_ZEROCOPY=zero_copy):
+            for solver in ("acc", "fv", "fv2", "dg2"):
+                _bed_under(solver, "opencl")
+
+
+def test_boann_breached_bed_samples_send_no_grid_to_the_gpu():
+    """Looking the bed up in the engine's arrays would copy it back up before the next batch on a GPU
+    with its own memory: the samples read the host's copy instead."""
+    from boann.hydro import acc9_backend as ab
+    from boann.hydro import tracker as tk
+    need_cpu_build()
+    seen, real_make, real_sample = [], ab.make, tk.Tracker.sample
+
+    class Spy(dict):
+        def __getitem__(self, k):
+            seen.append(k)
+            return dict.__getitem__(self, k)
+
+    def make(*a, **k):
+        bk = real_make(*a, **k)
+        inner, alloc = bk.inner, bk.inner.allocate
+        inner.allocate = lambda lay: _spied(inner, alloc(lay))
+        return bk
+
+    def _spied(inner, arrays):
+        inner.arrays = Spy(arrays)
+        return inner.arrays
+
+    def sample(self, t, *a, **k):
+        # the engine looks up what a sample takes just before it: h, qx and qy
+        assert sorted(seen[-3:]) == ["h", "qx", "qy"], seen[-6:]
+        return real_sample(self, t, *a, **k)
+    try:
+        ab.make, tk.Tracker.sample = make, sample
+        _bed_under("acc", "cpu")
+    finally:
+        ab.make, tk.Tracker.sample = real_make, real_sample
+    assert "z" in seen and seen.count("h") > 5

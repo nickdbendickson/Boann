@@ -544,7 +544,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             # hv is positive toward increasing row (south); v is north
             trk.sample(tt, h, np.where(wet, hu / hs, 0.0), np.where(wet, -hv / hs, 0.0),
                        faces=(np.asarray(a["fxh"], np.float64).reshape(ny, nx + 1),
-                              np.asarray(a["fyh"], np.float64).reshape(ny + 1, nx)))
+                              np.asarray(a["fyh"], np.float64).reshape(ny + 1, nx)),
+                       z=br.final_bed() if br is not None else None)       # the bed as it is now
 
         if trk is not None and not resumed:
             track(0.0)
