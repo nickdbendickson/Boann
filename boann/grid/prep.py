@@ -264,7 +264,8 @@ def _culverts(specs, ox=0.0, oy=0.0, h=1.0):
 def cmd_deck(a, say):
     sp = X.specs(X.read_geojson(a.geojson))
     try:
-        _culverts(sp)                     # a deck the run would refuse is not written
+        # a deck the run would refuse is not written: checked as write_culvert_file rounds it
+        _culverts([dict(s, **{k: round(s[k], 4) for k in ("span", "rise", "n")}) for s in sp])
     except ValueError as e:
         raise ValueError("{}: {}".format(os.path.basename(a.geojson), e))
     X.write_culvert_file(a.out, sp, a.origin[0], a.origin[1])

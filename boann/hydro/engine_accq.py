@@ -51,6 +51,7 @@ from . import breakline as bl
 from . import bridge as br
 from . import culvert as cv
 from . import deckio as dio
+from . import precision as pr
 from . import engine_acc9 as e9
 from . import fvdeck
 from . import qtbuild
@@ -571,7 +572,7 @@ class Engine:
 
 
 def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", levels=None,
-            tile=None):
+            tile=None, precision=None):
     """Run a deck with the quadtree ACC; returns the stats dict. backend: auto, cpu (float64),
     cpu32, metal, opencl. levels / tile: a tile level map in place of the deck's (tests)."""
     def say(msg):
@@ -588,7 +589,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
         if w in d.par:
             say("'{}' is not run on the quadtree ACC yet (ignored).".format(w))
     try:
-        bk = ab.make(backend, log=say, quadtree=True)
+        bk = ab.make(backend, log=say, quadtree=True, prec=pr.wanted(precision, d.par))
     except Exception as e:  # noqa: BLE001 - backend errors carry their own message
         raise EngineError(str(e))
     try:
@@ -808,6 +809,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     v_end = eng.volume()
     stats = {
         "engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
+        "precision": pr.name(bk.real),
         "scheme": "accq", "cells": d.ny * d.nx, "leaf_cells": nc, "steps": tot["steps"],
         "sim_time_s": d.sim_time, "wall_s": round(time.time() - t_wall, 3), "cfl": d.alpha,
         "theta": d.theta, "initial_volume_m3": v_start, "final_volume_m3": v_end,
@@ -817,7 +819,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         - tot["ret"] + tot["runon"],
         "quadtree": dict(m.stats(), block_map=blocks, **eng.mesh_notes),
         "dry_skip": eng.skip_stats(),
-        "outflow_rounding_m3": e9.outflow_rounding(d, bk.kind, d.sim_time),
+        "outflow_rounding_m3": e9.outflow_rounding(d, bk.kind, d.sim_time, bk.real),
     }
     if lo is not None:
         dio._write_asc(root + ".infil", np.where(d.valid, lo.lost, NODATA), d.xll, d.yll, d.dx,

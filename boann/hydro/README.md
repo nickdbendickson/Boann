@@ -25,6 +25,25 @@ the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU run
 `--backend` or `DAMSAFETY_MF_BACKEND=metal|opencl|cpu` forces one: `cpu` brings back the
 float64 ACC, which can differ by more than round-off where ACC rings at a wet-dry front (theta 1).
 
+`--precision single|double` (Boann 16.1.0; `precision` in the deck, `DAMSAFETY_MF_PRECISION`) sets the
+numbers any solver computes in, on the CPU or a GPU:
+
+| Solver | CPU, `auto` | GPU, `auto` | `single` | `double` |
+|---|---|---|---|---|
+| `acc`, `accq`, `nit` | double | single | CPU, Metal, OpenCL | CPU, OpenCL |
+| `fv`, `fv2`, `dg2`, `fvq`, `subfv` | single | single | CPU, Metal, OpenCL | CPU, OpenCL |
+
+Single is right for most flood maps. Double is for a small inflow or light rain on deep water, for a
+mass balance that must close, and for checking whether a result depends on rounding. It needs an OpenCL
+GPU with double precision (`boann check` says which has it); no Apple GPU has, so there `--backend metal`
+stops and `auto` runs the CPU build. On Windows `auto` keeps to the Intel Arc in double as in single. A run never falls back to single by itself, and `run.json` records
+what ran.
+
+What double costs, on a valley of 1.1 million cells: next to nothing on the CPU (ACC 1.09, FV2 0.96, DG2 1.02
+times the single run). On an Intel Arc 140T: ACC 1.25, `accq` 1.4, FV1 1.7,
+`fvq` 1.9, NIT 2.1, sub-grid FV 3.0, FV2 3.6 and DG2 3.7 times, and its kernels take about twice as long to
+compile. (Measured with other programs running: take them as a guide.)
+
 ## Files
 
 | File | What it is |
@@ -33,6 +52,7 @@ float64 ACC, which can differ by more than round-off where ACC rings at a wet-dr
 | `kernels_fv.metal` | The shock-capturing HLLC finite-volume scheme (FV1/FV2/DG2), as Metal kernels. |
 | `mf_shim.h`, `cpu_kernels_fv.cpp` | The CPU build of `kernels_fv.metal`, compiled as C++, and the fast ASCII grid writer. |
 | `backends.py` | `MetalBackend` / `CpuBackend`, parameterised by a `Spec`: one Metal/`ctypes` and one C++ build path. |
+| `precision.py` | `--precision`: the words, and the double text of the finite-volume kernels, made from their float source. |
 | `fvdeck.py` | The FV family's deck (boundaries through `bc9.py`) and the terrain breach. |
 | `breach_trigger.py` | The breach file's optional level-and-duration start (`trigger_level_m`, `trigger_duration_s`), shared by every solver that cuts the notch. |
 | `engine_fv.py`, `engine_fv2.py`, `engine_dg2.py`, `engine_subfv.py`, `engine_nit.py` | The FV1/FV2/DG2, sub-grid FV and NIT drivers: the same deck and result files. |
@@ -61,6 +81,7 @@ compile smoke so a PATH stub without headers is skipped); it is compiled once in
 ```
 python3 boann.py run DECK.par [--solver acc|accq|fv|fv2|fvq|dg2|subfv|nit]
                               [--backend auto|metal|cpu|opencl]
+                              [--precision auto|single|double]
                               [--no-limiter] [--progress] [--quiet] [--stats-json stats.json]
                               [--profile]
 python3 boann.py run CASE.toml [--solver ...] [--backend ...]   # a TOML case (Boann 10.1.0)
@@ -135,8 +156,8 @@ value holds up to that time and the last from then on. Every solver ends a time 
 
 ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
 read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
-to half a step of the change. On dry ground a step is `initial_tstep` long (shorter on FV2 and DG2
-where a point inflow enters it, 15.0.1): a 10 minute storm in
+to half a step of the change. On dry ground a step is `initial_tstep` long (shorter where a point
+inflow enters it: FV2 and DG2 from 15.0.1, the others from 16.0.2): a 10 minute storm in
 one-minute rain data lost 4 % of its rain with `initial_tstep` 60, 1.6 to 1.9 % with 30, and 0.2 % or
 less with the default 10. Give these solvers an `initial_tstep` well under the spacing of the data,
 and write a sudden change as two knots at one time. They land on both knots of a lone jump written
@@ -717,7 +738,7 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   [length=end-to-end] [n=0.013] [ke=from inlet] [inlet=box_wingwall_30_75|...] [wall=0.15]
   [br=0] [tr=0] [bm=area|energy]`
   (metres, map coordinates; the ends are just outside the embankment toes; `rise` is the pipe
-  diameter, and a pipe's `span` must equal it, to within 1 %, or the run stops (16.0.2)). Every
+  diameter, and a pipe's `span` must equal it, to within 1 %, or the run stops (16.1.1)). Every
   number must be finite, `length` and `n` above 0, `ke` and `wall` 0 or more; any other value
   stops the run with the file, the line and the key (16.0.1). An empty file changes nothing.
   Optional .par keys: `culvert_coupling patch|cell`
@@ -1000,7 +1021,7 @@ deck's `.culvert` file and the engine stay in metres.
   metres as above), source, surveyed, note, units): edit it, then hand the same file to every engine.
 - `boann prep deck CULVERTS.geojson OUT.culvert [--origin X0 Y0]`: that file as the deck's
   `culvertfile`, coordinates shifted by the deck's origin. A culvert the run would refuse stops it
-  with the reason, and no file is written (16.0.2).
+  with the reason, and no file is written (16.1.1).
 - `boann prep check CULVERTS DEM [--origin X0 Y0]`: what a culvert file (.geojson or
   .culvert) would hit before a run: an end off the grid, no cell under the soffit, inlet and
   outlet patches that overlap or two culverts sharing cells (errors, exit 1), and an invert
@@ -1800,13 +1821,23 @@ forward Euler in time:
   unlimited DG2's float32 slope noise, as before.
 - `dt = min(initial_tstep, cfl · dx / max_cell(|u|+c, |v|+c))`, `cfl` capped at 0.45 (the 2-D
   explicit stability limit), computed on the GPU every step. That is the speed of the water already
-  there. On FV2 and DG2 (15.0.1), where a point source would more than double the depth of its cell
-  in the step, the wave speed of the depth it reaches counts too (`mf_src_dt`): the first step of an
-  inflow on dry ground used to be `initial_tstep` long whatever the inflow, and the depth clip made
-  water (`test_boann_first_step.py`). FV1, `fvq` and sub-grid FV keep the old step. They make no
-  water, but a large inflow that starts at once can leave too high a peak in its own cell (22 m for
-  5.3 m in that test's case at `initial_tstep` 10); a short `initial_tstep` avoids it. FREE edges let
-  water out only, and
+  there. Where a point source would more than double the depth of its cell in the step, the wave
+  speed of the depth it reaches counts too (`mf_src_dt`; FV2 and DG2 from 15.0.1, FV1, `fvq` and
+  sub-grid FV from 16.0.2): the first step of an inflow on dry ground used to be `initial_tstep`
+  long whatever the inflow. The peak in the source cell was then too high (22 m for 5.3 m on FV1 in
+  `test_boann_first_step.py`'s case at `initial_tstep` 10), and the depth clip could make water: on
+  FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` less, and most where it then fell at
+  once. Where the source cell is on a FREE edge whose ground falls outward, FV1 and `fvq` count the
+  outflow speed too, also after the inflow stops (several times the steps on a steep edge); on FV2
+  and DG2 keep a point inflow a cell or more inside such an edge, or they can make water there.
+  Sub-grid FV
+  takes the rule by volume, on the wet part of the cell, and for the largest inflow in the step
+  (`mf_src_dt_sub`, `mf_series_max`); while its source cell is still dry it takes short steps from
+  up to `initial_tstep` before the inflow starts. A peak shorter than its step can still be missed
+  (the run warns). On steep ground its later
+  steps can still be coarse: on a 20 % slope under 40 and 80 m cells (r = 4 and 8) peaks well below
+  the source were 0.8 and 1.6 m off; `cfl` 0.2 or `initial_tstep` 1 brought both within 0.4 m.
+  FREE edges let water out only, and
   (14.0.0) the ground and the water go on past them: the edge face is solved like an interior face
   against a ghost one cell out whose bed keeps the bed's fall to the edge and whose surface falls
   by that or by the surface's own fall into the edge cell, whichever is more; the edge cell keeps

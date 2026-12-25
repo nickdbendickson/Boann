@@ -40,14 +40,21 @@ WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
 MF_FIX, MF_FIXR, MF_FIXN = 1.0e-4, 1.0e-3, 16384.0      # the kernels' units of edge flow (mf_book), m3/s
 S_QOUT, S_QOUT2 = 14, 21
+S_WORDS = 32                # 32-bit state words (backends.S_WORDS)
+
+
+def _reals(st):
+    """The state words that hold a real: float32 in place, or, in double precision, the doubles after
+    the 32-bit words (backends.real_layout)."""
+    return st[S_WORDS:].view(np.float64) if st.size > S_WORDS else st.view(np.float32)
 
 
 def _f(st, k):
-    return float(st[k:k + 1].view(np.float32)[0])
+    return float(_reals(st)[k])
 
 
 def _setf(st, k, v):
-    st[k:k + 1].view(np.float32)[0] = v
+    _reals(st)[k] = v
 
 
 class Deck:
@@ -263,9 +270,9 @@ class Deck:
                 self.src_cells.append((r, c, k))
 
 
-def step_knots(series, late=False, gap=0.0):
+def step_knots(series, late=False, gap=0.0, real=np.float32):
     """(the kernel series [(name, t, v)], the times of their sudden steps). A step in a series is
-    two or more knots at one time (as the kernels hold it, in float32), of which mf_series reads
+    two or more knots at one time (as the kernels hold it, in `real`), of which mf_series reads
     the first at that very time. The engine ends a solver step on each step time; the series'
     knots there become two, the value before it and the value after, a hair apart in time: the
     first just earlier, so the solver step that starts there reads the value after. late (sub-grid
@@ -280,7 +287,7 @@ def step_knots(series, late=False, gap=0.0):
     out, times = [], []
     for name, ts, vs in series:
         t64, v = np.asarray(ts, np.float64), np.asarray(vs, np.float64)
-        t = t64.astype(np.float32)
+        t = t64.astype(real)
         first = np.flatnonzero(np.concatenate([[True], t[1:] != t[:-1]]))
         last = np.concatenate([first[1:], [t.size]]) - 1
         apart = np.concatenate([[math.inf], t64[first[1:]] - t64[last[:-1]], [math.inf]])
@@ -297,14 +304,15 @@ def step_knots(series, late=False, gap=0.0):
         tk, vk = [], []
         for a, b in zip(first, last):
             if b > a and t[a] > 0.0:
-                hair = np.spacing(t[a])
+                # a double run's clock comes to an event within a rounding or two of it
+                hair = np.spacing(t[a]) * (1 if real == np.float32 else 64)
                 tk += [t[a] + 2 * hair, t[a] + 3 * hair] if late else [t[a] - hair, t[a]]
                 vk += [v[a], v[b]]
                 times.append(float(t64[a]))
             else:
                 tk.append(t[a])                   # a step at the start: only the value after
                 vk.append(v[b])
-        out.append((name, np.maximum.accumulate(np.asarray(tk, np.float32)), np.asarray(vk)))
+        out.append((name, np.maximum.accumulate(np.asarray(tk, real)), np.asarray(vk)))
     return out, np.unique(np.asarray(times, np.float64))
 
 
@@ -452,13 +460,16 @@ def rains(deck):
 
 def booked_out(st, rain):
     """The step's flow out through the grid's edge, m3/s, from the kernels' state words (mf_booked)."""
-    return (int(st[S_QOUT]) + int(st[S_QOUT2]) / MF_FIXN) * MF_FIXR if rain else int(st[S_QOUT]) * MF_FIX
+    if rain or st.size > S_WORDS:           # double precision books in the finer form too
+        return (int(st[S_QOUT]) + int(st[S_QOUT2]) / MF_FIXN) * MF_FIXR
+    return int(st[S_QOUT]) * MF_FIX
 
 
-def outflow_rounding(deck, t):
+def outflow_rounding(deck, t, real=np.float32):
     """The most, in m3, that a run of t seconds without rain can book wrong at the grid's edge: each step's
-    flow through each open edge cell is rounded to MF_FIX. 0 where it rains (mf_book)."""
-    if rains(deck):
+    flow through each open edge cell is rounded to MF_FIX. 0 where it rains, and in double
+    precision (mf_book)."""
+    if rains(deck) or real == np.float64:
         return 0.0
     v = deck.valid
     sides = {"N": v[0], "S": v[-1], "W": v[:, 0], "E": v[:, -1]}
@@ -740,7 +751,7 @@ class TerrainBreach:
         h = np.asarray(eng.a["hmax"][self.idx], dtype=np.float64)
         self.wse_peak = np.where(h > 0, np.maximum(self.wse_peak, h + self.zcur), self.wse_peak)
         self.zcur = np.minimum(self.zcur, self.candidate(self.next_u))
-        eng.a["z"][self.idx] = (self.zcur - eng.zref).astype(np.float32)
+        eng.a["z"][self.idx] = self.zcur - eng.zref
         self.updates += 1
         self.last_t = self.next_u
         self._k += 1

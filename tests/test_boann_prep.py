@@ -237,7 +237,13 @@ def test_boann_prep_deck_does_not_write_a_culvert_the_run_refuses():
         assert "not span 1.2192 m and rise 0.9144 m" in err, err
         rc, err = deck(rise_ft=0.0)
         assert rc == 1 and err.startswith("ERROR: c.geojson: c1: "), (rc, err)
+        # the sizes are checked as the file rounds them: 1 % apart in the GeoJSON, more in the file
+        rc, err = deck(width_m=0.909 * 0.3048, height_m=0.9 * 0.3048)
+        assert rc == 1 and "a pipe is round" in err, (rc, err)
         assert not os.path.exists(cf), "a refused deck was written"
+        rc, err = deck(width_m=0.9092 * 0.3048, height_m=0.9001 * 0.3048)     # and the other way
+        assert (rc, err) == (0, ""), (rc, err)
+        CV.read_culverts(cf)
         rc, err = deck(width_m=0.9144)
         assert (rc, err) == (0, ""), (rc, err)
         c = CV.read_culverts(cf)[0]
