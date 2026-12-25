@@ -1675,14 +1675,15 @@ class MetalBackend:
 
 
 # the solvers 'auto' runs on an Intel Arc: the ones timed on it (the quadtree solvers, NIT and the
-# grid tools stay on the CPU build)
-AUTO_ARC = frozenset(("fv", "fv2", "dg2", "subfv", "acc9g"))
+# grid tools stay on the CPU build), in single and in double ("acc9" is ACC's double)
+AUTO_ARC = frozenset(("fv", "fv2", "dg2", "subfv", "acc9g", "acc9"))
 
 
 def auto_arc(spec, log=None):
     """The OpenCL backend when 'auto' should use it here: Windows, a solver in AUTO_ARC, and an
-    Intel Arc as the device OpenCL would use. Else None, and the CPU build runs."""
-    if sys.platform != "win32" or spec.name not in AUTO_ARC:
+    Intel Arc as the device OpenCL would use, with double precision where the spec is double. Else
+    None, and the CPU build runs."""
+    if sys.platform != "win32" or spec.base.name not in AUTO_ARC:
         return None
     from . import opencl_backend as ob
     if not ob.arc_available()[0]:

@@ -36,7 +36,7 @@ numbers any solver computes in, on the CPU or a GPU:
 Single is right for most flood maps. Double is for a small inflow or light rain on deep water, for a
 mass balance that must close, and for checking whether a result depends on rounding. It needs an OpenCL
 GPU with double precision (`boann check` says which has it); no Apple GPU has, so there `--backend metal`
-stops and `auto` runs the CPU build. A run never falls back to single by itself, and `run.json` records
+stops and `auto` runs the CPU build. On Windows `auto` keeps to the Intel Arc in double as in single. A run never falls back to single by itself, and `run.json` records
 what ran.
 
 What double costs, on a valley of 1.1 million cells: next to nothing on the CPU (ACC 1.09, FV2 0.96, DG2 1.02
