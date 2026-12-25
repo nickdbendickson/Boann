@@ -28,7 +28,7 @@ from . import fvdeck as mfe
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing (HLLC finite volume, on the GPU via Metal)"
-VERSION = "0.17.1"   # 0.17.1 (Boann 16.0.1): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell.
+VERSION = "0.17.1"   # 0.17.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell.
 # was: VERSION = "0.17.0"    # 0.17.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.
 # was: VERSION = "0.16.0"    # 0.16.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
 # was: VERSION = "0.15.2"    # 0.15.2 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.

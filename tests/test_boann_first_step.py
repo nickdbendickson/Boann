@@ -1,4 +1,4 @@
-"""Boann 15.0.1 and 16.0.1: the first step of an inflow onto dry ground is short enough for it.
+"""Boann 15.0.1 and 16.0.2: the first step of an inflow onto dry ground is short enough for it.
 
 The step came from the water already moving, so on dry ground it was initial_tstep long whatever the
 inflow. The predictor stood the step's whole inflow up in the source cell, the corrector drained it
@@ -7,7 +7,7 @@ cell did not have: 407 m3 at Taum Sauk on 10 m cells with initial_tstep 10, 5 56
 Neither `cfl` nor a finer grid helped, only a short initial_tstep. mf_src_dt now counts the wave speed
 of the depth the inflow reaches in the step.
 
-FV1, fvq and sub-grid FV (16.0.1) made no water in the case below, but the source cell stood too high:
+FV1, fvq and sub-grid FV (16.0.2) made no water in the case below, but the source cell stood too high:
 22 m for 5.3 m at initial_tstep 10. FV1 and fvq did make water at a source whose inflow falls at once.
 They take the same rule, sub-grid FV by volume (mf_src_dt_sub).
 

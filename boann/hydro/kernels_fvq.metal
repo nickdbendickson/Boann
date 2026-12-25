@@ -14,7 +14,7 @@
 //     have one size; at a level jump the face is Audusse et al. (2004) alone;
 //   - one global step: dt = cfl * dx / max over cells of (wave speed / cell side in fine cells),
 //     so a coarse cell's CFL is its own (local time stepping comes later, phase Q7); at a point
-//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.1).
+//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.2).
 // Culverts (Boann 12.4.0): kernels_fv.metal's culvert link, its patch and level cells kept fine.
 // Not on the quadtree yet (engine_fvq.py refuses them): bridges, water-level edges, in-terrain
 // breach.
@@ -895,7 +895,7 @@ inline bool qt_on(device const uint* tsk, uint c, constant Params& p) {
 }
 
 // The step for a cell that a point source fills (kernels_fv2.metal's mf_src_dt, word for word; here
-// since 16.0.1). S_WMAX knows only the water already there, so on dry ground a step used to be
+// since 16.0.2). S_WMAX knows only the water already there, so on dry ground a step used to be
 // initial_tstep long whatever the inflow, and the whole step's inflow stood up in the source cell:
 // the cell's peak, and the wave that ran off it, were too high, and where the inflow then fell or
 // stopped the cell drained below 0 and the depth clip made water. Where the step would more than double the cell's depth, the wave speed of the depth it ends at counts too:

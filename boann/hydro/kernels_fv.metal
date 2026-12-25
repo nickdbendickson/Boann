@@ -14,7 +14,7 @@
 //   - the Audusse bed source (0.5 g (h^2 - h*^2)) added per face so still water stays still;
 //   - forward Euler in time; dt = min(initial_tstep, cfl dx / max_cell(|u|+c, |v|+c)), cfl capped
 //     at 0.45 for the 2-D explicit stability limit, computed on the GPU every step, at a point
-//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.1);
+//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.2);
 //   - domain edges use ghost cells (Boann 9 spec, "FV1, FV2 and DG2 edge rules"; see
 //     mf_edge_face): closed = reflective wall; FREE = transmissive for OUTFLOW only (an inward
 //     velocity is cut to 0, so no water enters from outside the model); HFIX / HVAR = a water-level
@@ -1118,7 +1118,7 @@ inline BF mf_structure(device const float* ser_q, uint o, float zs, float sL, fl
 }
 
 // The step for a cell that a point source fills (kernels_fv2.metal's mf_src_dt, word for word; here
-// since 16.0.1). S_WMAX knows only the water already there, so on dry ground a step used to be
+// since 16.0.2). S_WMAX knows only the water already there, so on dry ground a step used to be
 // initial_tstep long whatever the inflow, and the whole step's inflow stood up in the source cell:
 // the cell's peak, and the wave that ran off it, were too high, and where the inflow then fell or
 // stopped the cell drained below 0 and the depth clip made water. Where the step would more than double the cell's depth, the wave speed of the depth it ends at counts too:

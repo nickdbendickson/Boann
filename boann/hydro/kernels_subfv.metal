@@ -816,7 +816,7 @@ inline float mf_culvert_apply(device float* src, device const uint* s_cell,
 
 // -- kernels ---------------------------------------------------------------------------------------
 
-// The step for a cell that a point source fills (16.0.1; mf_src_dt of kernels_fv.metal, by volume).
+// The step for a cell that a point source fills (16.0.2; mf_src_dt of kernels_fv.metal, by volume).
 // S_WMAX knows only the water already there, so on dry ground a step used to be initial_tstep long
 // whatever the inflow, and the whole step's inflow stood up in the source cell. Where the step would
 // more than double the cell's volume Vc, the wave speed of the volume it ends at counts too:
