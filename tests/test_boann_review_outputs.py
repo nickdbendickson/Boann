@@ -681,3 +681,171 @@ def test_boann_condition_takes_a_freeze_raster_in_another_realisation_of_the_dat
                 assert not say, say
     finally:
         C._same_place = real
+
+
+# --- `boann prep` on heights in another unit than the coordinates ------------------------------
+
+def _road_and_channel(p, gt):
+    """GeoJSON lines on the grid `gt`: the road along column ROAD, and the valley's channel."""
+    x = gt[0] + (ROAD + 0.5) * gt[1]
+    y = gt[3] + (NY // 2 + 0.5) * gt[5]
+    out = []
+    for name, ln in (("road.geojson", [(x, gt[3]), (x, gt[3] + NY * gt[5])]),
+                     ("chan.geojson", [(gt[0], y), (gt[0] + NX * gt[1], y)])):
+        with open(p(name), "w") as f:
+            json.dump({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {},
+                       "geometry": {"type": "LineString", "coordinates": ln}}]}, f)
+        out.append(p(name))
+    return out
+
+
+def _prep(*argv):
+    from boann.grid import prep
+    said, err = [], io.StringIO()
+    with contextlib.redirect_stderr(err):
+        rc = prep.main(list(argv), say=said.append)
+    return rc, said + [err.getvalue()]
+
+
+# heights in feet on a metre grid and in metres on a foot grid, as the band or the vertical system says;
+# feet that nothing states; metres
+_UNITS = (("vertical system in feet", True, GT, "EPSG:26914+6360", None, "feet", False),
+          ("band in feet", True, GT, 26914, "foot", "feet", False),
+          ("vertical system in metres", False, FGT, "EPSG:2265+5703", None, "metres", False),
+          ("band in metres", False, FGT, 2265, "metre", "metres", False),
+          ("feet, not stated", True, FGT, 2265, None, "feet", True),
+          ("metres", False, GT, 26914, None, "metres", False))
+
+
+def test_boann_prep_culverts_and_check_read_the_height_unit_the_dem_names():
+    """The inverts were 3.28 times too high (or low), and check, which read the DEM the same way, passed
+    them."""
+    from boann.grid import crossings as X
+    with _folder() as p:
+        z, want, told, fine = _valley(), None, [], []
+        for name, feet, gt, epsg, unit, word, warned in _UNITS[::-1]:
+            dem = _tif(p("dem.tif"), z / FT if feet else z, gt, epsg, unit)
+            road, chan = _road_and_channel(p, gt)
+            rc, said = _prep("culverts", dem, p("c.geojson"), "--roads", road, "--channels", chan,
+                             "--units", "si")
+            assert rc == 0, (name, said)
+            r, = X.read_geojson(p("c.geojson"))
+            inv = np.array([r["invert_up_m"], r["invert_dn_m"]])
+            want = inv if want is None else want                           # the plain metre DEM's
+            assert abs(want[0] - 297.05) < 0.11, want
+            assert np.abs(inv - want).max() < 2e-3, "{}: inverts {} m, and they are {}".format(
+                name, inv, want)
+            rc, checked = _prep("check", p("c.geojson"), dem)
+            assert rc == 0 and not any("culvert guess" in s for s in checked), (name, checked)
+            told += [(name, word, warned, said), (name, word, warned, checked)]
+            # the fine DEM has its own unit, and its own option
+            rc, said = _prep("culverts", dem, p("c2.geojson"), "--roads", road,
+                             "--channels", chan, "--fine", dem)
+            fine += [(name, warned, said)]
+            assert abs(X.read_geojson(p("c2.geojson"))[0]["invert_up_m"] - want[0]) < 2e-3, name
+        for name, word, warned, s in told:
+            assert sum("dem.tif: read in " + word in t for t in s) == 1, (name, s)
+            assert sum("WARNING" in t and "--z-unit m" in t for t in s) == warned, (name, s)
+        for name, warned, s in fine:
+            assert sum("WARNING" in t and "--fine-z-unit m" in t for t in s) == warned, (name, s)
+        # a file made from the DEM in feet read as metres does not pass
+        dem = _tif(p("dem.tif"), z / FT, GT, "EPSG:26914+6360")
+        road, chan = _road_and_channel(p, GT)
+        for flag, kind in (("m", "WARNING: culvert"), ("ft", None)):
+            assert _prep("culverts", dem, p("c.geojson"), "--roads", road, "--channels", chan,
+                         "--z-unit", flag)[0] == 0
+            said = _prep("check", p("c.geojson"), dem)[1]
+            assert any("WARNING: culvert" in t and "above the lowest ground" in t for t in said) == (
+                kind is not None), (flag, said)
+        # what condition refuses for its unit is refused here too, by name
+        for epsg, unit, why in ((26914, "fathom", "fathom"), ("EPSG:26914+6360", "metre", "but")):
+            rc, said = _prep("check", p("c.geojson"), _tif(p("dem.tif"), z, GT, epsg, unit))
+            assert rc == 1 and "dem.tif" in said[-1] and why in said[-1] and "--z-unit" in said[-1], said
+
+
+def test_boann_prep_culverts_of_a_foot_dem_pass_the_flood():
+    """End to end: the culvert guessed on the DEM in feet, in a run on the same ground in metres."""
+    need_cpu_build()
+    with _folder() as p:
+        z = _valley()
+        road, chan = _road_and_channel(p, GT)
+        assert _prep("culverts", _tif(p("ft.tif"), z / FT, GT, "EPSG:26914+6360"), p("c.geojson"),
+                     "--roads", road, "--channels", chan)[0] == 0
+        assert _prep("deck", p("c.geojson"), p("run.culvert"), "--origin", str(X0),
+                     str(Y0 - NY * DX))[0] == 0
+        write_asc(p("dem.asc"), z, 0.0, 0.0, DX, fmt="%.4f")
+        c = np.arange(NX)
+        h = np.where((c > ROAD - 40) & (c < ROAD), np.maximum(299.5 - z, 0.0), 0.0)
+        write_asc(p("run.start"), h, 0.0, 0.0, DX, fmt="%.4f")
+        for solver, key in (("acc", "acceleration"), ("fv", "")):
+            with open(p("run.par"), "w") as f:
+                f.write("DEMfile dem.asc\nresroot run\ndirroot {}\nsim_time 600\ninitial_tstep 1\n"
+                        "massint 60\nsaveint 600\nfpfric 0.05\nstartfile run.start\n"
+                        "culvertfile run.culvert\nz_units metres\nxy_units metres\n{}\n".format(
+                            solver, key))
+            for precision in ("single", "double"):
+                cli.run(p("run.par"), solver=solver, backend="cpu", quiet=True, precision=precision)
+                mx = read_asc(os.path.join(p(solver), "run.max"))
+                past = float(np.maximum(mx[:, ROAD + 1:], 0.0).sum()) * DX * DX
+                assert past > 1000.0, "{} {}: {:.1f} m3 past the road".format(solver, precision, past)
+
+
+def test_boann_prep_crest_reads_the_height_unit_the_dem_names():
+    """A 2 m embankment in feet was over the 5 m raise limit."""
+    with _folder() as p:
+        flat = _valley(0.25)
+        flat[:, ROAD] = _valley(-99.0)[:, ROAD]
+        fine = np.repeat(np.repeat(np.maximum(flat, _valley(2.0)), 5, 0), 5, 1)
+        for name, feet, gt, epsg, unit, word, warned in _UNITS:
+            k = FT if feet else 1.0
+            fgt = (gt[0], gt[1] / 5, 0.0, gt[3], 0.0, gt[5] / 5)
+            road, _chan = _road_and_channel(p, gt)
+            dem = _tif(p("dem.tif"), flat / k, gt, epsg, unit)
+            rc, said = _prep("crest", dem, p("up.tif"), "--lines", road, "--fine",
+                             _tif(p("fine.tif"), fine / k, fgt, epsg, unit))
+            assert rc == 0, (name, said)
+            mid = (_read(p("up.tif")) * k)[NY // 2, ROAD] - flat[NY // 2, ROAD]
+            assert abs(mid - 2.0) < 1e-2, "{}: the road is raised {:.2f} m, and it is 2".format(name, mid)
+            assert sum(": read in " + word in t for t in said) == 2, (name, said)
+            assert sum("WARNING" in t for t in said) == 2 * warned, (name, said)
+
+
+def test_boann_prep_crest_output_names_its_height_unit():
+    """The output lost the band's unit, so conditioning it read feet as metres and carved a 0.25 m fill
+    (0.82 ft) that it leaves on the DEM itself."""
+    from osgeo import gdal, osr
+    from boann.grid import condition as C
+    with _folder() as p:
+        z = _valley(0.25)
+        for name, feet, gt, epsg, unit, word, _warned in _UNITS:
+            k = FT if feet else 1.0
+            fgt = (gt[0], gt[1] / 5, 0.0, gt[3], 0.0, gt[5] / 5)
+            road, _chan = _road_and_channel(p, gt)
+            # nothing raised: the DEM as it was, unit and all
+            dem = _tif(p("dem.tif"), z / k, gt, epsg, unit)
+            assert _prep("crest", dem, p("same.tif"), "--lines", road, "--fine",
+                         _tif(p("fine.tif"), np.repeat(np.repeat(z, 5, 0), 5, 1) / k, fgt, epsg, unit),
+                         *(("--z-unit", word[0].replace("f", "ft"), "--fine-z-unit",
+                            word[0].replace("f", "ft")) if unit else ()))[0] == 0
+            assert np.array_equal(_read(p("same.tif")), _read(dem)), name
+            a, b = (C.condition_file(f, p("o.tif"), backend="cpu") for f in (dem, p("same.tif")))
+            for key in ("carved", "max_cut_m", "dem_z_unit_m"):
+                assert a.get(key) == b.get(key), "{}: {} {} on the DEM, {} on the crest burn's".format(
+                    name, key, a.get(key), b.get(key))
+        # a unit given by the option is written, and a vertical system that contradicts it is not
+        for epsg, flag, band, vert in ((26914, "ft", "foot", None), (2265, "m", "metre", None),
+                                       ("EPSG:26914+5703", "ft", "foot", None),
+                                       ("EPSG:26914+6360", "ft", "US survey foot", "NAVD88 height (ftUS)")):
+            gt = FGT if epsg == 2265 else GT
+            a = z / FT if flag == "ft" else z
+            road, _chan = _road_and_channel(p, gt)
+            dem = _tif(p("dem.tif"), a, gt, epsg)
+            rc, said = _prep("crest", dem, p("up.tif"), "--lines", road, "--fine", dem, "--z-unit", flag,
+                             "--fine-z-unit", flag)
+            t = gdal.Open(p("up.tif"))
+            got = t.GetRasterBand(1).GetUnitType(), osr.SpatialReference(
+                t.GetProjection()).GetAttrValue("VERT_CS")
+            t = None
+            assert rc == 0 and got == (band, vert), (epsg, flag, got, said)
+            assert any("The burned DEM is written without" in s for s in said) == (
+                epsg == "EPSG:26914+5703"), said

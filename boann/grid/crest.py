@@ -240,12 +240,16 @@ def read_points(path, radius_key="radius_m"):
 
 
 def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0,
-              fine_z_to_m=1.0, max_raise_m=MAX_RAISE_M, min_cell_m=MIN_CELL_M):
+              fine_z_to_m=1.0, max_raise_m=MAX_RAISE_M, min_cell_m=MIN_CELL_M, unit=None,
+              out_wkt=None):
     """Crest-burn the GeoTIFF / ASCII DEM `dem_in` into `dem_out` (GeoTIFF). `lines`,
     `paths` and `points` are in the DEM's CRS (`points` = (x, y, radius)); the DEM's elevations
-    are x z_to_m to metres and are written back in the DEM's own unit. Returns the stats dict
-    (with "skipped" set when the DEM's cells are finer than min_cell_m)."""
-    gdal, osr = _gdal()
+    are x z_to_m to metres and are written back in the DEM's own unit, which the output's band names:
+    `unit` (its text) and `out_wkt` (the coordinate system to write) when given, else what the DEM says.
+    Returns the stats dict (with "skipped" set when the DEM's cells are finer than min_cell_m, and
+    "warnings" when the output's coordinate system had to differ from the DEM's)."""
+    from . import condition as CD
+    _g, osr = _gdal()
     ds = GS.open_raster(dem_in)
     gt = ds.GetGeoTransform()
     if abs(gt[2]) > 0 or abs(gt[4]) > 0 or abs(abs(gt[1]) - abs(gt[5])) > 1e-9 * abs(gt[1]):
@@ -278,25 +282,16 @@ def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0
         out, st = burn(zm, fm, mask, keep, max_raise_m)
         st["fine_missing"] = int((mask & ~keep & ~np.isfinite(fm)).sum())
         stats.update(st)
-    res = np.where(np.isfinite(out), out / z_to_m, NODATA if nd is None else nd).astype(np.float32)
-    drv = gdal.GetDriverByName("GTiff")
-    o = GS.create(drv, dem_out, nx, ny, 1, gdal.GDT_Float32, ["COMPRESS=DEFLATE", "TILED=YES"])
-    what = "writing {}".format(dem_out)
-    ob = None
-    try:
-        GS.call(what, o.SetGeoTransform, gt)
-        if wkt:
-            GS.call(what, o.SetProjection, wkt)
-        ob = GS.band(o, dem_out)
-        GS.call(what, ob.SetNoDataValue, NODATA if nd is None else nd)
-        GS.call(what, ob.WriteArray, res)
-    except BaseException:
-        ob = None
-        GS.abandon(o)               # close it now; the error above is the one to report
-        o = None                    # (before GDAL 3.8, dropping it is what closes it)
-        raise
-    ob = None
-    GS.close(o, what)
-    o = None
-    GS.reads_back(dem_out, res, what)       # a write error GDAL did not report
+    z_m = z_to_m
+    if unit is None:
+        unit = (band.GetUnitType() or "").strip()
+        try:
+            z_m, unit, stated, _w, _warn = CD._z_unit(dem_in, wkt)
+            z_m = z_m if stated else None
+        except ValueError:                  # it names another unit, or two: its own words, as they are
+            z_m = None
+    warn = CD._write_dem(dem_out, out / z_to_m, gt, out_wkt or wkt, z_m, unit,
+                         nodata=NODATA if nd is None else nd)
+    if warn:
+        stats["warnings"] = warn
     return stats
