@@ -628,13 +628,14 @@ class TerrainBreach:
             raise EngineError("the breach file's formation_s is negative")
         if self.update_s <= 0:
             raise EngineError("the breach file's update_s must be positive")
-        if self.invert_final > self.invert_start:
+        # an instant breach (formation_s 0) goes straight to invert_final_m, as in bc9.load_breach
+        if self.formation_s > 0 and self.invert_final > self.invert_start:
             raise EngineError("the breach file's invert_final_m is above invert_start_m")
         if self.bottom_w < 0:
             raise EngineError("the breach file's bottom_width_final_m is negative")
         ny, nx = deck.ny, deck.nx
         rows, cols, along = [], [], []
-        seen = set()
+        seen = {}
         for i, item in enumerate(cells):
             if not isinstance(item, (list, tuple)) or len(item) != 3:
                 raise EngineError("breach cell {} is not [row, col, along_m]".format(i))
@@ -648,8 +649,11 @@ class TerrainBreach:
                 raise EngineError("breach cell {} ({}, {}) is outside the grid or NoData".format(
                     i, r, c))
             if (r, c) in seen:
-                raise EngineError("breach cell ({}, {}) is listed twice".format(r, c))
-            seen.add((r, c))
+                if seen[(r, c)] == a:                    # the same entry again changes nothing
+                    continue
+                raise EngineError("breach cell ({}, {}) is listed twice, with along_m {:g} and {:g}: "
+                                  "keep the entry with its right one".format(r, c, seen[(r, c)], a))
+            seen[(r, c)] = a
             rows.append(r)
             cols.append(c)
             along.append(abs(a))
@@ -662,6 +666,7 @@ class TerrainBreach:
         self.z0 = np.asarray(deck.z, np.float64).ravel()[self.idx].copy()
         self.zcur = self.z0.copy()
         self.grid_z = np.asarray(deck.z, np.float64)
+        self.valid = np.asarray(deck.valid, bool)
         self.dx = float(deck.dx)
         self.pool_idx = pool
         self.times = self._times()

@@ -29,8 +29,8 @@ An in-terrain breach (`breachfile`) cuts the breaklines too (NotchFaces): a cres
 a breach cell never stands above the notch reached so far at that cell, the lower of the two where
 both its cells are breach cells. Before the breach starts, and where the notch stays above the
 crest, nothing changes. The other faces keep their crest, and so do the faces of a weir, road or
-gate in the structurefile; the run warns when those, or a line just off the breach cells, stand in
-the notch.
+gate in the structurefile; the run warns when those stand in the notch, or a second line close in
+front of it, or a line just off the breach cells.
 
 Engines: ACC (`a9_face`, the face's flow depth is measured from the crest), FV1, FV2 and
 DG2 (hydrostatic reconstruction on the crest, Audusse et al. 2004) and sub-grid FV (Boann 14.11.0: the
@@ -1254,7 +1254,7 @@ def kernel_pack(crest, nx, zshift=0.0):
     return np.asarray(rows, float).ravel(), bits
 
 
-NEAR_NOTCH = 3          # cells: a crest this near a breach that reaches none is named in a warning
+NEAR_NOTCH = 3          # cells: a crest this near a breach, and not cut by it, is named in a warning
 
 
 class NotchFaces:
@@ -1309,11 +1309,16 @@ def notch_faces(crest, breach, nx, placed=None, notes=None):
     taken = placed.faces if placed is not None else {}
     at = {int(r) * nx + int(c): float(v) for r, c, v in zip(breach.rows, breach.cols, end)
           if np.isfinite(v)}
-    held = {}
-    for key, (zs, row) in taken.items():
+    held, on = {}, {}                    # on: the open faces on the notch's cells, with its level
+    for key in list(taken) + [k for k in crest if k not in taken]:
         low = min((at[c] for c in face_cells(key, nx) if c in at), default=np.inf)
-        if low < np.inf and (placed.rows[row].kind == "gate" or zs > low):
+        if low == np.inf:
+            continue
+        zs, row = taken.get(key, (-np.inf, None))
+        if row is not None and (placed.rows[row].kind == "gate" or zs > low):
             held[row] = held.get(row, 0) + 1
+        else:
+            on[key] = low
     for row, n in sorted(held.items()):
         s = placed.rows[row]
         notes.append("the breach reaches {} face(s) of the {} {} (structurefile), which keep their "
@@ -1321,9 +1326,17 @@ def notch_faces(crest, breach, nx, placed=None, notes=None):
                      "there, end the structure's line outside the breach cells.".format(
                          n, s.kind, s.name))
     out = NotchFaces(crest, breach.rows, breach.cols, nx, taken)
-    if len(out):
-        return out
-    if crest and at and not held:
+    if on:
+        shut = _second_line(crest, taken, at, on, nx, breach.valid)
+        if shut:
+            (L, R), n = face_cells(min(shut, key=lambda k: (k[1], k[0])), nx), len(shut)
+            notes.append("{} breakline face(s) within {} cells of the breach, in front of the faces "
+                         "it opens (the first between cells [{}, {}] and [{}, {}]), stand above the "
+                         "finished notch and may hold the water back: a second line, such as the "
+                         "other shoulder of a road. If the breach goes through it too, list the "
+                         "cells beside it in the breach file.".format(
+                             n, NEAR_NOTCH, *(divmod(L, nx) + divmod(R, nx))))
+    elif crest and at and not held and not len(out):
         near = {}
         for cell, v in at.items():
             r, c = divmod(cell, nx)
@@ -1332,14 +1345,77 @@ def notch_faces(crest, breach, nx, placed=None, notes=None):
                     k = j * nx + i
                     near[k] = min(v, near.get(k, np.inf))
         n = sum(zc > min(near.get(c, np.inf) for c in face_cells(key, nx))
-                for key, zc in crest.items())
+                for key, zc in crest.items() if key not in taken)
         if n:
             notes.append("no breakline runs along an edge of a breach cell, so the breach cuts none, "
                          "but {} breakline face(s) within {} cells of it stand above the finished "
                          "notch and may hold the water back. If that line is the crest being "
                          "breached, list the cells beside it in the breach file.".format(
                              n, NEAR_NOTCH))
-    return None
+    return out if len(out) else None
+
+
+def _second_line(crest, taken, at, on, nx, valid):
+    """The breakline faces that stand across the way out of a notch: from each face it opens (on:
+    {face: the notch's level there}), straight on to either side, the first uncut crest above that
+    level up to NEAR_NOTCH cells past the breach cells (at). The cut line itself, carrying on past the
+    ends of the notch, lies beside that way; where it bends back across it, or closes a ring, the
+    ground behind it is joined to where the way began, and it is left out."""
+    ny = len(valid)
+
+    def step(cell, ax, side):
+        """(face, cell) next to a cell along axis ax, side 1 east / south or -1; None off the grid."""
+        r, c = divmod(cell, nx)
+        if ax == 0:
+            to, key = (r, c + side), (0, r * (nx + 1) + max(c, c + side))
+        else:
+            to, key = (r + side, c), (1, max(r, r + side) * nx + c)
+        if not (0 <= to[0] < ny and 0 <= to[1] < nx and valid[to]):
+            return None
+        return key, to[0] * nx + to[1]
+
+    hits = []                            # (the cell the way began from, the face, the cell behind)
+    for (ax, f), level in on.items():
+        ends = face_cells((ax, f), nx)
+        for a, b, side in ((ends[0], ends[1], 1), (ends[1], ends[0], -1)):
+            cell, n = b, 0
+            while True:
+                n = 0 if cell in at else n + 1
+                if n > NEAR_NOTCH:
+                    break
+                go = step(cell, ax, side)
+                if go is None:
+                    break
+                key, cell = go
+                if key not in on and key not in taken and crest.get(key, -np.inf) > level:
+                    hits.append((a, key, cell))
+                    break
+    if not hits:
+        return set()
+    # which cells join round the lines, near the notch: every crest above it shut, cut or not
+    floor, pad = min(on.values()), 2 * NEAR_NOTCH
+    cells = [divmod(c, nx) for a, _k, b in hits for c in (a, b)]
+    r0, r1 = min(r for r, _c in cells) - pad, max(r for r, _c in cells) + pad
+    c0, c1 = min(c for _r, c in cells) - pad, max(c for _r, c in cells) + pad
+    part = {}
+
+    def label(start):
+        if start not in part:
+            part[start], todo = start, [start]
+            while todo:
+                cell = todo.pop()
+                for ax, side in ((0, 1), (0, -1), (1, 1), (1, -1)):
+                    go = step(cell, ax, side)
+                    if go is None or go[1] in part:
+                        continue
+                    r, c = divmod(go[1], nx)
+                    top = taken[go[0]][0] if go[0] in taken else crest.get(go[0], -np.inf)
+                    if r0 <= r <= r1 and c0 <= c <= c1 and not top > floor:
+                        part[go[1]] = start
+                        todo.append(go[1])
+        return part[start]
+
+    return {key for a, key, b in hits if label(a) != label(b)}
 
 
 def crest_words(block, faces, nz):
