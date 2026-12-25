@@ -264,3 +264,73 @@ def test_boann_review_unread_crest_warnings_reach_run_json():
             said = json.load(f)["warnings"]
         for word in ("weir east dike", "north levee"):
             assert sum(word in m for m in said) == 1, (word, said)
+
+
+# -- 8: a culvert whose inlet alone reads its level from its patch ----------------------------------
+
+def _ditch(flip=False):
+    """(z, h, culvert line) at 10 m: a ditch along the fill (three cells wide at the barrels, the
+    bank behind it above the soffit) at level 1.5, a one-cell outlet channel opening on a pool
+    at 0.5. Its level layer is three cells of the pool. flip: the culvert runs the other way."""
+    z = np.full((12, 16), 2.0)
+    z[:, 4] = 0.0
+    z[5, 10] = 0.0
+    z[:, 11:] = 0.0
+    h = np.zeros_like(z)
+    h[:, 4] = 1.5
+    h[5, 10] = 0.5
+    h[:, 11:] = 0.5
+    a, b = "45 65", "105 65"
+    return z, h, ("c1 {} {} shape=box span=3.4 rise=0.9 barrels=6 inv_up=0 inv_dn=0 length=60 "
+                  "n=0.012\n".format(*((b, a) if flip else (a, b))))
+
+
+def test_boann_review_culvert_reads_each_end_on_its_own_level_cells():
+    """Two still pools joined by a culvert: the levels it reads at its ends are the pools', 1.5 and
+    0.5 m, on every engine and whichever end is the ditch (before: with the inlet in the ditch
+    the outlet level was the mean of the outlet cell and two copies of the inlet cell, 1.17 m)."""
+    need_cpu_build()
+    for flip in (False, True):
+        z, h, text = _ditch(flip)
+        want = (0.5, 1.5) if flip else (1.5, 0.5)
+        for engine in ("acc", "accq", "fv1", "fv2", "dg2", "fvq", "nit", "subfv"):
+            with _Dir() as d:
+                k = 2 if engine in COARSE else 1
+                with open(os.path.join(d, "run.culvert"), "w") as f:
+                    f.write(text)
+                par = _deck(d, np.repeat(np.repeat(z, k, 0), k, 1),
+                            np.repeat(np.repeat(h, k, 0), k, 1), 10.0 / k, 0.2,
+                            ["culvertfile run.culvert", "initial_tstep 0.05", "massint 0.1"]
+                            + (["subgrid 2"] if k > 1 else []))
+                RUN[engine](par)
+                row = np.loadtxt(os.path.join(d, "res", "run.culvert"), skiprows=1, ndmin=2)[-1]
+                assert abs(row[2] - want[0]) < 0.02 and abs(row[3] - want[1]) < 0.02, (
+                    "{}: the culvert reads {:.3f} and {:.3f} m, the pools stand at {} and {}".format(
+                        engine, row[2], row[3], *want))
+
+
+def test_boann_review_culvert_block_points_each_end_at_its_level_cells():
+    """The kernel block's level cells are the link's own at each end, for each of the four ways the
+    ends can fall back to their patches."""
+    z, _h, text = _ditch()
+    z2 = z.copy()
+    z2[4:7, 11:15] = 2.0                                       # the outlet's level layer blocked
+    z3 = z.copy()
+    z3[:, :4] = 0.0                                            # open ground behind the ditch
+    z4 = z2.copy()
+    z4[:, :4] = 0.0
+    g = bc9.Grid(16, 12, 10.0)
+    fell = set()
+    with _Dir() as d:
+        path = os.path.join(d, "run.culvert")
+        with open(path, "w") as f:
+            f.write(text)
+        for zz in (z, z2, z3, z4):
+            st, links = cv.load(path, g, zz, {})
+            lk = links[0]
+            fell.add((lk.sin is lk.pin, lk.sout is lk.pout))
+            cells, _kinds, _ci, block = cv.kernel_pack(links, g, st, 7)
+            for at, own in ((17, lk.sin), (19, lk.sout)):
+                s0, n = int(block[at]) - 7, int(block[at + 1])
+                assert cells[s0:s0 + n] == [j * 16 + i for j, i in own], (at, fell)
+    assert len(fell) == 4, fell

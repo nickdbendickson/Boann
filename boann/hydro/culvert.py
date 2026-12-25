@@ -811,9 +811,9 @@ def kernel_pack(links, grid, settings, src0, zshift=0.0):
             cells.append(j * grid.nx + i)
             kinds.append("out")
             cidx.append(k)
-        if lk.sin is lk.pin:
+        if lk.sin is lk.pin and lk.sout is lk.pout:
             s_sin0, s_sout0 = s_in0, s_out0
-        else:
+        else:                            # one end alone can fall back to its patch (patches())
             s_sin0 = src0 + len(cells)
             for j, i in lk.sin:
                 cells.append(j * grid.nx + i)
