@@ -49,6 +49,7 @@ import time
 import numpy as np
 
 from . import deckio as bl
+from . import precision as pr
 from . import roughness as rough
 from . import backends as be
 from . import breakline as brk
@@ -227,7 +228,7 @@ class Engine:
         except qtmesh.MeshError as e:
             raise EngineError("quadtree mesh: {}".format(e))
         self.series = list(d.series) + ([("rain",) + tuple(d.rain)] if d.rain is not None else [])
-        self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0)
+        self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0, real=backend.spec.real)
         n_values = sum(len(s[1]) for s in self.series)
         nc, nf = m.nc, m.nf
         self.culverts = list(getattr(d, "culverts", None) or [])
@@ -263,7 +264,7 @@ class Engine:
         self._own = m.own[self._own_ok]
         self._cnt = np.bincount(self._own, minlength=nc).astype(np.float64)
         a["h"][:] = m.h0
-        a["cs"][:] = (m.size.astype(np.float32) * np.float32(d.dx)).astype(np.float32)
+        a["cs"][:] = m.size.astype(a["cs"].dtype) * a["cs"].dtype.type(d.dx)
         a["hmax"][:] = 0.0
         a["tmax"][:] = NODATA
         a["arr"][:] = NODATA
@@ -308,7 +309,7 @@ class Engine:
         a["fcell"][:] = m.fcell.ravel()
         a["fnb"][:] = _fnb_past(m).ravel()
         a["finfo"][:] = (m.axis | (m.kind << 1)).astype(np.uint32)
-        a["flen"][:] = (m.flen.astype(np.float32) * np.float32(d.dx)).astype(np.float32)
+        a["flen"][:] = m.flen.astype(a["cs"].dtype) * a["cs"].dtype.type(d.dx)
         a["fzc"][:] = np.where(m.crest > m.NOCREST, m.crest - self.zref, m.NOCREST)
         a["coff"][:] = m.coff
         a["cface"][:] = m.cface
@@ -317,7 +318,7 @@ class Engine:
         w = np.where(h > DRY_M, np.sqrt(G * np.maximum(h, 0.0)), 0.0) / m.size
         w0 = float(w.max()) if w.size else 0.0
         a["st"][S_WMAX] = np.float32(w0).view(np.uint32)
-        p = self.p = be.FvqParams()
+        p = self.p = backend.spec.params_cls()
         p.nc, p.nf, p.gw = nc, nf, be.FVQ_GW
         p.free_mask = sum(_FREE_BITS[e] for e in d.free)
         p.n_src, p.n_series = len(d.src_cells), len(d.series)
@@ -410,7 +411,7 @@ class Engine:
         nc = self.mesh.nc
         f = np.asarray(f, np.float64)[self._own_ok]
         leaf = np.bincount(self._own, weights=f, minlength=nc) / np.maximum(self._cnt, 1.0)
-        self.a["n2"][nc:2 * nc] = leaf.astype(np.float32)
+        self.a["n2"][nc:2 * nc] = leaf
         held = np.asarray(self.a["n2"][nc:2 * nc], np.float64)
         self.rain_area = float(np.sum(held * self.area, dtype=np.float64))
 
@@ -491,10 +492,10 @@ class Engine:
 
 
 def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", levels=None,
-            tile=None):
+            tile=None, precision=None):
     """Run a .par file with the quadtree FV1. backend: 'auto' (Metal on a Mac, else the CPU
     build), 'metal', 'opencl' or 'cpu'. levels / tile: a tile level map in place of the deck's
-    (tests)."""
+    (tests). precision: 'single' (the default) or 'double' (precision.py)."""
     def say(msg):
         if log:
             log(msg)
@@ -510,8 +511,9 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", leve
     refuse(deck)
     mfe.refuse_restart(deck, "quadtree FV1", "fvq", say)
     try:
-        bk = be.make_backend(backend, spec=be.FVQ_SPEC, log=say)
-    except be.BackendError as e:
+        bk = be.make_backend(backend, spec=be.FVQ_SPEC, log=say,
+                             prec=pr.wanted(precision, deck.par))
+    except (be.BackendError, ValueError) as e:
         raise EngineError(str(e))
     try:
         return _run(deck, bk, progress, cancel, say, levels, tile)
@@ -733,6 +735,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     vol = eng.volume()
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
+             "precision": pr.name(bk.spec.real),
              "scheme": "fvq", "steps": steps, "batches": batches, "sim_time_s": t,
              "wall_s": round(wall, 2), "cells": nx * ny, "leaf_cells": nc,
              # Boann 14.14.1: see engine_fv.py -- post_run must not have to infer this.
@@ -747,7 +750,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
                           "mean_active_share": round(eng.active_tiles / max(1, eng.redraws)
                                                      / max(1, eng.nt), 4)}}
     stats.update(tally.stats(d, t, eng.gross_area))
-    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t, bk.spec.real)
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if lo is not None:
         bl._write_asc(root + ".infil", np.where(valid, lo.lost, NODATA), xll, yll, dx,

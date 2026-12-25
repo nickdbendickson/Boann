@@ -229,6 +229,21 @@ def test_boann_first_step_at_a_steep_open_edge_metal():
     _check_edge("metal")
 
 
+def test_boann_first_step_in_double():
+    """The rule holds in double too (Boann 16.1.0), whose kernels are made from the float ones."""
+    need_cpu_build()
+    old = os.environ.get("DAMSAFETY_MF_PRECISION")
+    os.environ["DAMSAFETY_MF_PRECISION"] = "double"
+    try:
+        _check("cpu")
+        _check_edge("cpu")
+    finally:
+        if old is None:
+            del os.environ["DAMSAFETY_MF_PRECISION"]
+        else:
+            os.environ["DAMSAFETY_MF_PRECISION"] = old
+
+
 def test_boann_first_step_rule_does_not_hold_for_a_steady_stream():
     """0.5 m3/s down a channel 2 m wide on a 20 % slope, 1 m cells: once the stream runs, the rule
     leaves the step alone, so the run takes about the steps it takes with a short initial_tstep."""

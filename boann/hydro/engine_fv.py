@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 from . import deckio as bl
+from . import precision as pr
 from . import backends as be
 from . import breakline as brk
 from . import bridge as brg
@@ -83,9 +84,9 @@ class Engine:
                               else ([0.0], [float(op)]))
                     gate_series[id(op)] = len(self.series)
                     self.series.append(("gate " + s.name, ts, vs))
-        self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0)
+        self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0, real=backend.spec.real)
         n_values = sum(len(s[1]) for s in self.series)
-        spec = getattr(backend, "spec", None)
+        spec = backend.spec.base               # its double twin is the same scheme
         # each 2nd-order scheme needs its own layout: FV2 adds the previous-step state; DG2 stores
         # the three modal coefficients of each conserved variable packed (and their RK2 copy).
         self.is_dg2 = spec is be.DG2_SPEC
@@ -202,7 +203,7 @@ class Engine:
                        np.array([s[1] for s in d.src_cells], int))
         self.breach_rc = ((d.breach.rows, d.breach.cols) if getattr(d, "breach", None) is not None
                           else None)
-        p = self.p = be.Params()
+        p = self.p = backend.spec.params_cls()
         p.nx, p.ny = nx, ny
         p.free_mask = sum(_FREE_BITS[e] for e in d.free)
         p.n_src, p.n_series = len(d.src_cells), len(d.series)
@@ -263,7 +264,7 @@ class Engine:
         """Each cell's share of the rain from now on (losses.py), the second grid of n2. The rain
         the kernels add is then their depth x the sum of the valid cells' shares x dx^2."""
         n = self.d.ny * self.d.nx
-        self.a["n2"][n:2 * n] = np.asarray(f, np.float32).ravel()
+        self.a["n2"][n:2 * n] = np.asarray(f, np.float64).ravel()
         f32 = self.a["n2"][n:2 * n].reshape(self.d.ny, self.d.nx).astype(np.float64)
         self.rain_area = float(f32[self.d.valid].sum()) * self.d.dx * self.d.dx
 
@@ -275,14 +276,14 @@ class Engine:
         a = self.a
         if self.is_dg2:
             old = np.array(a["Uh"][0::3], np.float64)
-            new = np.maximum(old - np.asarray(depth, np.float64).ravel(), 0.0).astype(np.float32)
+            new = np.maximum(old - np.asarray(depth, np.float64).ravel(), 0.0).astype(a["Uh"].dtype)
             keep = np.where(old > 0.0, new.astype(np.float64) / np.where(old > 0.0, old, 1.0), 0.0)
             for name in ("Uh", "Uhu", "Uhv"):
                 for m in range(3):
                     if name == "Uh" and m == 0:
                         continue
                     v = np.array(a[name][m::3], np.float64)
-                    a[name][m::3] = (v * keep).astype(np.float32)
+                    a[name][m::3] = v * keep
             a["Uh"][0::3] = new
             return (old - new.astype(np.float64)).reshape(self.d.ny, self.d.nx)
         h = a["h"]
@@ -305,7 +306,7 @@ class Engine:
         old = np.array(h, np.float64)
         add = np.where(self.d.valid.ravel(), np.maximum(np.asarray(depth, np.float64).ravel(),
                                                         0.0), 0.0)
-        new = (old + add).astype(np.float32)
+        new = (old + add).astype(h.dtype)
         if self.is_dg2:
             a["Uh"][0::3] = new
         else:
@@ -381,11 +382,12 @@ class Engine:
 
 
 def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", order=1,
-            limiter=None):
+            limiter=None, precision=None):
     """Run a .par file with the shock-capturing scheme. backend: 'auto', 'metal', 'opencl' or
     'cpu'. order 1 = first-order HLLC (FV1); order 2 = 2nd-order MUSCL + SSP-RK2 (FV2); order 3 = 2nd-order
     RKDG2 (discontinuous Galerkin). limiter (DG2 only): the local slope limiter; None reads the deck
-    (on unless the .par has 'nolimitslopes'), True/False overrides it."""
+    (on unless the .par has 'nolimitslopes'), True/False overrides it. precision: 'single' (the default
+    for these solvers) or 'double' (precision.py); None reads the deck."""
     def say(msg):
         if log:
             log(msg)
@@ -400,8 +402,8 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
             be.FV2_SPEC if int(order) >= 2 else be.FV_SPEC)
     lim = getattr(deck, "dg2_limiter", True) if limiter is None else bool(limiter)
     try:
-        bk = be.make_backend(backend, spec=spec, log=say)
-    except be.BackendError as e:
+        bk = be.make_backend(backend, spec=spec, log=say, prec=pr.wanted(precision, deck.par))
+    except (be.BackendError, ValueError) as e:
         raise EngineError(str(e))
     try:
         return _run(deck, bk, progress, cancel, say, limiter=lim)
@@ -409,7 +411,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", orde
         say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
-    return run_par(par_path, progress, cancel, log, "cpu", order, limiter)
+    return run_par(par_path, progress, cancel, log, "cpu", order, limiter, precision)
 
 
 def gauge_sections(gauges, ny, nx, dx, xll, yll):
@@ -470,7 +472,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         # the restart file and the NetCDF it counts are read, or refused, before a log is emptied
         ck = resumed = None
         if getattr(d, "boann_par_path", None):
-            ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), np.float32,
+            ck = restart.for_run(d.boann_par_path, root, eng.scheme, (ny, nx), bk.spec.real,
                                  breach=getattr(d, "breach", None) is not None,
                                  options={"slope limiter": "on" if limiter else
                                           "off (--no-limiter)"} if eng.is_dg2 else None)
@@ -755,7 +757,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     vol = volume()
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
-             "scheme": getattr(getattr(bk, "spec", None), "name", "fv"),
+             "scheme": bk.spec.base.name, "precision": pr.name(bk.spec.real),
              "steps": steps, "batches": batches, "sim_time_s": t,
              "wall_s": round(wall, 2), "cells": nx * ny, "injected_m3": vin, "outflow_m3": vout,
              # Boann 14.14.1: report the starting volume, so post_run never has to infer it from
@@ -766,7 +768,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
              "clipped_m3": clip, "rain_m3": vrain,
              "cell_steps": getattr(bk, "cells_run", None)}
     stats.update(tally.stats(d, t, eng.gross_area))
-    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t, bk.spec.real)
     if eng.is_dg2 and getattr(eng, "padapt", False):
         # p-adaptivity snapshot from the last redraw's tile map (bit 0 = on, bit 1 = p1): how many
         # on-tiles were full DG2 vs first order. Diagnostic only; no result depends on it. Count only

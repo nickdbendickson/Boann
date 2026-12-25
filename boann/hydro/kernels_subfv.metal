@@ -69,8 +69,12 @@ using namespace metal;
 #define S_QIN 13
 #define S_QOUT 14
 #define S_LASTDT 15
+#define S_QOUT2 21
 #define S_WORDS 32
 #define MF_FIX 1.0e-4f
+#define MF_FIXR 1.0e-3f
+#define MF_FIXN 16384.0f
+#define MF_FINE false
 
 struct Params {
     uint nx, ny;
@@ -101,6 +105,25 @@ struct Params {
     uint side;            // 1: fxN / fyN hold a second slot per face (the + side's view), see
                           // mf_face_entry
 };
+
+// The FV family's booking of the flow through the grid's edge (kernels_fv.metal): MF_FINE is false here, and
+// true in the double-precision text (precision.to_double), which books what a coarse unit leaves over too.
+inline void mf_book(device uint* st, uint w, uint w2, float q, bool rain) {
+    if (!rain) {
+        atomic_fetch_add_explicit((device atomic_uint*)(st + w), uint(q / MF_FIX + 0.5f),
+                                  memory_order_relaxed);
+        return;
+    }
+    float u = q / MF_FIXR;
+    uint k = uint(u);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w), k, memory_order_relaxed);
+    atomic_fetch_add_explicit((device atomic_uint*)(st + w2), uint((u - float(k)) * MF_FIXN + 0.5f),
+                              memory_order_relaxed);
+}
+
+inline float mf_booked(device uint* st, uint w, uint w2, bool rain) {
+    return rain ? (float(st[w]) + float(st[w2]) / MF_FIXN) * MF_FIXR : float(st[w]) * MF_FIX;
+}
 
 // Buffer layout (0..29; Params at 30):
 inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
@@ -913,6 +936,7 @@ kernel void k_begin_subfv(MF_ARGS_SUBFV) {
     sf[S_DT] = (remain > 0.0f) ? dt : 0.0f;
     sf[S_QIN] = qin;
     st[S_QOUT] = 0u;
+    st[S_QOUT2] = 0u;
 }
 
 // every cell: water-surface elevation from the current volume
@@ -1295,8 +1319,7 @@ kernel void k_cont_subfv(MF_ARGS_SUBFV) {
     float tot = simd_sum(outflow);
     if (simd_is_first()) {
         if (tot != 0.0f)
-            atomic_fetch_add_explicit((device atomic_uint*)(st + S_QOUT),
-                                      uint(tot / MF_FIX + 0.5f), memory_order_relaxed);
+            mf_book(st, S_QOUT, S_QOUT2, tot, MF_FINE);
         if (wm > 0.0f)
             atomic_fetch_max_explicit((device atomic_uint*)(st + S_WNEXT), as_type<uint>(wm),
                                       memory_order_relaxed);
@@ -1315,7 +1338,7 @@ kernel void k_end_subfv(MF_ARGS_SUBFV) {
     st[S_STEPS] = st[S_STEPS] + 1u;
     sf[S_MINDT] = fmin(sf[S_MINDT], dt);
     sf[S_LASTDT] = dt;
-    sf[S_VOUT] += float(st[S_QOUT]) * MF_FIX * dt;
+    sf[S_VOUT] += mf_booked(st, S_QOUT, S_QOUT2, MF_FINE) * dt;
     sf[S_VIN] += sf[S_QIN] * dt;
     st[S_WMAX] = st[S_WNEXT];
 }

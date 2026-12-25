@@ -759,6 +759,27 @@ inline void a9_begin(device real* st, device real* inq, device const uint* s_cel
     st[S_RDEPTH] = rd;
 }
 
+#if defined(A9_F64) && !defined(A9_ROWS)
+// The GPU in double precision (Boann 16.1.0) books each total in two words, so the mass balance closes as
+// far as the water does: whole units in word w, and what is left over in word w + U_REST, in units of
+// 1 / A9_FIXN of one (1e-7 m3/s, 1e-9 m3; room for 4 million cells in a step).
+#define U_REST 4
+#define A9_FIXN 1024.0
+inline void a9_book(device uint* ust, uint w, real q, real unit) {
+    const real u = a9_min(q / unit, A9_FIXMAX);
+    const uint k = uint(u);
+    atomic_fetch_add_explicit((device atomic_uint*)&ust[w], k, memory_order_relaxed);
+    atomic_fetch_add_explicit((device atomic_uint*)&ust[w + U_REST], uint((u - k) * A9_FIXN + 0.5),
+                              memory_order_relaxed);
+}
+
+inline real a9_booked(device uint* ust, uint w, real unit) {
+    const real v = (ust[w] + ust[w + U_REST] / A9_FIXN) * unit;
+    ust[w + U_REST] = 0u;
+    return v;
+}
+#endif
+
 // The end of a step: totals, the step count, and whether the batch is done. Point-source volumes
 // are summed here in deck order (sdh: each source's signed volume, written by k_update).
 inline void a9_end(device real* st, device uint* ust, device real* rows, device const uint* s_kind,
@@ -777,9 +798,15 @@ inline void a9_end(device real* st, device uint* ust, device real* rows, device 
         rw[R_SMAX] = RL(0.0);
     }
 #else
+#if defined(A9_F64)
+    ein = a9_booked(ust, U_EIN, A9_FIXQ);
+    eout = a9_booked(ust, U_EOUT, A9_FIXQ);
+    clip = a9_booked(ust, U_CLIP, A9_FIXV);
+#else
     ein = (real)(ust[U_EIN]) * A9_FIXQ;
     eout = (real)(ust[U_EOUT]) * A9_FIXQ;
     clip = (real)(ust[U_CLIP]) * A9_FIXV;
+#endif
     smax = as_type<float>(ust[U_SMAX]);
     ust[U_EIN] = 0u;
     ust[U_EOUT] = 0u;
@@ -1411,6 +1438,16 @@ kernel void k_update(A9_ARGS) {
     if (clip != RL(0.0)) {
         rows[gid.y * A9_RW + R_CLIP] += clip;
     }
+#elif defined(A9_F64)
+    if (ein != RL(0.0)) {
+        a9_book(ust, U_EIN, ein, A9_FIXQ);
+    }
+    if (eout != RL(0.0)) {
+        a9_book(ust, U_EOUT, eout, A9_FIXQ);
+    }
+    if (clip != RL(0.0)) {
+        a9_book(ust, U_CLIP, clip, A9_FIXV);
+    }
 #elif defined(MF_OCL)
     // OpenCL: one atomic per cell that has a nonzero total (edge cells and clamped cells only,
     // so few), no subgroup sum. On PoCL's CPU device a subgroup total was added by every
@@ -1529,7 +1566,7 @@ kernel void k_obs(A9_ARGS) {
 #else
     real sm = simd_max(s);
     if (simd_is_first() && sm > RL(0.0)) {
-        atomic_fetch_max_explicit((device atomic_uint*)&ust[U_SMAX], as_type<uint>(sm),
+        atomic_fetch_max_explicit((device atomic_uint*)&ust[U_SMAX], as_type<uint>((float)sm),
                                   memory_order_relaxed);
     }
 #endif

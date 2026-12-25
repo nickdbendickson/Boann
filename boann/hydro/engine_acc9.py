@@ -40,6 +40,7 @@ from . import roughness
 from . import tracker
 from . import fvdeck
 from . import deckio as dio
+from . import precision as pr
 from . import deckwords
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
@@ -380,11 +381,11 @@ def _kernel_tables(d):
                     np.asarray(s_ser, np.uint32)), ekind, eser, rain, cblock
 
 
-def outflow_rounding(d, kind, t):
+def outflow_rounding(d, kind, t, real=np.float32):
     """The most, in m3, that a run of t seconds can book wrong at the grid's edge (outputs.manifest_warnings):
     on a GPU each step's flow through an open edge cell is rounded to 1e-4 m3/s (the kernels' A9_FIXQ). The
-    CPU build sums it as it is."""
-    if kind not in ("metal", "opencl"):
+    CPU build sums it as it is, and a GPU in double precision books what is left over too (a9_book)."""
+    if kind not in ("metal", "opencl") or real == np.float64:
         return 0.0
     v, k = d.valid, d.bounds.edge_kind
     return 0.5e-4 * t * sum(int(((np.asarray(k[s]) != 0) & e).sum())
@@ -691,7 +692,7 @@ def _wd_name(root, k):
     return "{}-{:04d}.wd".format(root, k)
 
 
-def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
+def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", precision=None):
     """Run a deck with the Boann 9 ACC engine; returns the stats dict."""
     def say(msg):
         if log:
@@ -703,14 +704,18 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
         say(n)
     for n in roughness.note_lines(d):
         say(n)
-    bk = ab.make(backend, log=say)
+    try:
+        prec = pr.wanted(precision, d.par)
+    except ValueError as e:
+        raise EngineError(str(e))
+    bk = ab.make(backend, log=say, prec=prec)
     try:
         return _run(d, bk, progress, cancel, say)
     except ab.be.AutoGPUError as e:
         say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
-    return run_par(par_path, progress, cancel, log, "cpu")
+    return run_par(par_path, progress, cancel, log, "cpu", precision)
 
 
 def _run(d, bk, progress, cancel, say):
@@ -998,6 +1003,7 @@ def _run(d, bk, progress, cancel, say):
     v_end = volume()
     stats = {
         "engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
+        "precision": pr.name(bk.real),
         "cells": d.ny * d.nx, "steps": tot["steps"], "sim_time_s": d.sim_time,
         "wall_s": round(time.time() - t_wall, 3), "cfl": d.alpha, "theta": d.theta,
         "initial_volume_m3": v_start, "final_volume_m3": v_end, "injected_m3": tot["vin"] + tot["rain"],   # point inflow + rain, as the FV family reports it
@@ -1005,7 +1011,7 @@ def _run(d, bk, progress, cancel, say):
         "outflow_m3": tot["vout"], "rain_m3": tot["rain"], "clipped_m3": tot["clip"],
         "mass_error_m3": v_end - v_start - (tot["vin"] + tot["rain"]) + tot["vout"]
         + tot["runon"] - tot.get("ret", 0.0),
-        "outflow_rounding_m3": outflow_rounding(d, bk.kind, d.sim_time),
+        "outflow_rounding_m3": outflow_rounding(d, bk.kind, d.sim_time, bk.real),
         "window": list(eng.win) if eng.win else None,
     }
     if lo is not None:

@@ -25,6 +25,25 @@ the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU run
 `--backend` or `DAMSAFETY_MF_BACKEND=metal|opencl|cpu` forces one: `cpu` brings back the
 float64 ACC, which can differ by more than round-off where ACC rings at a wet-dry front (theta 1).
 
+`--precision single|double` (Boann 16.1.0; `precision` in the deck, `DAMSAFETY_MF_PRECISION`) sets the
+numbers any solver computes in, on the CPU or a GPU:
+
+| Solver | CPU, `auto` | GPU, `auto` | `single` | `double` |
+|---|---|---|---|---|
+| `acc`, `accq`, `nit` | double | single | CPU, Metal, OpenCL | CPU, OpenCL |
+| `fv`, `fv2`, `dg2`, `fvq`, `subfv` | single | single | CPU, Metal, OpenCL | CPU, OpenCL |
+
+Single is right for most flood maps. Double is for a small inflow or light rain on deep water, for a
+mass balance that must close, and for checking whether a result depends on rounding. It needs an OpenCL
+GPU with double precision (`boann check` says which has it); no Apple GPU has, so there `--backend metal`
+stops and `auto` runs the CPU build. On Windows `auto` keeps to the Intel Arc in double as in single. A run never falls back to single by itself, and `run.json` records
+what ran.
+
+What double costs, on a valley of 1.1 million cells: next to nothing on the CPU (ACC 1.09, FV2 0.96, DG2 1.02
+times the single run). On an Intel Arc 140T: ACC 1.25, `accq` 1.4, FV1 1.7,
+`fvq` 1.9, NIT 2.1, sub-grid FV 3.0, FV2 3.6 and DG2 3.7 times, and its kernels take about twice as long to
+compile. (Measured with other programs running: take them as a guide.)
+
 ## Files
 
 | File | What it is |
@@ -33,6 +52,7 @@ float64 ACC, which can differ by more than round-off where ACC rings at a wet-dr
 | `kernels_fv.metal` | The shock-capturing HLLC finite-volume scheme (FV1/FV2/DG2), as Metal kernels. |
 | `mf_shim.h`, `cpu_kernels_fv.cpp` | The CPU build of `kernels_fv.metal`, compiled as C++, and the fast ASCII grid writer. |
 | `backends.py` | `MetalBackend` / `CpuBackend`, parameterised by a `Spec`: one Metal/`ctypes` and one C++ build path. |
+| `precision.py` | `--precision`: the words, and the double text of the finite-volume kernels, made from their float source. |
 | `fvdeck.py` | The FV family's deck (boundaries through `bc9.py`) and the terrain breach. |
 | `breach_trigger.py` | The breach file's optional level-and-duration start (`trigger_level_m`, `trigger_duration_s`), shared by every solver that cuts the notch. |
 | `engine_fv.py`, `engine_fv2.py`, `engine_dg2.py`, `engine_subfv.py`, `engine_nit.py` | The FV1/FV2/DG2, sub-grid FV and NIT drivers: the same deck and result files. |
@@ -61,6 +81,7 @@ compile smoke so a PATH stub without headers is skipped); it is compiled once in
 ```
 python3 boann.py run DECK.par [--solver acc|accq|fv|fv2|fvq|dg2|subfv|nit]
                               [--backend auto|metal|cpu|opencl]
+                              [--precision auto|single|double]
                               [--no-limiter] [--progress] [--quiet] [--stats-json stats.json]
                               [--profile]
 python3 boann.py run CASE.toml [--solver ...] [--backend ...]   # a TOML case (Boann 10.1.0)

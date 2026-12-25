@@ -40,7 +40,7 @@ ga_dthetafile ga_f0 ga_ks ga_ksfile ga_psi ga_psifile ga_recover_h gaugefile ice
 ice_thickness icefile initial_tstep inittm_depth losses lossint manningfile massint ncint
 nclassfile ndepth ndepthfile nitcoarse nitconvpad nitconvtable nitcrestheight nitcrests
 nitdownscale nitdsgrow nitfloor nitsinuosity nitslopegate nitsubn nittheta nolimitslopes outputs
-padapt_deta padapt_fr padaptive padaptive_all pointfile qt_areas qt_blockmap qt_channel_buffer
+padapt_deta padapt_fr padaptive padaptive_all pointfile precision qt_areas qt_blockmap qt_channel_buffer
 qt_channel_km2 qt_channels qt_coarsest qt_dryskip qt_finest qt_levels qt_line_buffer qt_maxlevel
 qt_point_radius qt_relief qt_tile qt_tol rainfall reservoirfile resroot restartfile restartint
 return_frac return_fracfile return_k_h runon sampleint saveint scs_dry_h scs_lambda sim_time
