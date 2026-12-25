@@ -149,7 +149,7 @@ def _fed(backend, precision, solvers=FED, before=(), rain=0.0, extra=()):
         made = v1 - v0 - came
         if abs(made) >= (1e-3 if precision == "single" else 1e-6):
             wrong[solver] = round(made, 6)
-        if extra == CAP1:                            # the deck is one that holds the links
+        if extra == CAP1 and solver not in wrong:    # the deck is one that holds the links
             cut = sum(c.get("shared_cut_m3", 0.0) for c in s["culverts"])
             assert cut > 1.0, (solver, backend, precision, cut)
     assert not wrong, "m3 made of {:.1f} m3 that came in, {} in {}: {}".format(
