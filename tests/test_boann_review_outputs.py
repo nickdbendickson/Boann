@@ -7,7 +7,10 @@
 - condition freeze (#11): a freeze raster that is offset from the DEM, or in another coordinate system,
   is refused; one a rounded header number off, or in the same system under another name, is not.
 - condition units (#12): a DEM in feet gives the carves, refusals and margins of the same ground in
-  metres, and is written back in feet; one in degrees is refused; one in metres is untouched."""
+  metres, and is written back in feet; one in degrees is refused; one in metres is untouched.
+- its second round: heights of an unstated unit in a foot CRS pass the limits both ways, with a warning;
+  the output's band names its unit, so conditioning it again gives the same; a unit text with a datum in
+  it is read; a freeze raster is compared by its horizontal system."""
 import contextlib
 import io
 import json
@@ -322,7 +325,7 @@ def test_boann_condition_limits_are_metres_on_a_dem_in_feet():
                                  (4.0, True, "refused_keepout")):
             z = _valley(fill)
             m = _tif(p("m.tif"), z, GT, 26914)
-            f = _tif(p("f.tif"), z / FT, fgt, 2265)
+            f = _tif(p("f.tif"), z / FT, fgt, 2265, "foot")
             got, lines = [], []
             for dem, out, lay in ((m, "mo.tif", layers[0]), (f, "fo.tif", layers[1])):
                 got.append(C.condition_file(dem, p(out), keepout_layers=[lay] if keep else (),
@@ -356,7 +359,8 @@ def test_boann_condition_takes_the_elevation_unit_apart_from_the_horizontal_one(
                  FT),
                 ("foot heights, metre grid, by --z-unit", z / FT, GT, 26914, None, "ft", FT),
                 ("foot heights, no coordinate system", z / FT, GT, None, None, "ft", FT),
-                ("survey feet", z / FT, fgt, "ESRI:102720", None, None, 1200.0 / 3937.0),
+                ("foot heights, survey foot grid, by --z-unit", z / FT, fgt, "ESRI:102720", None,
+                 "ft", FT),
                 ("a vertical system in feet", z / FT, GT, "EPSG:26914+6360", None, None,
                  1200.0 / 3937.0)):
             info = C.condition_file(_tif(p("x.tif"), a, gt, epsg, unit), p("xo.tif"), backend="cpu",
@@ -395,3 +399,196 @@ def test_boann_condition_takes_a_dem_with_no_coordinate_system_as_metres_and_say
         assert a["carved"] == b["carved"] == 1 and a["max_cut_m"] == b["max_cut_m"]
         assert np.array_equal(_read(p("mo.tif")), _read(p("no.tif")))
         assert sum("no coordinate system" in s for s in lines) == 1, lines
+
+
+FGT = (FX0, DX / FT, 0.0, FY0, 0.0, -DX / FT)          # the same cells in a foot CRS
+
+
+def test_boann_condition_holds_the_limits_both_ways_when_the_height_unit_is_not_stated():
+    """A foot CRS and nothing that names the height unit (a metre DEM reprojected to State Plane): a
+    fill 8 m high was taken as 8 ft and carved. Read as metres the cap is the stricter; read as feet
+    the least depth of a crossing is, so a pond of 0.6 (m, or 0.18 m if feet) is left."""
+    from boann.grid import condition as C
+    with _folder() as p:
+        def run(a, epsg=2265, gt=FGT, unit=None, **k):
+            lines = []
+            info = C.condition_file(_tif(p("x.tif"), a, gt, epsg, unit), p("xo.tif"), backend="cpu",
+                                    log=lines.append, **k)
+            with open(p("xo.tif.json")) as f:
+                js = json.load(f)
+            with open(p("xo.tif.deltalog.md")) as f:
+                md = f.read()
+            return info, js, md, [s for s in lines if "WARNING" in s and "--z-unit" in s]
+
+        # an 8 m embankment, in metres: refused, as before the units were converted
+        info, js, md, warn = run(_valley(8.0))
+        assert info["carved"] == 0 and info["refused_max_cut"] == 1, info
+        assert np.array_equal(_read(p("xo.tif")), _valley(8.0).astype(np.float32))
+        # said, once, with the remedy, and recorded
+        assert len(warn) == 1 and "--z-unit ft or --z-unit m" in warn[0] and "x.tif" in warn[0], warn
+        assert js["dem_z_unit_stated"] is False and js["dem_z_unit_m"] is None, js
+        assert abs(js["dem_xy_unit_m"] - FT) < 1e-12 and "--z-unit ft" in js["warnings"][0], js
+        assert "--z-unit ft" in md, md
+        import sqlite3
+        db = sqlite3.connect(p("xo.tif.deltalog.sqlite"))
+        got = [r[0] for r in db.execute("select params_json from delta_log")]
+        db.close()
+        assert got and all("height unit not stated" in g for g in got), got
+        # the same ground in feet, 13 ft high: 4 m, but nobody knows
+        info, js, md, warn = run(_valley(4.0) / FT)
+        assert info["carved"] == 0 and info["refused_max_cut"] == 1 and len(warn) == 1, info
+        info, js, md, warn = run(_valley(4.0) / FT, z_unit="ft")
+        assert info["carved"] == 1 and not warn and js["dem_z_unit_stated"] is True, (info, warn)
+        # what both readings allow is carved
+        info, js, md, warn = run(_valley(4.0))
+        assert info["carved"] == 1 and abs(info["max_cut_m"] - 4.0) < 0.3 and len(warn) == 1, info
+        # a pond 0.6 deep is a crossing in metres and too shallow for one in feet
+        low = _valley(0.6)
+        assert run(low, z_unit="m")[0]["carved"] == 1 and run(low, z_unit="ft")[0]["carved"] == 0
+        info, js, md, warn = run(low)
+        assert info["carved"] == 0 and info["left_by_z_unit"] == 1 and len(warn) == 1, info
+        assert run(low, classes=None)[0]["carved"] == 1          # every class: depth decides nothing
+        # a metre CRS is not in doubt
+        info, js, md, warn = run(low, 26914, GT)
+        assert info["carved"] == 1 and not warn and "dem_z_unit_stated" not in js, (info, warn)
+        assert "warnings" not in js and "left_by_z_unit" not in js, js
+
+
+def test_boann_condition_command_warns_of_an_unstated_height_unit():
+    from boann.grid.__main__ import condition_cli
+    with _folder() as p:
+        dem = _tif(p("x.tif"), _valley(8.0), FGT, 2265)
+        for flag, said in (([], True), (["--z-unit", "m"], False)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                assert condition_cli([dem, p("o.tif"), "--backend", "cpu"] + flag) == 0
+            t = out.getvalue()
+            assert ("--z-unit ft or --z-unit m" in t) == said and "0 carved" in t, t
+            assert ("does not say" in t.splitlines()[-1]) == said, t
+
+
+def test_boann_condition_gives_the_same_limits_on_its_own_output():
+    """The output did not name its height unit, so a second pass read another one: a DEM of metre
+    heights in a foot CRS, refused at first, was carved, and a foot DEM in UTM was read as metres."""
+    from osgeo import gdal, osr
+    from boann.grid import condition as C
+
+    def about(path):
+        t = gdal.Open(path)
+        s = osr.SpatialReference(t.GetProjection())
+        return t.GetRasterBand(1).GetUnitType(), s.GetAttrValue("VERT_CS")
+    with _folder() as p:
+        for fill, want in ((4.0, "carved"), (8.0, "refused_max_cut")):
+            z = _valley(fill)
+            for name, a, gt, epsg, unit, flag, out_unit, vert in (
+                    ("metre band, foot grid", z, FGT, 2265, "metre", None, "metre", None),
+                    ("foot band, metre grid", z / FT, GT, 26914, "foot", None, "foot", None),
+                    ("the band's own words", z / FT, GT, 26914, "feet (US survey) NAVD88", None,
+                     "feet (US survey) NAVD88", None),
+                    ("flag m, foot grid", z, FGT, 2265, None, "m", "metre", None),
+                    ("flag ft, metre grid", z / FT, GT, 26914, None, "ft", "foot", None),
+                    ("flag ft, foot grid", z / FT, FGT, 2265, None, "ft", "foot", None),
+                    ("flag against the band", z / FT, GT, 26914, "metre", "ft", "foot", None),
+                    ("flag against the vertical system", z / FT, GT, "EPSG:26914+5703", None, "ft",
+                     "foot", None),
+                    ("flag against a unit that is neither", z, GT, 26914, "fathom", "m", "metre", None),
+                    ("vertical system in feet", z / FT, GT, "EPSG:26914+6360", None, None,
+                     "US survey foot", "NAVD88 height (ftUS)"),
+                    ("flag ft, survey feet", z / FT, GT, "EPSG:26914+6360", None, "ft",
+                     "US survey foot", "NAVD88 height (ftUS)"),
+                    ("vertical system in metres", z, FGT, "EPSG:2265+5703", None, None, "metre",
+                     "NAVD88 height"),
+                    ("nothing known, foot grid", z, FGT, 2265, None, None, "", None),
+                    ("plain metres", z, GT, 26914, None, None, "", None)):
+                lines = []
+                one = C.condition_file(_tif(p("x.tif"), a, gt, epsg, unit), p("o1.tif"), z_unit=flag,
+                                       backend="cpu", log=lines.append)
+                assert one[want] == 1 and one["carved"] == (want == "carved"), (name, one)
+                assert about(p("o1.tif")) == (out_unit, vert), (name, about(p("o1.tif")))
+                assert any("written without that vertical" in s for s in lines) == (
+                    name == "flag against the vertical system"), (name, lines)
+                # the same barrier in the output's place: its unit is read as the first pass read it
+                assert C._z_unit(p("o1.tif"), C._read_raster(p("o1.tif"))[2])[0] == (
+                    one.get("dem_z_unit_m", 1.0)), name
+                two = C.condition_file(p("o1.tif"), p("o2.tif"), backend="cpu")
+                assert two["refused_max_cut"] == one["refused_max_cut"] and two["carved"] == 0, (
+                    name, two)
+                assert np.array_equal(_read(p("o2.tif")), _read(p("o1.tif"))), name
+                assert about(p("o2.tif")) == about(p("o1.tif")), name
+
+
+def test_boann_condition_reads_a_unit_text_with_a_datum_or_a_qualifier():
+    from boann.grid import condition as C
+    with _folder() as p:
+        z = _valley()
+        for text, a, gt, epsg, warned in (
+                ("meters above NAVD88", z, GT, 26914, False), ("m NAVD88", z, FGT, 2265, False),
+                ("feet (US survey)", z / FT, GT, 26914, False), ("NAVD88", z, GT, 26914, True),
+                ("NAVD88", z, FGT, 2265, True)):
+            lines = []
+            info = C.condition_file(_tif(p("x.tif"), a, gt, epsg, text), p("xo.tif"), backend="cpu",
+                                    log=lines.append)
+            assert info["carved"] == 1 and abs(info["max_cut_m"] - 4.0) < 0.3, (text, epsg, info)
+            assert sum("WARNING" in s and "--z-unit" in s for s in lines) == warned, (text, lines)
+            assert bool(info.get("warnings")) == warned, (text, info)
+        _refused(("x.tif", "both metres and feet", "--z-unit"), C.condition_file,
+                 _tif(p("x.tif"), z, GT, 26914, "foot (0.3048 m)"), p("no.tif"), backend="cpu")
+    for text, unit in (
+            ("meters above NAVD88", 1.0), ("m NAVD88", 1.0), ("Meter (m)", 1.0), ("NAVD88_metres", 1.0),
+            ("m a.s.l.", 1.0), ("m.a.s.l.", 1.0), ("foot (International)", FT), ("feet (US survey)", FT),
+            ("US survey foot", FT), ("us-ft", FT), ("ftUS", FT), ("ft a.m.s.l.", FT),
+            ("feet above m.s.l.", FT), ("NAVD88", None), ("elevation", None), ("unknown", None)):
+        assert C._unit_in(text) == unit, (text, C._unit_in(text))
+    for text in ("fathom", "cm", "centimetres above datum", "US survey foot (0.3048 m)",
+                 "feet and inches"):
+        _refused(("which ",), C._unit_in, text)
+
+
+def test_boann_condition_compares_a_freeze_raster_by_its_horizontal_system():
+    """One grid, and only the vertical datum differs, or one datum is not named: the crest is frozen,
+    as it was. A system GDAL cannot relate to the DEM's is refused for that, not as somewhere else,
+    and GDAL does not print both systems."""
+    import subprocess
+    import sys
+    from osgeo import osr
+    from boann.grid import condition as C
+    none = "+proj=utm +zone={} +ellps=GRS80 +units=m +no_defs"
+    ok = (("EPSG:26914+5702", "EPSG:26914+5703", False), ("EPSG:26914+5703", 26914, False),
+          (26914, "EPSG:26914+6360", False), (none.format(14), 26914, True),
+          (26914, none.format(14), True))
+    bad = ((26914, none.format(13), "somewhere else"), ("EPSG:26914+5703", "EPSG:26713+5703",
+                                                        "somewhere else"),
+           (26914, "+proj=utm +zone=14 +ellps=clrk66 +units=m +no_defs", "somewhere else"),
+           (26914, "IAU_2015:49910", "cannot be shown"))
+    with _folder() as p:
+        z = _valley()
+        crest = np.zeros((NY, NX))
+        crest[:, ROAD] = 1.0
+        for dem, frz, warned in ok:
+            lines = []
+            d = _tif(p("dem.tif"), z, GT, dem)
+            info = C.condition_file(d, p("out.tif"), freeze_path=_tif(p("f.tif"), crest, GT, frz),
+                                    backend="cpu", acknowledge="a test", log=lines.append)
+            assert info["refused_freeze"] == 1 and info["carved"] == 0, (dem, frz, info)
+            assert sum("names no datum" in s for s in lines) == warned, (dem, frz, lines)
+        for dem, frz, why in bad:
+            if isinstance(frz, str) and frz.startswith("IAU"):
+                try:
+                    osr.SpatialReference().SetFromUserInput(frz)
+                except RuntimeError:
+                    continue
+            _refused(("f.tif", "another coordinate system", why), C.condition_file,
+                     _tif(p("dem.tif"), z, GT, dem), p("no.tif"), backend="cpu",
+                     freeze_path=_tif(p("f.tif"), crest, GT, frz))
+        # GDAL prints from C, past sys.stderr: look at a process of its own
+        code = ("import sys; from boann.grid import condition as C; from osgeo import osr\n"
+                "w = []\n"
+                "for c in sys.argv[1:]:\n"
+                "    s = osr.SpatialReference(); s.SetFromUserInput(c); w.append(s.ExportToWkt())\n"
+                "print(C._same_place(w[0], w[1], [(6e5, 5.2e6)], 1.0))")
+        for mode in ("NO", "YES"):
+            r = subprocess.run(
+                [sys.executable, "-c", code, "EPSG:26914", none.format(14)], capture_output=True,
+                text=True, env=dict(os.environ, OGR_USE_EXCEPTIONS=mode, OSR_USE_EXCEPTIONS=mode),
+                cwd=os.path.abspath(os.path.join(os.path.dirname(C.__file__), "..", "..")))
+            assert r.stdout.strip() == "alike" and "ERROR" not in r.stderr, (r.stdout, r.stderr[-800:])

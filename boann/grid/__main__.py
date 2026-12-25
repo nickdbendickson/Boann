@@ -16,8 +16,9 @@
           --buffer-m M        margin around each keep-out feature (default 25)
           --freeze FILE       raster on the DEM grid, non-zero = frozen embankment / dam crest
                               (refused when it is offset or in another coordinate system)
-          --z-unit ft|m       the DEM's elevation unit (default: what the DEM says of it, else feet
-                              in a foot CRS and metres in any other)
+          --z-unit ft|m       the DEM's elevation unit (default: what the DEM says of it, else metres;
+                              in a foot CRS that says nothing of it, a carve must pass the limits
+                              both as feet and as metres, with a warning)
           --min-accum N       drainage cells a crossing must carry (default 20)
           --max-cut M         deepest cut allowed, m (default 6); --no-cap for none
           --all-classes       carve every depression class (the pre-3.57.0 sweep; not advised)
@@ -172,7 +173,9 @@ def condition_cli(argv):
         max_cut_m=None if a.no_cap else a.max_cut, backend=a.backend,
         acknowledge=a.acknowledge, log=print, method=a.fill_method, z_unit=a.z_unit)
     print("done in {:.1f} s: {carved:,} carved, {cells_lowered:,} cells lowered, deepest cut "
-          "{max_cut_m:.2f} m, {flow_dead_ends:,} flow dead ends".format(time.time() - t0, **info))
+          "{max_cut_m:.2f} {unit}, {flow_dead_ends:,} flow dead ends".format(
+              time.time() - t0, unit="m" if info.get("dem_z_unit_stated", True) else
+              "(m or ft: the DEM does not say, see the warning)", **info))
     return 0
 
 
