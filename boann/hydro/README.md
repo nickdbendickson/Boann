@@ -827,12 +827,14 @@ without `losses` writes the same files as before. Written from the published met
 
 - `losses scs`: SCS curve number, USDA NRCS NEH Part 630 Chapter 10: S = 1000 / CN - 10 (in),
   Ia = `scs_lambda` x S (default 0.2), Q = (P - Ia)^2 / (P - Ia + S) for P > Ia. Words: `cn N`
-  and / or `cnfile GRID` (a grid's no-data cells take `cn`, else 100).
+  and / or `cnfile GRID` (a grid's no-data cells take `cn`, else 100). A curve number outside 1-100
+  on a cell of the DEM stops the run.
 - `losses greenampt`: Green-Ampt by the ponding-time method (Chow, Maidment and Mays 1988,
   sections 4.3-4.4): before ponding all the rain soaks in; ponding starts at
   Fp = Ks psi dtheta / (i - Ks); after it F follows the implicit Green-Ampt equation. Words:
   `ga_ks` (mm/h), `ga_psi` (mm), `ga_dtheta` (0-1), each a value or a `...file` grid, and `ga_f0`
-  (mm infiltrated at the start, default 0).
+  (mm infiltrated at the start, default 0). A `ga_dtheta` outside 0-1 (a per cent), or a negative
+  `ga_ks` or `ga_psi`, stops the run.
 
 How it runs: every `lossint` seconds (default 60) the engine computes each cell's share of the
 coming interval's rain that reaches the grid (rainfall excess), and the kernels add rain x share.
