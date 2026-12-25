@@ -1043,16 +1043,18 @@ coordinates.
 raises in feet and drainage areas in square miles, and writes the culvert file's sizes in
 feet (`span_ft`, `rise_ft`, `invert_up_ft`, `invert_dn_ft`, `length_ft`, `"units": "feet"`);
 `--units si` gives metres and km2 (`span_m` ...). `deck` and `check` read either. Distances on
-the ground follow the DEM's CRS (a US-foot CRS such as EPSG:2266 works), and the DEM's
-elevations are taken in its CRS's linear unit unless `--z-unit ft|m` says otherwise. The
-deck's `.culvert` file and the engine stay in metres.
+the ground follow the DEM's CRS (a US-foot CRS such as EPSG:2266 works). The DEM's elevations are
+in the unit `--z-unit ft|m` gives (`--fine-z-unit` for the fine DEM), else the one its band or its
+vertical coordinate system names; when nothing names one, in feet in a foot CRS, with a warning, and
+in metres otherwise. Each command prints the unit it took. The deck's `.culvert` file and the engine
+stay in metres.
 
 - `boann prep crest DEM OUT.tif --lines roads.geojson --fine LIDAR [--keep-open lines]
   [--bridges points] [--max-raise 16.4]`: crest burn. Each cell of 4 m (13 ft) or more that a road or rail line crosses
   is raised to the highest ground of a 2 m or finer DEM inside it (GDAL "max" at full
   resolution), never lowered, never by more than 5 m (16.4 ft), and never within 1.5 cells of a
   `--keep-open` line or a bridge point. A cell's average loses a 1-2 m embankment that the
-  real ground holds a flood behind.
+  real ground holds a flood behind. The output's band names the DEM's elevation unit.
 - `boann prep culverts DEM OUT.geojson --roads roads.geojson (--channels lines |
   --min-area A) [--known culverts.geojson] [--fine LIDAR]`: the culvert finder. Every
   road / drainage crossing becomes a GUESSED culvert, named "guess: ...", `surveyed` false,
