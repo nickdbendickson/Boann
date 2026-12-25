@@ -181,9 +181,11 @@ class Culvert:
         self.dn = (float(x_dn), float(y_dn))
         self.sec = Section(shape, span, rise)
         self.shape = shape
-        if shape == "pipe" and abs(float(span) - float(rise)) > PIPE_ROUND_TOL * float(rise):
+        # (the 1e-9 lets a span exactly 1 % off pass however its decimals round)
+        if shape == "pipe" and (abs(float(span) - float(rise))
+                                > PIPE_ROUND_TOL * float(rise) * (1.0 + 1e-9)):
             raise CulvertError("{}: a pipe is round, so its span must equal its rise (the "
-                               "diameter), not span {:g} and rise {:g}".format(
+                               "diameter), not span {:g} m and rise {:g} m".format(
                                    self.name, float(span), float(rise)))
         # a pipe's span is its diameter, so the opening's width and its hydraulics are one pipe's
         self.span, self.rise = self.sec.B, self.sec.D

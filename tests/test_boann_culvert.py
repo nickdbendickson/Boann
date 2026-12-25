@@ -179,13 +179,15 @@ def test_boann_culvert_pipe_is_as_wide_as_its_diameter():
     flow was the 1 m pipe's while the patches were as wide as the span. One that differs by
     rounding takes the rise, so the width, the patches and the tables are the diameter's."""
     ends = dict(x_up=0.0, y_up=0.0, x_dn=10.0, y_dn=0.0, inv_up=0.0, inv_dn=0.0)
-    for span, rise in ((3.0, 1.0), (1.0, 3.0), (1.2, 0.9), (1.02, 1.0), (0.98, 1.0)):
+    for span, rise in ((3.0, 1.0), (1.0, 3.0), (1.2, 0.9), (1.012, 1.0), (0.988, 1.0),
+                       (0.309, 0.3)):
         msg = _refusal(cv.Culvert, "c1", shape="pipe", span=span, rise=rise, **ends)
         assert msg == ("c1: a pipe is round, so its span must equal its rise (the diameter), "
-                       "not span {:g} and rise {:g}".format(span, rise)), msg
+                       "not span {:g} m and rise {:g} m".format(span, rise)), msg
         c = cv.Culvert("c1", shape="box", span=span, rise=rise, **ends)      # a box may
         assert (c.span, c.rise, c.width) == (span, rise, span)
-    for span, rise in ((0.61, 0.6096), (0.46, 0.4572), (0.9144, 0.9144)):
+    for span, rise in ((0.61, 0.6096), (0.46, 0.4572), (0.9144, 0.9144), (1.009, 1.0),
+                       (3.02, 3.0), (1.01, 1.0), (0.99, 1.0), (0.505, 0.5)):
         c = cv.Culvert("c1", shape="pipe", span=span, rise=rise, barrels=3, wall=0.2, **ends)
         assert c.span == c.rise == c.sec.B == c.sec.D == rise
         assert abs(c.width - (3 * rise + 2 * 0.2)) < 1e-12, c.width
@@ -206,7 +208,7 @@ def test_boann_culvert_reader_refuses_an_unequal_pipe_with_the_line():
                     + line.format("PIPE", 3))
         msg = _refusal(cv.read_culverts, p)
         assert msg == ("run.culvert line 4: c1: a pipe is round, so its span must equal its rise "
-                       "(the diameter), not span 3 and rise 1"), msg
+                       "(the diameter), not span 3 m and rise 1 m"), msg
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
