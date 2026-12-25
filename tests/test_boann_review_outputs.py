@@ -542,3 +542,53 @@ def test_boann_condition_reads_a_unit_text_with_a_datum_or_a_qualifier():
     for text in ("fathom", "cm", "centimetres above datum", "US survey foot (0.3048 m)",
                  "feet and inches"):
         _refused(("which ",), C._unit_in, text)
+
+
+def test_boann_condition_compares_a_freeze_raster_by_its_horizontal_system():
+    """One grid, and only the vertical datum differs, or one datum is not named: the crest is frozen,
+    as it was. A system GDAL cannot relate to the DEM's is refused for that, not as somewhere else,
+    and GDAL does not print both systems."""
+    import subprocess
+    import sys
+    from osgeo import osr
+    from boann.grid import condition as C
+    none = "+proj=utm +zone={} +ellps=GRS80 +units=m +no_defs"
+    ok = (("EPSG:26914+5702", "EPSG:26914+5703", False), ("EPSG:26914+5703", 26914, False),
+          (26914, "EPSG:26914+6360", False), (none.format(14), 26914, True),
+          (26914, none.format(14), True))
+    bad = ((26914, none.format(13), "somewhere else"), ("EPSG:26914+5703", "EPSG:26713+5703",
+                                                        "somewhere else"),
+           (26914, "+proj=utm +zone=14 +ellps=clrk66 +units=m +no_defs", "somewhere else"),
+           (26914, "IAU_2015:49910", "cannot be shown"))
+    with _folder() as p:
+        z = _valley()
+        crest = np.zeros((NY, NX))
+        crest[:, ROAD] = 1.0
+        for dem, frz, warned in ok:
+            lines = []
+            d = _tif(p("dem.tif"), z, GT, dem)
+            info = C.condition_file(d, p("out.tif"), freeze_path=_tif(p("f.tif"), crest, GT, frz),
+                                    backend="cpu", acknowledge="a test", log=lines.append)
+            assert info["refused_freeze"] == 1 and info["carved"] == 0, (dem, frz, info)
+            assert sum("names no datum" in s for s in lines) == warned, (dem, frz, lines)
+        for dem, frz, why in bad:
+            if isinstance(frz, str) and frz.startswith("IAU"):
+                try:
+                    osr.SpatialReference().SetFromUserInput(frz)
+                except RuntimeError:
+                    continue
+            _refused(("f.tif", "another coordinate system", why), C.condition_file,
+                     _tif(p("dem.tif"), z, GT, dem), p("no.tif"), backend="cpu",
+                     freeze_path=_tif(p("f.tif"), crest, GT, frz))
+        # GDAL prints from C, past sys.stderr: look at a process of its own
+        code = ("import sys; from boann.grid import condition as C; from osgeo import osr\n"
+                "w = []\n"
+                "for c in sys.argv[1:]:\n"
+                "    s = osr.SpatialReference(); s.SetFromUserInput(c); w.append(s.ExportToWkt())\n"
+                "print(C._same_place(w[0], w[1], [(6e5, 5.2e6)], 1.0))")
+        for mode in ("NO", "YES"):
+            r = subprocess.run(
+                [sys.executable, "-c", code, "EPSG:26914", none.format(14)], capture_output=True,
+                text=True, env=dict(os.environ, OGR_USE_EXCEPTIONS=mode, OSR_USE_EXCEPTIONS=mode),
+                cwd=os.path.abspath(os.path.join(os.path.dirname(C.__file__), "..", "..")))
+            assert r.stdout.strip() == "alike" and "ERROR" not in r.stderr, (r.stdout, r.stderr[-800:])

@@ -228,29 +228,48 @@ def _z_unit(path, wkt, flag=None):
 FREEZE_OFF_CELLS = 0.1
 
 
+_NO_DATUM_RE = re.compile(r"unknown|unnamed|undefined|not[ _]specified", re.I)
+
+
 def _same_place(a, b, points, near):
     """Whether the coordinates `points` of the CRS `a` (WKT) are the same places in `b`, to `near`
-    units: one system under two names, or two a hair apart (NAD83 and its realisations). False when
-    GDAL knows no transformation between them better than a guess."""
+    units: "same" for one system under two names, or two a hair apart (NAD83 and its realisations);
+    "elsewhere"; "alike" when one names no datum and they agree but for that; "unknown" when GDAL
+    knows no transformation between them better than a guess. Heights have no part in it."""
     from . import gdalsafe as GS
-    _g, _o, osr = _gdal()
+    gdal, _o, osr = _gdal()
     sa, sb = osr.SpatialReference(), osr.SpatialReference()
     for s, wkt in ((sa, a), (sb, b)):
         GS.call("reading a coordinate system", s.ImportFromWkt, wkt)
+        _strip_vertical(s)
         s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     if sa.IsSame(sb):
-        return True
-    try:
+        return "same"
+
+    def moved(guess):
         opts = osr.CoordinateTransformationOptions()
-        opts.SetBallparkAllowed(False)
+        opts.SetBallparkAllowed(guess)
         tr = GS.call("comparing", osr.CreateCoordinateTransformation, sa, sb, opts)
         for x, y in points:
             u, v = GS.call("comparing", tr.TransformPoint, float(x), float(y))[:2]
-            if not (abs(u - x) <= near and abs(v - y) <= near):         # False for inf and NaN
-                return False
-    except RuntimeError:
+            if not (abs(u - x) <= near and abs(v - y) <= near):         # True for inf and NaN
+                return True
         return False
-    return True
+    gdal.PushErrorHandler("CPLQuietErrorHandler")       # it prints both systems when it knows no way
+    try:
+        try:
+            return "elsewhere" if moved(False) else "same"
+        except RuntimeError:
+            pass
+        if any(_NO_DATUM_RE.search(s.GetAttrValue("DATUM") or "unknown") for s in (sa, sb)):
+            try:
+                return "elsewhere" if moved(True) else "alike"
+            except RuntimeError:
+                pass
+        return "unknown"
+    finally:
+        gdal.PopErrorHandler()
+        gdal.ErrorReset()
 
 
 def _check_freeze_grid(path, shape, gt, wkt, dem_path, dem_shape, dem_gt, dem_wkt, say):
@@ -275,13 +294,24 @@ def _check_freeze_grid(path, shape, gt, wkt, dem_path, dem_shape, dem_gt, dem_wk
     if bool(wkt) != bool(dem_wkt):
         say("[boanngrid] {} has no coordinate system: the freeze raster {} is taken to be in the "
             "DEM's, as its corners match".format(dem_path if wkt else path, path))
-    elif wkt and not _same_place(wkt, dem_wkt, own, FREEZE_OFF_CELLS * cell):
+    elif wkt:
+        how = _same_place(wkt, dem_wkt, own, FREEZE_OFF_CELLS * cell)
+        if how == "same":
+            return
         _g, _o, osr = _gdal()
+        names = osr.SpatialReference(wkt).GetName(), osr.SpatialReference(dem_wkt).GetName()
+        if how == "alike":
+            say("[boanngrid] WARNING: the coordinate system of the freeze raster {} ({}) or of the DEM "
+                "{} ({}) names no datum: the raster is taken to be in the DEM's, as its corners "
+                "match".format(path, names[0], dem_path, names[1]))
+            return
         raise ValueError(
-            "freeze raster {} is in another coordinate system ({}) than the DEM {} ({}), so the crest "
-            "it marks is somewhere else on the DEM. {}, or give it the DEM's coordinate system if its "
-            "own is wrong".format(path, osr.SpatialReference(wkt).GetName(), dem_path,
-                                  osr.SpatialReference(dem_wkt).GetName(), fix))
+            "freeze raster {} is in another coordinate system ({}) than the DEM {} ({}), {}. {}, or "
+            "give it the DEM's coordinate system if its own is wrong".format(
+                path, names[0], dem_path, names[1],
+                "so the crest it marks is somewhere else on the DEM" if how == "elsewhere" else
+                "and GDAL knows no transformation between the two, so the crest it marks cannot be "
+                "shown to be in the same place on the DEM", fix))
 
 
 def keepout_mask(shape, geotransform, wkt, layers, buffer_m=DEFAULT_BUFFER_M):
