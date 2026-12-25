@@ -1804,7 +1804,8 @@ forward Euler in time:
   long whatever the inflow. The peak in the source cell was then too high (22 m for 5.3 m on FV1 in
   `test_boann_first_step.py`'s case at `initial_tstep` 10), and the depth clip could make water: on
   FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` where it then fell at once. Sub-grid FV
-  takes the rule by volume, on the wet part of the cell (`mf_src_dt_sub`). On steep ground its later
+  takes the rule by volume, on the wet part of the cell, and for the largest inflow in the step
+  (`mf_src_dt_sub`, `mf_series_max`). On steep ground its later
   steps can still be coarse: on a 20 % slope under 40 and 80 m cells (r = 4 and 8) peaks well below
   the source were 0.9 and 1.6 m off; `cfl` 0.2 or `initial_tstep` 1 brought both within 0.4 m.
   FREE edges let water out only, and

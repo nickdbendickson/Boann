@@ -149,6 +149,26 @@ def test_boann_first_step_of_a_falling_inflow_makes_no_water():
         shutil.rmtree(root, True)
 
 
+def test_boann_first_step_does_not_jump_a_peak_that_falls_at_once():
+    """5000 m3/s falling to 0.5 in 3 s, initial_tstep 10. Sub-grid FV takes the rate at the end of a
+    step: sized by that rate, the first step jumped the peak and took in 30 m3 of the 7479."""
+    need_cpu_build()
+    z = np.tile(100.0 - (np.arange(48) + 0.5), (32, 1))
+    series = ((0, 5000.0), (3, 0.5), (1000, 0.5))
+    root = tempfile.mkdtemp(prefix="boann_first_step_")
+    try:
+        for solver in ("sub1", "sub2"):
+            got, peak = {}, {}
+            for ts in (10.0, 0.02):
+                d = os.path.join(root, "{}_{:g}".format(solver, ts))
+                s = _run(solver, _point_deck(d, ts, z, 10.0, (16, 8), series, 60.0), "cpu")
+                got[ts], peak[ts] = s["injected_m3"], grid(d, "max").max()
+            assert got[10.0] > 0.7 * got[0.02], (solver, got)
+            assert abs(peak[10.0] - peak[0.02]) < 0.1 * peak[0.02], (solver, peak)
+    finally:
+        shutil.rmtree(root, True)
+
+
 def test_boann_first_step_rule_does_not_hold_for_a_steady_stream():
     """0.5 m3/s down a channel 2 m wide on a 20 % slope, 1 m cells: once the stream runs, the rule
     leaves the step alone, so the run takes about the steps it takes with a short initial_tstep."""

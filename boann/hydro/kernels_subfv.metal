@@ -851,6 +851,25 @@ inline float mf_src_dt_sub(float dt, float q, float Vc, float un, float cfl, flo
     return fmax(lo > 0.0f ? lo : hi, V0 / q);
 }
 
+// the largest rate series k has anywhere in ta..tb; leaves the cursor at ta, so the later look-up of
+// a time in ta..tb only moves it forward
+inline float mf_series_max(uint k, float ta, float tb, device const uint* ser_off,
+                           device const float* ser_t, device const float* ser_q,
+                           device uint* cursor) {
+    uint a = ser_off[k], b = ser_off[k + 1];
+    float q = mf_series(k, ta, ser_off, ser_t, ser_q, cursor);
+    if (b <= a || !(tb > ta) || ta >= ser_t[b - 1]) return q;
+    uint j = (ta <= ser_t[a]) ? a : cursor[k];
+    for (; j < b && ser_t[j] < tb; ++j) {
+        if (ser_t[j] >= ta) q = fmax(q, ser_q[j]);
+    }
+    if (j < b && j > a) {                              // tb is between two points: the rate there
+        float span = ser_t[j] - ser_t[j - 1];
+        q = fmax(q, ser_q[j - 1] + (tb - ser_t[j - 1]) / span * (ser_q[j] - ser_q[j - 1]));
+    }
+    return q;
+}
+
 // one thread: this step's dt from the max wave speed, and the source rates
 kernel void k_begin_subfv(MF_ARGS_SUBFV) {
     device float* sf = (device float*)st;
@@ -866,27 +885,30 @@ kernel void k_begin_subfv(MF_ARGS_SUBFV) {
         mf_culvert_clear(src, s_cell, ser_q, p);   // before the point sources, which a cell may share
     }
     // the inflow's own wave speed counts in the CFL (mf_src_dt_sub); sources sharing a cell are
-    // summed first. The rates are those at the end of the step, so a step cut short reads them again
-    for (uint pass = 0u; pass < 4u; ++pass) {
-        qin = 0.0f;
-        for (uint i = 0; i < p.n_src; ++i) src[s_cell[i]] = 0.0f;
-        for (uint i = 0; i < p.n_src; ++i) {
-            float q = mf_series(s_series[i], p.t0 + sf[S_T] + dt, ser_off, ser_t, ser_q, cursor);
-            src[s_cell[i]] += q;
-            qin += q;
+    // summed first. The step takes the rate at its end, which a shorter step moves, so the cut is
+    // made for the largest rate in the step: once, not again for each new end, and a peak that falls
+    // at once is not jumped. (A loop that cleared and summed src for every new end was miscompiled by
+    // an OpenCL driver, PoCL 7.2: each source's water went in twice.)
+    float ts = p.t0 + sf[S_T];
+    for (uint i = 0; i < p.n_src; ++i) src[s_cell[i]] = 0.0f;
+    for (uint i = 0; i < p.n_src; ++i) {
+        src[s_cell[i]] += mf_series_max(s_series[i], ts, ts + dt, ser_off, ser_t, ser_q, cursor);
+    }
+    for (uint i = 0; i < p.n_src; ++i) {
+        uint e = s_cell[i];
+        if (src[e] > 0.0f) {
+            float vf = MF_HVEL * p.dx * p.dx;
+            dt = mf_src_dt_sub(dt, src[e], V[e],
+                               fmax(fabs(mf_vel(Px[e], V[e], vf)), fabs(mf_vel(Py[e], V[e], vf))),
+                               cfl, p.dx, p.g, s + (size_t)e * p.m, p.m, p.wsub * p.wsub);
         }
-        float cut = dt;
-        for (uint i = 0; pass < 3u && i < p.n_src; ++i) {
-            uint e = s_cell[i];
-            if (src[e] > 0.0f) {
-                float vf = MF_HVEL * p.dx * p.dx;
-                cut = mf_src_dt_sub(cut, src[e], V[e],
-                                    fmax(fabs(mf_vel(Px[e], V[e], vf)), fabs(mf_vel(Py[e], V[e], vf))),
-                                    cfl, p.dx, p.g, s + (size_t)e * p.m, p.m, p.wsub * p.wsub);
-            }
-        }
-        if (!(cut < dt)) break;
-        dt = cut;
+    }
+    // the rates of the step
+    for (uint i = 0; i < p.n_src; ++i) src[s_cell[i]] = 0.0f;
+    for (uint i = 0; i < p.n_src; ++i) {
+        float q = mf_series(s_series[i], ts + dt, ser_off, ser_t, ser_q, cursor);
+        src[s_cell[i]] += q;
+        qin += q;
     }
     sf[S_DT] = (remain > 0.0f) ? dt : 0.0f;
     sf[S_QIN] = qin;
