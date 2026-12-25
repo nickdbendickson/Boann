@@ -970,7 +970,10 @@ depth-scaled closure as written by Collecutt, Syme and Rogencamp (2020, Eq. 9):
 length `lm = h`, held to dx/2 next to a dry or NoData cell or a shut face. After each corrector the element-average
 momentum takes an explicit diffusion step with face viscosity the mean of h nu_t, capped at
 `dx^2 / (8 dt)` so the step stays stable; faces with a dry side carry nothing, nor do shut faces: a breakline, weir
-or road crest above both water levels, or a closed gate (no velocity gradient is taken across one). It adds the
+or road crest above both water levels, or a closed gate (no velocity gradient is taken across one). A face
+such a crest or gate closes in part carries the share of the flux that its open depth is of the shallower
+cell's: the higher water level over the crest, and at a gate no more than its opening. `lm` and the
+velocity gradients beside it go from the open face's to the shut one's with that share. It adds the
 lateral mixing an inviscid scheme lacks (DG2 under-mixed the Soares-Frazao gauges G1 / G2).
 `visc off` or no word leaves DG2 as before; other solvers stop with a message on `visc`.
 

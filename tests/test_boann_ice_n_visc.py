@@ -340,9 +340,10 @@ def test_boann_depth_n_restart_resumes_bit_for_bit():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _visc_reference(h, hu, hv, ok, n2, dt, dx, c3, c2, g=9.81):
+def _visc_reference(h, hu, hv, ok, n2, dt, dx, c3, c2, g=9.81, shares=None):
     """numpy float64 of the DG2 viscous change of the element-average discharges (the closure of
-    Collecutt et al. 2020 Eq. 9 as kernels_dg2.metal documents it), written from that text."""
+    Collecutt et al. 2020 Eq. 9 as kernels_dg2.metal documents it), written from that text. shares: the open share of the x face
+    east of each cell and of the y face south of it (None: all 1)."""
     ny, nx = h.shape
     wet = ok & (h > 1e-3)
     hs = np.where(wet, h, 1.0)
@@ -356,21 +357,25 @@ def _visc_reference(h, hu, hv, ok, n2, dt, dx, c3, c2, g=9.81):
             nb = {"w": (r, c - 1), "e": (r, c + 1), "n": (r - 1, c), "s": (r + 1, c)}
             have = {k: (0 <= a < ny and 0 <= b < nx) for k, (a, b) in nb.items()}
             wt = {k: bool(have[k] and wet[nb[k]]) for k in nb}
-            lm = h[r, c]
-            if any(have[k] and not wt[k] for k in nb):
-                lm = min(lm, 0.5 * dx)
+            op = {k: float(wt[k]) for k in nb}
+            if shares is not None:
+                own = {"w": (0, (r, c - 1)), "e": (0, (r, c)), "n": (1, (r - 1, c)), "s": (1, (r, c))}
+                op = {k: float(shares[own[k][0]][own[k][1]]) if wt[k] else 0.0 for k in nb}
+            lw = min(h[r, c], 0.5 * dx)
+            lm = lw + min([op[k] for k in nb if have[k]]) * (h[r, c] - lw)
             ustar = math.sqrt(g * n2[r, c] * (u[r, c] ** 2 + v[r, c] ** 2)) / h[r, c] ** (1 / 6)
             nu3 = c3 * lm * ustar
             nu2 = 0.0
             if c2 > 0:
-                def val(k, a):
-                    return a[nb[k]] if wt[k] else a[r, c]
-                sx = (int(wt["w"]) + int(wt["e"])) * dx
-                sy = (int(wt["n"]) + int(wt["s"])) * dx
-                dudx = (val("e", u) - val("w", u)) / sx if sx else 0.0
-                dvdx = (val("e", v) - val("w", v)) / sx if sx else 0.0
-                dudy = (val("s", u) - val("n", u)) / sy if sy else 0.0
-                dvdy = (val("s", v) - val("n", v)) / sy if sy else 0.0
+                def grad(lo, hi, a):
+                    # the two one-sided gradients weighed by the faces' shares, times the larger
+                    if not op[lo] + op[hi]:
+                        return 0.0
+                    s = sum(op[k] * sg * (a[nb[k]] - a[r, c]) / dx
+                            for k, sg in ((lo, -1.0), (hi, 1.0)) if wt[k])
+                    return max(op[lo], op[hi]) * s / (op[lo] + op[hi])
+                dudx, dvdx = grad("w", "e", u), grad("w", "e", v)
+                dudy, dvdy = grad("n", "s", u), grad("n", "s", v)
                 nu2 = c2 * lm * lm * math.sqrt(dudx ** 2 + dvdy ** 2 + 0.5 * (dudy + dvdx) ** 2)
             nuh[r, c] = h[r, c] * math.hypot(nu2, nu3)
 
@@ -378,6 +383,8 @@ def _visc_reference(h, hu, hv, ok, n2, dt, dx, c3, c2, g=9.81):
         if not (wet[a] and wet[b]):
             return 0.0, 0.0
         k = min(0.5 * (nuh[a] + nuh[b]), 0.125 * dx * dx / dt * min(h[a], h[b])) / dx
+        if shares is not None:
+            k *= shares[0 if a[0] == b[0] else 1][a]
         return -k * (u[b] - u[a]), -k * (v[b] - v[a])
     du = np.zeros_like(h)
     dv = np.zeros_like(h)
@@ -398,58 +405,135 @@ def _visc_reference(h, hu, hv, ok, n2, dt, dx, c3, c2, g=9.81):
     return np.where(wet, du, 0.0), np.where(wet, dv, 0.0)
 
 
+def _visc_step(d, make_deck):
+    """{"off" / "on": (h, hu, hv, dt, n2, valid, dx)}: the element averages after one DG2 step from a
+    sheared wet state with a dry patch, on make_deck(folder, extra words), without and with visc."""
+    from boann.hydro import backends as be
+    from boann.hydro import engine_fv
+    res = {}
+    for tag, ex in (("off", []), ("on", ["visc wu 6 0.5"])):
+        deck = engine_fv.Deck(make_deck(os.path.join(d, tag), ex))
+        bk = be.make_backend("cpu", spec=be.DG2_SPEC)
+        try:
+            eng = engine_fv.Engine(deck, bk, limiter=True)
+            a = eng.a
+            ny, nx = deck.ny, deck.nx
+            yy, xx = np.mgrid[0:ny, 0:nx].astype(float)
+            h = 0.4 + 1.2 * np.exp(-((yy - 7) / 4.0) ** 2) + 0.1 * np.sin(xx)
+            h[2:4, 12:15] = 0.0                                       # a dry patch
+            h = np.where(deck.valid, h, 0.0)
+            u = 1.5 * np.tanh((yy - 7) / 2.0) + 0.2 * np.cos(xx / 3.0)
+            v = 0.4 * np.sin(xx / 2.0)
+            for k in ("Uh", "Uhu", "Uhv"):
+                a[k][:] = 0.0
+            a["Uh"][0::3] = h.ravel()
+            a["Uhu"][0::3] = (h * u).ravel()
+            a["Uhv"][0::3] = (h * v).ravel()
+            wm = float(np.max(np.abs(u) + np.abs(v) + np.sqrt(9.81 * h)))
+            a["st"][engine_fv.S_WMAX] = np.float32(wm).view(np.uint32)
+            eng.win = (0, ny, 0, nx)
+            out = eng.batch(0.0, 1000.0, 1, False)
+            assert out["steps"] == 1
+            res[tag] = (np.array(a["Uh"][0::3], np.float64).reshape(ny, nx),
+                        np.array(a["Uhu"][0::3], np.float64).reshape(ny, nx),
+                        np.array(a["Uhv"][0::3], np.float64).reshape(ny, nx),
+                        out["dt"], np.array(a["n2"][:ny * nx], np.float64).reshape(ny, nx),
+                        deck.valid.copy(), deck.dx)
+        finally:
+            bk.close()
+    return res
+
+
+def _check_visc_step(res, shares=None):
+    """The step's viscous change against _visc_reference: to float32 rounding, no depth touched, no
+    momentum made."""
+    h0, hu0, hv0, dt, n2, ok, dx = res["off"]
+    h1, hu1, hv1, dt1, *_ = res["on"]
+    assert dt == dt1 and np.array_equal(h0, h1)
+    du, dv = _visc_reference(h0, hu0, hv0, ok, n2, dt, dx, 6.0, 0.5, shares=shares)
+    assert np.abs(du).max() > 1e-4 and np.abs(dv).max() > 1e-5, (np.abs(du).max(), np.abs(dv).max())
+    tol = 2e-5 * max(1.0, float(np.abs(hu0).max()))
+    assert np.abs((hu1 - hu0) - du).max() < tol, np.abs((hu1 - hu0) - du).max()
+    assert np.abs((hv1 - hv0) - dv).max() < tol, np.abs((hv1 - hv0) - dv).max()
+    assert abs(float((hu1 - hu0).sum())) < 1e-3 * float(np.abs(du).sum())
+
+
 def test_boann_dg2_eddy_viscosity_step_matches_numpy():
     """One DG2 step from a sheared wet state (a NoData hole, a dry patch, the grid edges) with
     `visc wu 6 0.5` and without: the difference of the element-average discharges is the numpy
     closure on the step's state (to float32 rounding), the depths are the same bit for bit, and
     the momentum it moves sums to 0 (to rounding)."""
     _need_cpu_build()
-    from boann.hydro import backends as be
-    from boann.hydro import engine_fv
     from boann.hydro.cases import valley_deck
     d = tempfile.mkdtemp(prefix="boann_visc_op_")
     try:
-        res = {}
-        for tag, ex in (("off", []), ("on", ["visc wu 6 0.5"])):
-            par = valley_deck(os.path.join(d, tag), ny=14, nx=18, sim_s=60.0, extra=ex)
-            deck = engine_fv.Deck(par)
-            bk = be.make_backend("cpu", spec=be.DG2_SPEC)
-            try:
-                eng = engine_fv.Engine(deck, bk, limiter=True)
-                a = eng.a
-                ny, nx = deck.ny, deck.nx
-                yy, xx = np.mgrid[0:ny, 0:nx].astype(float)
-                h = 0.4 + 1.2 * np.exp(-((yy - 7) / 4.0) ** 2) + 0.1 * np.sin(xx)
-                h[2:4, 12:15] = 0.0                                       # a dry patch
-                h = np.where(deck.valid, h, 0.0)
-                u = 1.5 * np.tanh((yy - 7) / 2.0) + 0.2 * np.cos(xx / 3.0)
-                v = 0.4 * np.sin(xx / 2.0)
-                for k in ("Uh", "Uhu", "Uhv"):
-                    a[k][:] = 0.0
-                a["Uh"][0::3] = h.ravel()
-                a["Uhu"][0::3] = (h * u).ravel()
-                a["Uhv"][0::3] = (h * v).ravel()
-                wm = float(np.max(np.abs(u) + np.abs(v) + np.sqrt(9.81 * h)))
-                a["st"][engine_fv.S_WMAX] = np.float32(wm).view(np.uint32)
-                eng.win = (0, ny, 0, nx)
-                out = eng.batch(0.0, 1000.0, 1, False)
-                assert out["steps"] == 1
-                res[tag] = (np.array(a["Uh"][0::3], np.float64).reshape(ny, nx),
-                            np.array(a["Uhu"][0::3], np.float64).reshape(ny, nx),
-                            np.array(a["Uhv"][0::3], np.float64).reshape(ny, nx),
-                            out["dt"], np.array(a["n2"][:ny * nx], np.float64).reshape(ny, nx),
-                            deck.valid.copy(), deck.dx)
-            finally:
-                bk.close()
-        h0, hu0, hv0, dt, n2, ok, dx = res["off"]
-        h1, hu1, hv1, dt1, *_ = res["on"]
-        assert dt == dt1 and np.array_equal(h0, h1)
-        du, dv = _visc_reference(h0, hu0, hv0, ok, n2, dt, dx, 6.0, 0.5)
-        assert np.abs(du).max() > 1e-4 and np.abs(dv).max() > 1e-5, (np.abs(du).max(), np.abs(dv).max())
-        tol = 2e-5 * max(1.0, float(np.abs(hu0).max()))
-        assert np.abs((hu1 - hu0) - du).max() < tol, np.abs((hu1 - hu0) - du).max()
-        assert np.abs((hv1 - hv0) - dv).max() < tol, np.abs((hv1 - hv0) - dv).max()
-        assert abs(float((hu1 - hu0).sum())) < 1e-3 * float(np.abs(du).sum())
+        _check_visc_step(_visc_step(
+            d, lambda f, ex: valley_deck(f, ny=14, nx=18, sim_s=60.0, extra=ex)))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def _line_file(path, *feats):
+    """A GeoJSON of (properties, coordinates) lines."""
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": p, "geometry": {"type": "LineString", "coordinates": c}}
+            for p, c in feats]}, f)
+
+
+def test_boann_dg2_eddy_viscosity_step_over_crests_and_gates_matches_numpy():
+    """The same step on a flat box with a levee and a gate across it, along columns and along rows:
+    each face passes the share of the viscous flux that is open, the higher level's depth on the
+    crest, at the gate no more than its opening, over the shallower cell's depth, 0 to 1; the mixing
+    length and the velocity gradients go with it. The levee is dry, in part under water and well
+    under it along its length. (Before, a face passed the whole flux once water topped the crest or
+    the gate was off its sill.)"""
+    _need_cpu_build()
+    ny, nx, dx, crest, gate = 14, 18, 5.0, 0.85, 0.3
+    top = ny * dx
+
+    def box(across):
+        def make(f, ex):
+            os.makedirs(f, exist_ok=True)
+            write_asc(os.path.join(f, "run.dem.asc"), np.zeros((ny, nx)), 0.0, 0.0, dx)
+            col = lambda c: [[c * dx, top + 5.0], [c * dx, -5.0]]                   # noqa: E731
+            row = lambda r: [[-5.0, top - r * dx], [nx * dx + 5.0, top - r * dx]]   # noqa: E731
+            _line_file(os.path.join(f, "l.geojson"),
+                       ({"crest_z": crest}, col(6) if across else row(5)))
+            _line_file(os.path.join(f, "s.geojson"),
+                       ({"type": "gate", "name": "g", "sill": 0.0, "opening": gate},
+                        col(11) if across else row(9)))
+            par = os.path.join(f, "run.par")
+            with open(par, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(["DEMfile run.dem.asc", "resroot run", "dirroot results",
+                                    "sim_time 60", "initial_tstep 5.0", "massint 60", "saveint 60",
+                                    "fpfric 0.03", "breaklinefile l.geojson",
+                                    "structurefile s.geojson"] + list(ex)) + "\n")
+            return par
+        return make
+
+    d = tempfile.mkdtemp(prefix="boann_visc_walls_")
+    try:
+        seen = []
+        for across in (True, False):
+            res = _visc_step(os.path.join(d, str(across)), box(across))
+            h = res["off"][0]
+            shares = [np.ones((ny, nx)), np.ones((ny, nx))]
+            if across:
+                a, b = h[:, 5], h[:, 6]
+                shares[0][:, 5] = sh = np.clip((np.maximum(a, b) - crest) / np.minimum(a, b), 0, 1)
+                a, b = h[:, 10], h[:, 11]
+                shares[0][:, 10] = np.clip(np.minimum(np.maximum(a, b), gate) / np.minimum(a, b), 0, 1)
+            else:
+                a, b = h[4], h[5]
+                wet = np.minimum(a, b) > 0
+                shares[1][4] = sh = np.clip((np.maximum(a, b) - crest) / np.where(wet, np.minimum(a, b), 1),
+                                            0, 1)
+                a, b = h[8], h[9]
+                shares[1][8] = np.clip(np.minimum(np.maximum(a, b), gate) / np.minimum(a, b), 0, 1)
+            seen.append(sh)
+            _check_visc_step(res, shares)
+        assert seen[0].min() == 0.0 and seen[0].max() > 0.3 and seen[1].max() > 0.3, seen
     finally:
         shutil.rmtree(d, True)
 
@@ -511,37 +595,40 @@ def test_boann_dg2_eddy_viscosity_smooths_a_roughness_step():
         shutil.rmtree(d, True)
 
 
-def _two_lanes(folder, wall, south=0.8, extra=("visc wu 6 0.5",), dx=5.0, nx=24):
+def _two_lanes(folder, wall, south=0.8, extra=("visc wu 6 0.5",), dx=5.0, nx=24, turn=False,
+               backend="cpu"):
     """A closed box of two lanes, three rows each: water sloshing along the north one (1.0 to 1.4 m
     deep), `south` m of still water in the south one, and between them `wall`: "levee" (a breakline
-    2 m high), "low" (one 0.2 m high), "weir" (a structure crest of 2 m), "shut" or "open" (a gate).
-    Returns the final and the peak grids {ext: array}."""
+    2 m high), "low" (one 0.2 m high), "weir" (a structure crest of 2 m), "shut", "open" or "crack" (a
+    gate, 1 mm off its sill). turn: the box turned over its diagonal, the wall along a column (x faces).
+    Returns the final and the peak grids {ext: array}, always with the lanes as rows."""
     from boann.hydro import engine_dg2
     os.makedirs(folder, exist_ok=True)
     z = np.zeros((6, nx))
     h0 = np.full(z.shape, float(south))
     h0[:3] = 1.2 - 0.2 * np.tanh((np.arange(nx) - nx / 2.0) / 3.0)
+    line = [[-5.0, 3 * dx], [nx * dx + 5.0, 3 * dx]]
+    if turn:
+        z, h0, line = z.T, h0.T, [[3 * dx, nx * dx + 5.0], [3 * dx, -5.0]]
     write_asc(os.path.join(folder, "run.dem.asc"), z, 0.0, 0.0, dx)
     write_asc(os.path.join(folder, "run.start"), h0, 0.0, 0.0, dx)
     kind, props = {"levee": ("breakline", {"crest_z": 2.0}), "low": ("breakline", {"crest_z": 0.2}),
                    "weir": ("structure", {"type": "weir", "name": "w", "crest_z": 2.0}),
                    "shut": ("structure", {"type": "gate", "name": "g", "sill": 0.0, "opening": 0.0}),
                    "open": ("structure", {"type": "gate", "name": "g", "sill": 0.0, "opening": 1.0}),
+                   "crack": ("structure", {"type": "gate", "name": "g", "sill": 0.0, "opening": 0.001}),
                    }[wall]
-    with open(os.path.join(folder, "line.geojson"), "w", encoding="utf-8") as f:
-        json.dump({"type": "FeatureCollection", "features": [
-            {"type": "Feature", "properties": props,
-             "geometry": {"type": "LineString",
-                          "coordinates": [[-5.0, 3 * dx], [nx * dx + 5.0, 3 * dx]]}}]}, f)
+    _line_file(os.path.join(folder, "line.geojson"), (props, line))
     lines = ["DEMfile run.dem.asc", "startfile run.start", "resroot run", "dirroot results",
              "sim_time 60", "initial_tstep 5.0", "massint 60", "saveint 60", "fpfric 0.03",
              kind + "file line.geojson"] + list(extra)
     par = os.path.join(folder, "run.par")
     with open(par, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    engine_dg2.run_par(par, backend="cpu")
-    return {e: np.loadtxt(os.path.join(folder, "results", "run" + e), skiprows=6)
-            for e in ("-0001.wd", ".maxVc", ".max", ".maxDV")}
+    engine_dg2.run_par(par, backend=backend)
+    out = {e: np.loadtxt(os.path.join(folder, "results", "run" + e), skiprows=6)
+           for e in ("-0001.wd", ".maxVc", ".max", ".maxDV")}
+    return {e: a.T for e, a in out.items()} if turn else out
 
 
 def test_boann_dg2_eddy_viscosity_stops_at_a_levee_and_a_closed_gate():
@@ -549,7 +636,8 @@ def test_boann_dg2_eddy_viscosity_stops_at_a_levee_and_a_closed_gate():
     water, across a dry levee, a dry weir or a shut gate, the still lane stays still, and the moving
     lane runs to the last bit as it does beside a dry lane (no flux and no velocity gradient across
     the face; it once took the still water for a neighbour and set it moving at 0.1 m/s). Over a
-    crest under water, and through an open gate, the lanes still act on each other."""
+    crest under water, and through an open gate, the lanes still act on each other. The same with the
+    wall along a column, whose faces are x faces: the turned grids are the unturned ones."""
     _need_cpu_build()
     d = tempfile.mkdtemp(prefix="boann_visc_wall_")
     try:
@@ -565,9 +653,32 @@ def test_boann_dg2_eddy_viscosity_stops_at_a_levee_and_a_closed_gate():
             if moved:
                 bad.append("{}: the moving lane feels the still water: {} by up to {:.4f}".format(
                     wall, moved, max(float(np.abs(wet[e][:3] - dry[e][:3]).max()) for e in moved)))
+            turned = _two_lanes(os.path.join(d, wall + "_x"), wall, turn=True)
+            off = max(float(np.abs(wet[e] - turned[e]).max()) for e in wet)
+            if float(turned[".maxVc"][3:].max()) != 0.0 or off > 0.002:
+                bad.append("{} along a column: the still lane moved at {:.3f} m/s, and the grids are {:.4f} "
+                           "off those of the wall along a row".format(
+                               wall, float(turned[".maxVc"][3:].max()), off))
         assert not bad, "\n".join(bad)
         for wall in ("low", "open"):
             assert float(_two_lanes(os.path.join(d, wall), wall)[".maxVc"][3:].max()) > 0.05, wall
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_dg2_eddy_viscosity_through_a_cracked_gate_is_a_crack():
+    """A gate 1 mm off its sill between a sloshing lane and still water 0.8 m deep: with `visc wu` the
+    still lane moves no more than the leak alone moves it. (It once took the viscous flux of the whole
+    depth from the first mm on: 0.17 m/s against 0.01 without visc.)"""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="boann_visc_crack_")
+    try:
+        for turn in (False, True):
+            on, off = (float(_two_lanes(os.path.join(d, "{}{}".format(turn, k)), "crack", extra=ex,
+                                        turn=turn)[".maxVc"][3:].max())
+                       for k, ex in enumerate((("visc wu 6 0.5",), ())))
+            assert 0.0 < off < 0.03 and on < 1.5 * off, "the still lane beside a gate 1 mm open moved at " \
+                "{:.3f} m/s with visc, {:.3f} without".format(on, off)
     finally:
         shutil.rmtree(d, True)
 
