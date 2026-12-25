@@ -385,7 +385,7 @@ class Model:
             rec["scan_s"] = round(time.perf_counter() - t0, 3)
             self.records["auto_crests"] = rec
         t = self.t = ntab.Tables(dem, r, d.dxf, edge_dem=edge, crest_x=cx, crest_y=cy,
-                                 conv_levels=d.conv_levels, conv_pad=d.conv_pad)
+                                 conv_levels=d.conv_levels, conv_pad=d.conv_pad, valid=vpad)
         npad = np.zeros((nyp, nxp))
         npad[:nyf, :nxf] = np.where(d.valid, d.n, 0.0)
         cnt = vpad.reshape(nyc, r, nxc, r).sum(axis=(1, 3))
@@ -635,6 +635,7 @@ class Model:
         if d.slope_gate is not None:
             cst[C["GLO"]], cst[C["GHI"]] = d.slope_gate
         cst[C["FLOOR"]] = 1.0 if d.depth_floor else 0.0
+        cst[C["WALL"]] = min(t.wall, 1e30)
         # float32 rain: a power of two of some 2^-34 m on the cell, the spacing at a millimetre
         cst[C["GRAIN"]] = 2.0 ** (math.floor(math.log2(dxc * dxc)) - 34)
         cst[C["MINDT"]] = 1e30

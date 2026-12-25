@@ -1177,3 +1177,84 @@ def test_nit_runs_every_boundary_line_it_knows():
         assert [n.split("run.bci ")[1].split(":")[0] for n in b["notes"]] == ["line 5", "line 7"], b["notes"]
     finally:
         shutil.rmtree(d, True)
+
+
+def test_nit_mean_bed_leaves_out_what_lies_outside_the_grid():
+    """No-data and padding pixels are 1000 m walls in the tables; the mean bed the slope rule reads
+    counted them, so a flat bed at 100 m with one padded column in four had its mean at 350 m."""
+    _need_cpu_build()
+    en, nb, _nr, _nt = _mods()
+    d = tempfile.mkdtemp(prefix="nit_mean_")
+    try:
+        z = np.full((9, 11), 100.0)              # the last coarse column has 1 of 4 padded, the last
+        z[0, 0] = -9999.0                        # row 3; one pixel of the first cell is no-data
+        for prec in (None, "f32"):
+            m = en.Model(en.Deck(_deck(d, z, 2.0, 60.0, extra=("subgrid 4",))),
+                         nb.make_backend("cpu", precision=prec))
+            assert np.abs(m.t.zmean - 100.0).max() < 1e-9, m.t.zmean
+            assert np.abs(m.a["zb"][1::2] - 100.0).max() < 1e-5, m.a["zb"][1::2]
+        z = 10.0 + _bumpy(8, 8)                  # a grid all inside: the plain mean, bit for bit
+        t = en.Model(en.Deck(_deck(d, z, 2.0, 60.0, extra=("subgrid 4",))),
+                     nb.make_backend("cpu")).t
+        assert np.array_equal(t.zmean, t.s.mean(axis=-1)) and t.wall == np.inf
+    finally:
+        shutil.rmtree(d, True)
+
+
+def _end_state(folder, z, sim, precision=None, **kw):
+    """The stats, and each coarse cell's level and volume just before the end (from a restart file)."""
+    extra = ("subgrid 4", "restartint {:g}".format(0.9 * sim)) + tuple(kw.pop("extra", ()))
+    with _Env(DAMSAFETY_MF_OPENMP="0"):                 # a grid this small runs faster on one core
+        s = _run(_deck(folder, z, 2.0, sim, extra=extra, **kw), precision=precision)
+    with np.load(os.path.join(folder, "results", "run.restart.npz")) as ck:
+        shape = (-(-z.shape[0] // 4), -(-z.shape[1] // 4))
+        return s, ck["a__eta"].astype(float).reshape(shape), ck["a__V"].astype(float).reshape(shape)
+
+
+def _channels():
+    """(bed, deck words) of two sloping channels with a steady inflow, one coarse cell wide and half a
+    coarse cell wide, no-data beside them."""
+    z = np.full((80, 12), -9999.0)
+    z[:, :4] = z[:, 8:10] = 20.0 - 0.02 * np.arange(80)[:, None]
+    bci = "S -1e9 1e9 FREE\n" + "".join("P {} 159 QVAR in\n".format(x) for x in (1, 3, 5, 7, 17, 19))
+    return z, dict(bci=bci, bdy="x\nin\n2 seconds\n0.3 0\n0.3 1e5\n", n=0.05, massint=300.0)
+
+
+def test_nit_water_runs_the_same_past_a_no_data_hole():
+    """A hole of no-data in one coarse cell that no face sees and that leaves the cell's mean bed alone
+    changes nothing about steady flow. Its walls in the mean bed took the slope rule's drop off the
+    face above the cell, and the water stood 17 mm lower there."""
+    _need_cpu_build()
+    z, flow = _channels()
+    hole = z.copy()
+    hole[41:43, 1] = -9999.0                            # rows 40..43 are the cell's: its middle two
+    d = tempfile.mkdtemp(prefix="nit_hole_")
+    try:
+        for k, (extra, prec, tol) in enumerate((((), None, 1e-6), ((), "f32", 2e-4),
+                                                (("nitfloor 1",), None, 1e-6),
+                                                (("nitslopegate 0.002 0.02",), None, 1e-6))):
+            f = os.path.join(d, str(k))
+            s, eta, V = _end_state(f + "a", z, 1500.0, prec, extra=extra, **flow)
+            _s, holed, _V = _end_state(f + "b", hole, 1500.0, prec, extra=extra, **flow)
+            assert V[:, 0].min() > 0.2 * 64.0 and s["outflow_m3"] > 100.0, (extra, V[:, 0])
+            off = np.abs(holed[:, 0] - eta[:, 0])
+            assert off.max() < tol, (extra, prec, off.argmax(), off.max())
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_a_channel_half_a_cell_wide_runs_at_its_own_level():
+    """A channel half a coarse cell wide has half the ground, half the water and half of each face, so
+    it runs at the level of one a whole cell wide. `nitfloor` took the walls beside it for sills and
+    its water for half as deep, and lost its drop."""
+    _need_cpu_build()
+    z, flow = _channels()
+    d = tempfile.mkdtemp(prefix="nit_half_")
+    try:
+        for k, (extra, prec, tol) in enumerate((((), None, 1e-6), (("nitfloor 1",), None, 1e-6),
+                                                (("nitfloor 1",), "f32", 2e-4))):
+            _s, eta, _V = _end_state(os.path.join(d, str(k)), z, 1500.0, prec, extra=extra, **flow)
+            off = np.abs(eta[:, 2] - eta[:, 0])
+            assert off.max() < tol, (extra, prec, off.argmax(), off.max())
+    finally:
+        shutil.rmtree(d, True)

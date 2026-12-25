@@ -5,6 +5,7 @@ clean-room NIT (segais/kernel/nit_tables.py), after Nithila Devi & Kuiry (2024) 
 
   Volume [N24 Eq. 10]: sort the cell's r*r fine beds, s_1 <= ... <= s_m.
       V(eta) = a_f * sum_k max(eta - s_k, 0),  a_f = dx_f**2;  zbed = s_1, zmean = mean(s_k).
+      No-data and padding pixels are walls in the table (they hold no water); zmean leaves them out.
   Exact inverse: V is piecewise linear in eta. With m sub-cells below the surface,
       eta = (V / a_f + sum_{k <= m} s_k) / m, m = the count of knots with V(s_k) < V (>= 1).
       V <= 0 gives eta = zbed. No iteration.
@@ -200,7 +201,8 @@ class Tables:
 
     s      (nyc, nxc, m) sorted fine beds per cell (m = r*r)
     zbed   (nyc, nxc)    lowest fine bed, s[..., 0]
-    zmean  (nyc, nxc)    mean fine bed
+    zmean  (nyc, nxc)    mean fine bed, of the pixels inside the grid
+    wall   the level of the pixels outside it (valid False: no-data, padding), inf when there are none
     sx, sy               face sills (face_sills), crests applied
     cx, cy               conveyance ladders of the faces (conv_ladders), or None (off)
     rank   (nyf, nxf)    each fine pixel's place in its cell's sorted list (for per-pixel arrival)
@@ -208,7 +210,7 @@ class Tables:
     """
 
     def __init__(self, dem_fine, r, dxf, edge_dem=None, crest_x=None, crest_y=None,
-                 conv_levels=0, conv_pad=10.0):
+                 conv_levels=0, conv_pad=10.0, valid=None):
         z = np.asarray(dem_fine, np.float64)
         if z.shape[0] % r or z.shape[1] % r:
             raise ValueError("the fine grid ({} x {}) is not a whole number of {} x {} cells"
@@ -225,6 +227,15 @@ class Tables:
         self.s = np.take_along_axis(flat, order, axis=-1)
         self.zbed = self.s[..., 0].copy()
         self.zmean = self.s.mean(axis=-1)
+        self.wall = np.inf
+        if valid is not None and not np.all(valid):
+            # the walls of the pixels outside the grid are no ground: with them a flat bed at 100 m
+            # and one pixel in four outside had its mean at 350 m
+            self.wall = float(z[~valid].min())
+            inside = np.take_along_axis(_blocks(valid, self.r).reshape(flat.shape), order, axis=-1)
+            n = inside.sum(axis=-1)
+            part = (n > 0) & (n < self.m)
+            self.zmean[part] = np.where(inside, self.s, 0.0).sum(axis=-1)[part] / n[part]
         rank = np.empty_like(order)
         np.put_along_axis(rank, order, np.arange(self.m)[None, None, :], axis=-1)
         self.rank = (rank.reshape(self.nyc, self.nxc, self.r, self.r).transpose(0, 2, 1, 3)
