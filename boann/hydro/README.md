@@ -424,6 +424,10 @@ mode has no headcut or slope failure, so its timing rests on kd, which varies by
 magnitude between soils: sweep it with `boann ensemble --dist res_kd=...`. The full equations
 are in `reservoir.py`'s notes.
 
+Give the storage table down to the breach bottom. The level of a pool below the table's lowest row is
+not known: Boann holds it at that row until the row's volume has run out too, an empty pool lets out only
+its inflow, and `run.json` warns that the end of the outflow is approximate.
+
 `<resroot>.reservoir.csv` holds the routed pool every step (time, level, volume, inflow, breach
 and spillway flow, tailwater, breach invert and bottom width), written once the run has finished
 (Boann 14.1.0: a case the engine stops, on a breakline in feet for example, leaves an earlier

@@ -1204,6 +1204,7 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     bl = stats.get("breaklines")
     if isinstance(bl, dict):                  # breakline.load's unit warnings (Boann 14.1.0)
         w.extend(str(m) for m in bl.get("warnings") or ())
+    w.extend(stats.get("reservoir_warnings") or ())  # reservoir.py: a pool its storage table does not cover
     # Boann 14.13.1: the external-solver trust warnings cli.run records when a plugin's result
     # cannot be vouched for (no stats, no mass balance, or a non-finite/negative peak-depth grid).
     ext = stats.get("external_unverified")
