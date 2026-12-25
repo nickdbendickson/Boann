@@ -7,7 +7,7 @@ Runner's breach notch into the bed between batches.
 
 Edge cells: a .bci edge line covers the valid edge cells whose centre lies in its range (bc9). The
 kernels take FREE per side (Params.free_mask); a side that is FREE on only some of its cells names
-the others, which no line covers and which are walls, in shut_cells.
+the others, walls and cells at a level, in shut_cells.
 Water-level (HFIX / HVAR) edge faces go to the kernels as edge positions (W: row, E: ny + row,
 N: 2 ny + column, S: 2 ny + nx + column) with one level series each, relative to the bed
 reference; every other position holds WL_NONE."""
@@ -39,7 +39,7 @@ UNRUN = 2.0e-3             # s: time this short before a batch's end is taken as
 EVENT_MIN = 0.003          # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
-FREE_PART = 16             # kernels' MF_PART: a FREE side is a wall on some cells (shut_bytes)
+FREE_PART = 16             # kernels' MF_PART: some cells of a FREE side are not (shut_bytes)
 MF_FIX, MF_FIXR, MF_FIXN = 1.0e-4, 1.0e-3, 16384.0      # the kernels' units of edge flow (mf_book), m3/s
 S_QOUT, S_QOUT2 = 14, 21
 
@@ -399,14 +399,15 @@ def wl_pos(side, r, c, ny, nx):
 
 
 def shut_cells(d):
-    """{side: bool per edge position} of the sides that are FREE on some cells and a wall on others:
-    True on a valid edge cell that no boundary line covers. A side that is FREE (or FREE and at a
-    level) all along is not in it."""
+    """{side: bool per edge position} of the sides that are FREE on some cells only: True on a valid
+    edge cell that is not FREE, a wall or at a level (HFIX / HVAR; mf_edge_face takes its level from
+    src, and with the FREE bit too FV2 blew up on a side of both). A side FREE all along is not in
+    it."""
     b = getattr(d, "bounds", None)
     out = {}
     if b is not None:
         for s in sorted(d.free):
-            shut = b.grid.edge_valid(s) & (b.edge_kind[s] == bc9.CLOSED)
+            shut = b.grid.edge_valid(s) & (b.edge_kind[s] != bc9.FREE)
             if shut.any():
                 out[s] = shut
     return out
@@ -414,7 +415,7 @@ def shut_cells(d):
 
 def shut_bytes(d):
     """shut_cells for the uniform kernels (mf_free_x / mf_free_y): one byte per row, the W / E bits
-    of free_mask that are a wall there, then one per column, the N / S bits."""
+    of free_mask that do not hold there, then one per column, the N / S bits."""
     out = np.zeros(d.ny + d.nx, np.uint8)
     for s, shut in shut_cells(d).items():
         (out[:d.ny] if s in ("W", "E") else out[d.ny:])[shut] |= np.uint8(_FREE_BITS[s])
@@ -423,7 +424,7 @@ def shut_bytes(d):
 
 def free_mask(d):
     """Params.free_mask of the uniform kernels: the FREE sides' bits, and FREE_PART where some of
-    their cells are walls."""
+    their cells are not FREE."""
     return sum(_FREE_BITS[s] for s in d.free) + (FREE_PART if shut_cells(d) else 0)
 
 

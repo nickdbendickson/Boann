@@ -144,7 +144,7 @@ def fv_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_
     Params.rain = 2): n2 carries a second grid, each cell's share of the rain (losses.py). ndep
     (Boann 14.6.0): five more grids, the depth-varying n curves (roughness.kernel_grids). rain
     (Boann 16.0.0): vmax carries a third grid, what rounding left over of each depth (mf_add). part
-    (a FREE side that is a wall on some of its cells): ok carries one byte per row, then one per
+    (a side FREE on some cells only): ok carries one byte per row, then one per
     column, past the cells (fvdeck.shut_bytes; mf_free_x / mf_free_y)."""
     cells = ny * nx
     ndep_cells = 5 * cells if ndep else 0
