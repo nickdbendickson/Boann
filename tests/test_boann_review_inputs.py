@@ -1,0 +1,307 @@
+"""Inputs that ran a different case from the one written, without a word:
+
+- a level-pool reservoir whose storage table stops above the breach bottom went on discharging with
+  no water left (reservoir.py);
+- a TOML integer became 0.0 or 4.0 in the deck, and 0.0 is no "off" to a NIT flag; a false did not
+  turn off a word that is on by default (tomldeck.py);
+- a curve number, moisture deficit, Ks or suction head outside its range was clipped (losses.py);
+- `boann ensemble` with nscale turned a Manning grid's no-data cells into an n unless the grid's
+  no-data value was -9999 (ensemble.py)."""
+import filecmp
+import json
+import os
+import shutil
+import tempfile
+
+import numpy as np
+
+from boann.hydro import cli, engine as mfe, engine_nit, ensemble, tomldeck
+from boann.hydro.cases import valley_deck, write_asc
+from boann.hydro.deckio import read_par
+from common import need_cpu_build
+from test_boann_rain import _deck
+from test_boann_reservoir import _case, _res
+
+
+def _volume(q, t):
+    return float(np.sum(0.5 * (q[1:] + q[:-1]) * np.diff(t)))
+
+
+def _balance(r, hours):
+    """(table, water let out, water the pool had and got, its last volume) of a routing."""
+    tab = r.route(hours * 3600.0)
+    t = tab["t_s"]
+    assert np.all(np.diff(t) >= 0.0)
+    return (tab, _volume(tab["breach_m3s"] + tab["spillway_m3s"], t),
+            tab["volume_m3"][0] + _volume(tab["inflow_m3s"], t), tab["volume_m3"][-1])
+
+
+def test_boann_review_an_empty_pool_lets_out_only_its_inflow():
+    # the breach goes to 100 m: a table from 104 m with no water below it, one with 400,000 m3 below
+    # it, and one whose first rows hold none, so that the pool's lowest level is 104 m again
+    tables = {"no water below": {"area": [[104.0, 1e4], [110.0, 2e5]]},
+              "400,000 m3 below": {"storage": [[104.0, 4e5], [108.0, 1e6]]},
+              "rows of no water": {"storage": [[90.0, 0.0], [104.0, 0.0], [108.0, 1e6]]}}
+    modes = ({"hours": 0.5}, {"mode": "piping", "hours": 0.5, "pipe_level": 101.0},
+             {"mode": "erosion", "hours": None, "kd_cm3_per_Ns": 200.0, "side_slope": 1.0,
+              "trigger_level": 106.0})
+    spill = {"spillway": [[103.0, 0.0], [108.0, 50.0]]}
+    for name, table in tables.items():
+        for breach in modes if name == "400,000 m3 below" else modes[:1]:
+            for more in ({}, spill) if breach is modes[0] else (spill,):
+                # an eroding breach is cut once a step, so its table is right to first order in dt
+                r = _res(dt_s=2.0 if breach.get("mode") == "erosion" else 10.0, inflow_cms=7.0, breach=breach, **dict(table, **more))
+                r.storage = type(r.storage)(r.storage.z, r.storage.v)
+                tab, out, had, left = _balance(r, 2.0)
+                what = (name, breach, more, out, had)
+                assert out <= had * 1.002, what                         # 0.2 %: the trapezoid sum
+                assert left == 0.0 and abs(out - had) < 0.002 * had, what
+                total = tab["breach_m3s"] + tab["spillway_m3s"]
+                assert abs(total[-1] - 7.0) < 1e-9, (what, total[-1])
+                assert total.max() > 200.0, what
+                assert len(r.warnings()) == 1 and "104 m" in r.warnings()[0], r.warnings()
+    # the pool fills again once more comes in than flows out at the lowest level, and empties again
+    r = _res(dt_s=10.0, inflow=[[0.0, 0.0], [1.0, 0.0], [1.5, 900.0], [2.0, 900.0], [2.5, 0.0]],
+             breach={"hours": 0.0}, **tables["no water below"])
+    tab, out, had, left = _balance(r, 4.0)
+    assert left == 0.0 and abs(out - had) < 0.002 * had, (out, had)
+    assert tab["level_m"][tab["t_s"] == 2.0 * 3600.0][0] > 105.0
+
+
+def test_boann_review_a_table_down_to_the_breach_bottom_routes_as_before():
+    # RK4 at dt with the volume held at the table's first row, as every version did it
+    for more in ({}, {"inflow_cms": 7.0, "spillway": [[103.0, 0.0], [108.0, 50.0]]}):
+        r = _res(dt_s=5.0, breach={"hours": 0.0}, **more)
+        tab = r.route(3 * 3600.0)
+        assert getattr(r, "empty_s", None) is None
+        assert tab["t_s"].size == 3 * 720 + 1 and np.all(np.diff(tab["t_s"]) == 5.0)
+        st, br, v = r.storage, r.breach, r.storage.volume(108.0)
+        for k in range(tab["t_s"].size):
+            assert tab["volume_m3"][k] == v, k
+
+            def rate(tt, vv):
+                lv = st.level(max(vv, 0.0))
+                return r.q_in(tt) - (br.q(tt, lv) + r.q_spill(lv))
+            t = 5.0 * k
+            k1 = rate(t, v)
+            k2 = rate(t + 2.5, v + 2.5 * k1)
+            k3 = rate(t + 2.5, v + 2.5 * k2)
+            k4 = rate(t + 5.0, v + 5.0 * k3)
+            v = max(v + 5.0 / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4), 0.0)
+
+
+def test_boann_review_an_empty_pool_in_a_run():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _case(tmp, {"hours": 0.2, "width": 60.0})
+        base = os.path.dirname(case)
+        with open(os.path.join(base, "area.csv"), "w") as f:
+            f.write("level,area\n307,20000\n312,300000\n")              # the breach goes to 304 m
+        with open(case) as f:
+            deck = f.read()
+        assert "sim_time 7200.0" in deck
+        with open(case, "w") as f:
+            f.write(deck.replace("sim_time 7200.0", "sim_time 2700.0"))
+        st = cli.run(case, solver="acc", backend="cpu", quiet=True)
+        # 5 m at a mean area of 160,000 m2 is 800,000 m3; the pool starts 3.5 m up the table
+        had = 3.5 / 5.0 * 800000.0 + 5.0 * 2700.0
+        assert st["reservoir_outflow_m3"] <= 1.001 * had, (st["reservoir_outflow_m3"], had)
+        assert abs(st["injected_m3"] - had) < 0.01 * had, (st["injected_m3"], had)
+        with open(st["run_json"]) as f:
+            said = [w for w in json.load(f)["warnings"] if "storage table" in w]
+        assert len(said) == 1 and "307 m" in said[0] and "304 m" in said[0], said
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+TOML = """[domain]
+dem = "run.dem.asc"
+roughness_file = "run.n.asc"
+z_units = "metres"
+xy_units = "metres"
+[time]
+sim_time = 900
+initial_tstep = 10
+massint = 300
+[sources]
+bci = "run.bci"
+bdy = "run.bdy"
+[output]
+dirroot = "{0}"
+resroot = "run"
+outputs = "none"
+arrival_depths = [1, 2.5]
+[solver]
+name = "nit"
+{1}
+"""
+
+
+def test_boann_review_toml_integers_and_false_reach_the_nit_deck():
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        toml = os.path.join(tmp, "case.toml")
+
+        def deck(words):
+            with open(toml, "w") as f:
+                f.write(TOML.format("r", words))
+            par = tomldeck.par_for_run(toml)[0]
+            return read_par(par), engine_nit.Deck(par)
+
+        flags = ("nitfloor", "nitsinuosity", "nitcoarse", "nitsubn", "nitcrests")
+        attrs = ("depth_floor", "sinuosity", "coarse_out", "sub_n", "crests")
+        for off in ("0", "false"):
+            par, d = deck("subgrid = 4\nnitslopegate = {0}\nnitconvtable = {0}\n".format(off) +
+                          "\n".join("{} = {}".format(k, off) for k in flags))
+            for k, a in zip(flags, attrs):
+                assert getattr(d, a) is False, "{} = {} left it on ({})".format(k, off, par.get(k))
+            assert d.slope_gate is None and d.conv_levels == 0 and d.r == 4
+            assert par["subgrid"] == "4", par
+        for on in ("1", "true"):
+            par, d = deck("\n".join("{} = {}".format(k, on) for k in flags))
+            assert all(getattr(d, a) is True for a in attrs), par
+        par, d = deck("nitslopegate = [0, 0.02]\nnittheta = 1\ndepthoff = 1\nnolimitslopes = 0\n"
+                      "padaptive = 0\n")
+        assert par["nitslopegate"] == "0 0.02" and d.slope_gate == (0.0, 0.02), par
+        assert d.theta_min == 1.0 and par["sim_time"] == "900" and par["arrival_depths"] == "1 2.5"
+        # these words are on wherever they stand in a deck, whatever follows them
+        assert "padaptive" not in par and "nolimitslopes" not in par and par["depthoff"] == "1", par
+        # a deck an earlier version wrote from a TOML case
+        with open(os.path.join(tmp, "run.par"), "a") as f:
+            f.write("nitfloor 0.0\nnitcrests 0.0\n")
+        d = engine_nit.Deck(os.path.join(tmp, "run.par"))
+        assert d.depth_floor is False and d.crests is False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_toml_nit_flags_at_zero_run_as_no_flags():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        for name, words in (("plain", "subgrid = 4"),
+                            ("zero", "subgrid = 4\nnitfloor = 0\nnitsinuosity = 0\nnitsubn = 0")):
+            toml = os.path.join(tmp, name + ".toml")
+            with open(toml, "w") as f:
+                f.write(TOML.format(name, words))
+            cli.run(toml, backend="cpu", quiet=True)
+        for ext in ("max", "mass"):
+            assert filecmp.cmp(os.path.join(tmp, "plain", "run." + ext),
+                               os.path.join(tmp, "zero", "run." + ext), shallow=False), ext
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+RAIN = ((60.0, 0.0), (60.0, 1.0))
+GA = {"ga_ks": 5.0, "ga_psi": 100.0, "ga_dtheta": 0.3}
+
+
+def _soil(tmp, name, method, single=None, grids=None, hole=False):
+    """The .infil and .max of a closed box under rain with these soil values, or the refusal."""
+    d = os.path.join(tmp, name)
+    z = np.full((6, 6), 50.0)
+    if hole:
+        z[0, 0] = -9999.0
+    extra = ["losses " + method] + ["{} {}".format(k, v) for k, v in (single or {}).items()]
+    os.makedirs(d)
+    for k, (a, nodata) in (grids or {}).items():
+        write_asc(os.path.join(d, k + ".asc"), a, 0.0, 0.0, 10.0, fmt="%.8g", nodata=nodata)
+        extra.append("{0}file {0}.asc".format(k))
+    try:
+        mfe.run_par(_deck(d, z, rain=RAIN, sim=600, extra=extra), backend="cpu")
+    except mfe.EngineError as e:
+        return str(e)
+    out = []
+    for ext in ("infil", "max"):
+        with open(os.path.join(d, "results", "run." + ext), "rb") as f:
+            out.append(f.read())
+    return out
+
+
+def test_boann_review_soil_values_out_of_range_are_refused():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        def refused(name, *says, **kw):
+            got = _soil(tmp, name, **kw)
+            assert isinstance(got, str), "{} ran".format(name)
+            assert all(s in got for s in says), (name, got)
+
+        share = np.full((6, 6), 75.0)
+        share[2:4, 2:4] = 0.75
+        share[2, 2] = 0.6
+        refused("cn", "cn 0.75", "1 to 100", "75, not 0.75", method="scs", single={"cn": 0.75})
+        refused("cn high", "cn 130", "1 to 100", method="scs", single={"cn": 130})
+        refused("cn grid", "cnfile cn.asc", "1 to 100", "4 of the DEM's 36", "0.6 to 0.75",
+                method="scs", grids={"cn": (share, -9999.0)})
+        refused("cn no-data", "cnfile cn.asc", "NODATA_value", "-32768",
+                method="scs", grids={"cn": (np.where(share < 1, -32768, share), -9999.0)})
+        refused("dtheta", "ga_dtheta 30", "0 to 1", "0.3, not 30", method="greenampt",
+                single=dict(GA, ga_dtheta=30))
+        for k, v in (("ga_dtheta", 30.0), ("ga_ks", -5.0), ("ga_psi", -100.0)):
+            rest = {q: x for q, x in GA.items() if q != k}
+            refused(k + " grid", "{0}file {0}.asc".format(k), "36 of the DEM's 36", "{:g}".format(v),
+                    method="greenampt", single=rest, grids={k: (np.full((6, 6), v), -9999.0)})
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_soil_values_in_range_run_as_before():
+    """The rounding of a float32 raster, no-data cells and cells off the DEM stop nothing."""
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        cn = np.full((6, 6), 75.0)
+        cn[1] = 100.0
+        plain = _soil(tmp, "plain", "scs", grids={"cn": (cn, -9999.0)}, hole=True)
+        assert not isinstance(plain, str), plain
+        near = cn.copy()
+        near[1] = 100.00001
+        near[0, 0] = 0.0                                                # the DEM's no-data cell
+        assert _soil(tmp, "near", "scs", grids={"cn": (near, -9999.0)}, hole=True) == plain
+        for nodata in (0.0, -9999.0, float("nan")):                     # row 1 takes the 100
+            gap = cn.copy()
+            gap[1] = nodata
+            single = {"cn": 100} if nodata else {}
+            got = _soil(tmp, "gap {}".format(nodata), "scs", single, {"cn": (gap, nodata)}, hole=True)
+            assert got == plain, (nodata, got if isinstance(got, str) else "")
+        one = _soil(tmp, "one", "greenampt", GA)
+        assert not isinstance(one, str), one
+        gap = np.full((6, 6), 0.3)
+        gap[3] = -9999.0
+        assert _soil(tmp, "ga gap", "greenampt", GA, {"ga_dtheta": (gap, -9999.0)}) == one
+        full = _soil(tmp, "full", "greenampt", dict(GA, ga_dtheta=1))
+        assert _soil(tmp, "full32", "greenampt", dict(GA, ga_dtheta=1.0000001)) == full
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_nscale_keeps_the_no_data_cells_of_a_manning_grid():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        want = None
+        for nodata in (-9999.0, 0.0, 9999.0, 0.02, 1e30, float("nan"), -3.4028234663852886e+38):
+            name = "{:g}".format(nodata)
+            case = valley_deck(os.path.join(tmp, name), gauge=False, sim_s=600.0)
+            with open(os.path.join(tmp, name, "run.n.asc")) as f:
+                n = np.loadtxt(f, skiprows=6)
+            n[20:40, 5:40] = nodata                                     # the channel's upper half
+            write_asc(os.path.join(tmp, name, "run.n.asc"), n, 500000.0, 5200000.0, 20.0,
+                      fmt="%.17g", nodata=nodata)
+            par = ensemble.write_member(case, {"name": "m", "nscale": "1.5"},
+                                        os.path.join(tmp, name, "m"))
+            if nodata in (-9999.0, 0.0, 9999.0):
+                cli.run(par, solver="acc", backend="cpu", quiet=True, products="none")
+                with open(os.path.join(tmp, name, "m", "results", "run.max"), "rb") as f:
+                    got = f.read()
+                want = want or got
+                assert got == want, "no-data {} gave another flood than -9999".format(name)
+            m = np.loadtxt(read_par(par)["manningfile"], skiprows=6)
+            assert np.all(m[20:40, 5:40] == -9999.0), (name, m[20, 5])
+            assert np.allclose(m[:20], 1.5 * n[:20]), name
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
