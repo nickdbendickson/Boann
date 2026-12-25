@@ -5,8 +5,9 @@ their .bdy series) come from bc9, the boundary loader written from the Boann 9 s
 the deck (DEM, Manning n, start depth, rain, gauges) comes from deckio. TerrainBreach lowers the
 Runner's breach notch into the bed between batches.
 
-Edge cells: a .bci edge line covers the valid edge cells whose centre lies in its range (bc9). A
-side with any FREE cell is a FREE side for these solvers, whose kernels take FREE per side.
+Edge cells: a .bci edge line covers the valid edge cells whose centre lies in its range (bc9). The
+kernels take FREE per side (Params.free_mask); a side that is FREE on only some of its cells names
+the others, which no line covers and which are walls, in shut_cells.
 Water-level (HFIX / HVAR) edge faces go to the kernels as edge positions (W: row, E: ny + row,
 N: 2 ny + column, S: 2 ny + nx + column) with one level series each, relative to the bed
 reference; every other position holds WL_NONE."""
@@ -38,6 +39,7 @@ UNRUN = 2.0e-3             # s: time this short before a batch's end is taken as
 EVENT_MIN = 0.003          # s: the shortest interval between events (Deck._event_interval)
 WL_NONE = -1.0e30          # kernels' MF_WL_NONE: an edge position with no water level
 _FREE_BITS = {"N": 1, "S": 2, "E": 4, "W": 8}
+FREE_PART = 16             # kernels' MF_PART: a FREE side is a wall on some cells (shut_bytes)
 MF_FIX, MF_FIXR, MF_FIXN = 1.0e-4, 1.0e-3, 16384.0      # the kernels' units of edge flow (mf_book), m3/s
 S_QOUT, S_QOUT2 = 14, 21
 
@@ -396,6 +398,35 @@ def wl_pos(side, r, c, ny, nx):
     return {"W": r, "E": ny + r, "N": 2 * ny + c, "S": 2 * ny + nx + c}[side]
 
 
+def shut_cells(d):
+    """{side: bool per edge position} of the sides that are FREE on some cells and a wall on others:
+    True on a valid edge cell that no boundary line covers. A side that is FREE (or FREE and at a
+    level) all along is not in it."""
+    b = getattr(d, "bounds", None)
+    out = {}
+    if b is not None:
+        for s in sorted(d.free):
+            shut = b.grid.edge_valid(s) & (b.edge_kind[s] == bc9.CLOSED)
+            if shut.any():
+                out[s] = shut
+    return out
+
+
+def shut_bytes(d):
+    """shut_cells for the uniform kernels (mf_free_x / mf_free_y): one byte per row, the W / E bits
+    of free_mask that are a wall there, then one per column, the N / S bits."""
+    out = np.zeros(d.ny + d.nx, np.uint8)
+    for s, shut in shut_cells(d).items():
+        (out[:d.ny] if s in ("W", "E") else out[d.ny:])[shut] |= np.uint8(_FREE_BITS[s])
+    return out
+
+
+def free_mask(d):
+    """Params.free_mask of the uniform kernels: the FREE sides' bits, and FREE_PART where some of
+    their cells are walls."""
+    return sum(_FREE_BITS[s] for s in d.free) + (FREE_PART if shut_cells(d) else 0)
+
+
 def _wl_keys(d):
     """One kernel series per HFIX level value and per HVAR series, in face order."""
     keys = []
@@ -462,7 +493,8 @@ def outflow_rounding(deck, t):
         return 0.0
     v = deck.valid
     sides = {"N": v[0], "S": v[-1], "W": v[:, 0], "E": v[:, -1]}
-    return 0.5 * MF_FIX * t * (sum(int(sides[e].sum()) for e in deck.free) + len(wl_faces(deck)))
+    shut = sum(int(m.sum()) for m in shut_cells(deck).values())
+    return 0.5 * MF_FIX * t * (sum(int(sides[e].sum()) for e in deck.free) - shut + len(wl_faces(deck)))
 
 
 def refuse_rain(deck, engine):

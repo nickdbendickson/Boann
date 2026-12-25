@@ -146,3 +146,143 @@ def test_boann_free_edge_keeps_volume_on_a_valley_with_four_free_edges():
             assert s["clipped_m3"] < 1e-4 * s["injected_m3"], (name, s["clipped_m3"])
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# -- a side that is FREE on some of its cells only -----------------------------------------------
+# The .bci line names the cells; the rest of the side is a wall. Up to 16.0.1 one FREE cell opened
+# the whole side on every solver of the FV family: 10 FREE cells of 64 drained all 64.
+
+def _part_runs():
+    from boann.hydro import engine_acc9 as e9
+    run = {"ACC": (lambda p: e9.run_par(p, backend="cpu", log=_quiet), ()),
+           "quadtree FV1": (lambda p: eq.run_par(p, backend="cpu", log=_quiet), ()),
+           "sub-grid FV r 2": (lambda p: es.run_par(p, backend="cpu", log=_quiet), ("subgrid 2",)),
+           "sub-grid FV r 3": (lambda p: es.run_par(p, backend="cpu", log=_quiet), ("subgrid 3",))}
+    for order, name in ((1, "FV1"), (2, "FV2"), (3, "DG2")):
+        run[name] = (lambda p, o=order: ef.run_par(p, backend="cpu", log=_quiet, order=o), ())
+    return run
+
+
+def _part_deck(d, edge, bci, wall=None, n=36, sim=300.0, dx=5.0, level=12.0, extra=(),
+               slots=()):
+    """Ground that falls 1 % toward `edge`, under a sheet 1 m deep that runs down to it; past wall,
+    a slice of NoData lines across the grid, a still pool at `level`. bci: [(first cell, last cell,
+    words)] along the edge, counted east or south; slots [(first, last)]: the grid goes on by
+    three more columns past an east edge, NoData but for these rows. Returns (par, start depth),
+    the depth with its rows along the edge and the edge at the last column (_along)."""
+    os.makedirs(d, exist_ok=True)
+    out = (np.arange(n)[::-1] + 0.5) * dx               # distance to the edge, cell by cell
+    z = np.tile(10.0 + 0.01 * out, (n, 1))              # rows along the edge, columns to it (E)
+    if wall is not None:
+        z[wall] = np.nan
+    if slots:
+        more = np.full((n, 3), np.nan)
+        for a, b in slots:
+            more[a:b + 1] = z[0, -1] - 0.01 * dx * np.arange(1.0, 4.0)
+        z = np.hstack([z, more])
+    h0 = np.where(np.isfinite(z), 1.0, 0.0)
+    if wall is not None:
+        h0[wall.stop:] = level - z[wall.stop:]
+    start = h0
+    z, h0 = ({"E": a, "W": a[:, ::-1], "S": a.T, "N": a.T[::-1]}[edge] for a in (z, h0))
+    _asc(os.path.join(d, "dem.asc"), np.where(np.isfinite(z), z, -9999.0), dx)
+    _asc(os.path.join(d, "start.asc"), h0, dx)
+    top = n * dx
+    with open(os.path.join(d, "run.bci"), "w", encoding="utf-8") as f:
+        for a, b, words in bci:
+            lo, hi = (a * dx, (b + 1) * dx) if edge in "NS" else (top - (b + 1) * dx, top - a * dx)
+            f.write("{} {:g} {:g} {}\n".format(edge, lo, hi, words))
+    par = os.path.join(d, "run.par")
+    with open(par, "w", encoding="utf-8") as f:
+        f.write("\n".join(["DEMfile dem.asc", "startfile start.asc", "bcifile run.bci",
+                           "sim_time {:g}".format(sim), "saveint {:g}".format(sim), "massint 30",
+                           "fpfric 0.03", "dirroot res", "resroot run"] + list(extra)) + "\n")
+    return par, start
+
+
+def _along(a, edge):
+    """A result grid turned as _part_deck's: rows along the edge, the edge at the last column."""
+    return {"E": a, "W": a[:, ::-1], "S": a.T, "N": a[::-1].T}[edge]
+
+
+def test_boann_free_edge_on_part_of_a_side_leaves_the_rest_a_wall():
+    """A sheet running to an edge and, past a NoData strip, a still pool against the same edge; a
+    FREE line covers the sheet's cells only. The sheet leaves; the pool must stand still: its depths
+    as they started and no velocity, on every solver and every edge. (Before the fix the pool's edge
+    was open too, and it drained.)"""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="fep_")
+    bad = []
+    try:
+        for name, (run, extra) in _part_runs().items():
+            for edge in "EWNS" if name in ("FV1", "quadtree FV1") else "EN":
+                f = os.path.join(d, name.replace(" ", "_") + edge)
+                # the wall fills a whole coarse cell at r 2 and r 3
+                par, h0 = _part_deck(f, edge, [(0, 17, "FREE")], wall=slice(18, 24), extra=extra,
+                                     sim=60.0)
+                s = run(par)
+                h = _along(read_asc(sorted(glob.glob(os.path.join(f, "res", "run-*.wd")))[-1]), edge)
+                v = _along(read_asc(os.path.join(f, "res", "run.maxVc")), edge)
+                lost = 25.0 * float((h0[:18] - h[:18]).sum())
+                moved = float(np.abs(h[24:] - h0[24:]).max())
+                if not lost > 0.2 * 25.0 * h0[:18].sum():
+                    bad.append("{} {}: the FREE part did not drain ({:.0f} m3)".format(name, edge, lost))
+                if moved > 1e-3 or float(v[24:].max()) > 1e-2:
+                    bad.append("{} {}: the pool behind the wall part of the edge moved: depth by {:.3f} m, "
+                               "{:.2f} m/s".format(name, edge, moved, float(v[24:].max())))
+                if abs(s["outflow_m3"] - lost) > 2e-3 * lost:
+                    bad.append("{} {}: {:.1f} m3 booked out, {:.1f} m3 gone".format(
+                        name, edge, s["outflow_m3"], lost))
+        assert not bad, "\n".join(bad)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_free_edge_on_part_of_a_side_passes_what_that_part_can():
+    """One sheet, 6 of its 36 edge cells FREE, the first and last of them inside a coarse cell of
+    the quadtree and of sub-grid FV. The same opening drawn in the ground instead, the rest of the
+    side NoData and the whole of it FREE, is what the solvers always ran right: the outflows agree
+    within 8 %, on sub-grid FV, whose coarse cells reach past the opening's ends, within 25 %.
+    (Before the fix the opening named in the .bci passed 2.7 times that.) So it is with a level line
+    on other cells of the side, on the solvers that take one."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="feq_")
+    try:
+        bad = []
+        free, level = [(7, 12, "FREE")], [(7, 12, "FREE"), (28, 31, "HFIX 11.3")]
+        for name, (run, extra) in _part_runs().items():
+            for bci in (free, level) if name in ("FV1", "FV2", "DG2") else (free,):
+                if name == "ACC":
+                    continue
+                f = os.path.join(d, "{}{}".format(name.replace(" ", "_"), len(bci)))
+                par, _h = _part_deck(f, "E", bci, sim=120.0, extra=extra)
+                line = run(par)
+                par, _h = _part_deck(f + "_slot", "E", [(0, 35, "FREE")] + bci[1:], sim=120.0,
+                                     extra=extra, slots=[b[:2] for b in bci])
+                ground = run(par)
+                a, b = (s["outflow_m3"] - s["injected_m3"] for s in (line, ground))
+                if abs(a / b - 1.0) > (0.25 if "sub-grid" in name else 0.08):
+                    bad.append("{}: {:.0f} m3 through {} of 36 edge cells, {:.0f} m3 through the same "
+                               "opening in the ground".format(name, a, [b[:2] for b in bci], b))
+        assert not bad, "\n".join(bad)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_free_edge_on_a_whole_side_keeps_the_kernels_inputs():
+    """A side that is FREE all along, or FREE and at a level all along, hands the kernels what it
+    did before a side could be FREE in part: no MF_PART, no bytes past the cells in ok."""
+    from boann.hydro import fvdeck
+    d = tempfile.mkdtemp(prefix="few_")
+    try:
+        for k, (bci, part) in enumerate((([(0, 35, "FREE")], 0),
+                                         ([(0, 35, "HFIX 11"), (3, 9, "FREE")], 0),
+                                         ([(0, 35, "HFIX 11")], 0), ([(3, 9, "FREE")], 1),
+                                         ([(0, 20, "FREE"), (5, 35, "HFIX 11")], 0))):
+            par, _z = _part_deck(os.path.join(d, str(k)), "E", bci)
+            dk = fvdeck.Deck(par)
+            want = {0: 4, 1: 4, 2: 0, 3: 4 + fvdeck.FREE_PART, 4: 4}[k]
+            assert fvdeck.free_mask(dk) == want, (k, fvdeck.free_mask(dk))
+            assert bool(fvdeck.shut_bytes(dk).any()) == bool(part), k
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

@@ -19,6 +19,11 @@ It reads a `.par` deck (`.par`, `.dem.asc`, `.bci`, `.bdy`, optional `.n.asc`, `
 `.inittm`, `.maxtm`, `.mxe`, `-NNNN.wd`) plus `.mass`, `.discharge` and, only when a breach file is
 set, `.bed` and `.pool`.
 
+A `.bci` edge line opens the edge cells whose centres it covers and no others; the rest of the side
+is a wall. (FV1, FV2, DG2, the quadtree FV1 and sub-grid FV opened a whole side for one FREE cell up
+to 16.0.1.) The quadtree keeps the cells at the ends of an opening fine; sub-grid FV closes the
+others' share of a coarse edge face; NIT goes by the centres of its coarse cells.
+
 On a Mac with a Metal GPU it runs there. On Windows with an Intel Arc, ACC, FV1, FV2, DG2 and
 sub-grid FV run on the Arc through OpenCL (Boann 14.19.0). Everything else runs on the CPU build of
 the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU runs when asked for.
@@ -955,9 +960,10 @@ composed with the cover as above. FV2, NIT, sub-grid FV and the quadtree solvers
 **DG2 eddy viscosity** (`visc wu [C3D [C2D]]`, default `wu 6 0`; DG2 only). The Wu
 depth-scaled closure as written by Collecutt, Syme and Rogencamp (2020, Eq. 9):
 `nu_t = sqrt((C2D lm^2 |S|)^2 + (C3D lm U*)^2)` with `U* = sqrt(g) n |U| / h^(1/6)` and mixing
-length `lm = h`, held to dx/2 next to a dry or NoData cell. After each corrector the element-average
+length `lm = h`, held to dx/2 next to a dry or NoData cell or a shut face. After each corrector the element-average
 momentum takes an explicit diffusion step with face viscosity the mean of h nu_t, capped at
-`dx^2 / (8 dt)` so the step stays stable; faces with a dry side carry nothing. It adds the
+`dx^2 / (8 dt)` so the step stays stable; faces with a dry side carry nothing, nor do shut faces: a breakline, weir
+or road crest above both water levels, or a closed gate (no velocity gradient is taken across one). It adds the
 lateral mixing an inviscid scheme lacks (DG2 under-mixed the Soares-Frazao gauges G1 / G2).
 `visc off` or no word leaves DG2 as before; other solvers stop with a message on `visc`.
 

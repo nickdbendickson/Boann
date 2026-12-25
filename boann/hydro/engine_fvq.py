@@ -124,6 +124,16 @@ class _Named:
         self.arrays[self.name][idx] = v
 
 
+def shut_change_cells(d):
+    """(row, col) on both sides of every change between open and wall along a side that is FREE in
+    part (fvdeck.shut_cells): kept fine, so each coarse edge face is one or the other"""
+    out = []
+    for side, shut in mfe.shut_cells(d).items():
+        for k in np.flatnonzero(shut[1:] != shut[:-1]):
+            out += [d.grid.edge_cell(side, int(k)), d.grid.edge_cell(side, int(k) + 1)]
+    return out
+
+
 class _FineIndex:
     """a leaf array read and written through fine-cell flat indices (each leaf's owner); used
     for the breach cells, which are fine leaves"""
@@ -198,10 +208,35 @@ class _BreachView:
 QT_PAST = 0xFFFFFFFE     # kernels_fvq.metal: fnb past the grid's edge
 
 
-def _fnb_past(m):
+def _shut_leaves(m, shut):
+    """{side: bool per leaf} of the leaves on a side that is FREE in part whose edge is a wall. The
+    leaves on both sides of a change are fine, so a leaf's first edge cell speaks for all of it."""
+    out = {}
+    for side, mask in shut.items():
+        at = {"N": m.r0 == 0, "S": m.r0 + m.size == m.ny,
+              "W": m.c0 == 0, "E": m.c0 + m.size == m.nx}[side]
+        first = m.c0 if side in ("N", "S") else m.r0
+        out[side] = at & mask[np.where(at, first, 0)]
+    return out
+
+
+def _wall_kinds(m, walls):
+    """The mesh's face kinds with the wall cells of a side that is FREE in part (walls:
+    _shut_leaves) as faces against NoData: the same reflective wall."""
+    kind = m.kind.copy()
+    for side, leaf in walls.items():
+        edge, wall, k = ((qtmesh.K_EDGE_L, qtmesh.K_WALL_L, 0) if side in ("E", "S") else
+                         (qtmesh.K_EDGE_R, qtmesh.K_WALL_R, 1))
+        f = np.flatnonzero((m.kind == edge) & (m.axis == (0 if side in ("E", "W") else 1)))
+        kind[f[leaf[m.fcell[f, k]]]] = wall
+    return kind
+
+
+def _fnb_past(m, walls):
     """The mesh's fnb with QT_PAST where an interior face's cell behind L / ahead of R would lie
     past the grid's edge (both sides one size), so the kernel gives the edge cell its inward bed
-    slope next to a FREE edge, as the uniform FV1 does (Boann 14.0.0)."""
+    slope next to a FREE edge, as the uniform FV1 does (Boann 14.0.0). Not past a wall cell of a
+    side that is FREE in part (walls: _shut_leaves)."""
     fnb = m.fnb.copy()
     inn = np.flatnonzero(m.kind == qtmesh.K_IN)
     L, R, ax = m.fcell[inn, 0], m.fcell[inn, 1], m.axis[inn]
@@ -209,6 +244,12 @@ def _fnb_past(m):
     back = one & (fnb[inn, 0] == qtmesh.NONE) & np.where(ax == 0, m.c0[L] == 0, m.r0[L] == 0)
     ahead = one & (fnb[inn, 1] == qtmesh.NONE) & np.where(
         ax == 0, m.c0[R] + m.size[R] == m.nx, m.r0[R] + m.size[R] == m.ny)
+    for side, leaf in walls.items():
+        on = ax == (0 if side in ("E", "W") else 1)
+        if side in ("W", "N"):
+            back &= ~(on & leaf[L])
+        else:
+            ahead &= ~(on & leaf[R])
     fnb[inn[back], 0] = QT_PAST
     fnb[inn[ahead], 1] = QT_PAST
     return fnb
@@ -233,7 +274,8 @@ class Engine:
             tile, levels, self.mesh_notes = qtbuild.levels_for_deck(d)
         else:
             tile = tile or qtmesh.TILE
-        levels = keep_fine(levels, d.valid, tile, culvert_cells(d) + breach_cells(d))
+        levels = keep_fine(levels, d.valid, tile,
+                           culvert_cells(d) + breach_cells(d) + shut_change_cells(d))
         self.levels, self.tile = np.asarray(levels), tile
         self.zref = float(d.z[d.valid].min()) if d.valid.any() else 0.0
         if getattr(d, "breach", None) is not None:
@@ -329,8 +371,9 @@ class Engine:
                 raise EngineError("a breach cell (row {}, col {}) is not a fine quadtree cell "
                                   "(mesh bug)".format(r, c))
         a["fcell"][:] = m.fcell.ravel()
-        a["fnb"][:] = _fnb_past(m).ravel()
-        a["finfo"][:] = (m.axis | (m.kind << 1)).astype(np.uint32)
+        walls = _shut_leaves(m, mfe.shut_cells(d))
+        a["fnb"][:] = _fnb_past(m, walls).ravel()
+        a["finfo"][:] = (m.axis | (_wall_kinds(m, walls) << 1)).astype(np.uint32)
         a["flen"][:] = (m.flen.astype(np.float32) * np.float32(d.dx)).astype(np.float32)
         a["fzc"][:] = np.where(m.crest > m.NOCREST, m.crest - self.zref, m.NOCREST)
         a["coff"][:] = m.coff

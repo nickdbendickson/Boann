@@ -47,6 +47,7 @@ using namespace metal;
 #define MF_S 2u
 #define MF_E 4u
 #define MF_W 8u
+#define MF_PART 16u     // a FREE side is a wall on some of its cells (mf_free_x / mf_free_y)
 
 // words of the state buffer (uint; the float ones are read through a float pointer). S_WMAX/S_WNEXT
 // carry the max wave speed, not the max depth: the FV dt comes from |u|+c, not from sqrt(g h)
@@ -141,6 +142,16 @@ struct Params {
 // normal momentum flux + bed term for its + side cell (fxhu / fyhv hold the - side's; Boann 8.9.0).
 // tseed and ton are the dry-tile skip (see MF_TILE): one uint per tile of the whole grid.
 inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
+
+// The FREE sides as row r's W / E edge cell and column c's N / S edge cell see them. A .bci line may
+// make only part of a side FREE; then free_mask has MF_PART and ok goes on past the cells with one
+// byte per row, then one per column: the bits of the sides that are a wall there (fvdeck.shut_bytes).
+inline uint mf_free_x(device const uchar* ok, uint r, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + r] : p.free_mask;
+}
+inline uint mf_free_y(device const uchar* ok, uint c, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + p.ny + c] : p.free_mask;
+}
 
 #define MF_ARGS_FV \
     device const float* z B(0), \
@@ -1324,6 +1335,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
 
     if (xon) {                        // x-face at (row r, face column c), 0..nx
         uint f = r * (nx + 1u) + c;
+        uint fm = mf_free_x(ok, r, p);       // this row's FREE sides
         F3 fl;
         fl.h = 0.0f; fl.mn = 0.0f; fl.mt = 0.0f;
         float bxL = 0.0f, bxR = 0.0f;        // bed terms (interior faces only; 0 at walls and edges)
@@ -1334,9 +1346,9 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                 float zl = z[l], zr = z[rr];
                 // each cell's minmod bed slope along x (0 next to the edge or NoData)
                 float mL = (c >= 2u && ok[l - 1u] != 0) ? mf_mm(zl - z[l - 1u], zr - zl)
-                          : (c == 1u && (p.free_mask & MF_W) != 0u) ? fmax(zr - zl, 0.0f) : 0.0f;
+                          : (c == 1u && (fm & MF_W) != 0u) ? fmax(zr - zl, 0.0f) : 0.0f;
                 float mR = (c + 1u < nx && ok[rr + 1u] != 0) ? mf_mm(zr - zl, z[rr + 1u] - zr)
-                          : (c + 1u == nx && (p.free_mask & MF_E) != 0u) ? fmin(zr - zl, 0.0f) : 0.0f;
+                          : (c + 1u == nx && (fm & MF_E) != 0u) ? fmin(zr - zl, 0.0f) : 0.0f;
                 float uL = mf_vel(hu[l], h[l]);
                 float vL = mf_vel(hv[l], h[l]);
                 float uR = mf_vel(hu[rr], h[rr]);
@@ -1397,7 +1409,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + (west ? r : ny + r)] : MF_WL_NONE;
                 float hi = h[i];
                 uint jn = nx > 1u ? (west ? i + 1u : i - 1u) : i;   // one step inward
-                fl = mf_edge_face(lev, (p.free_mask & (west ? MF_W : MF_E)) != 0u, nx > 1u,
+                fl = mf_edge_face(lev, (fm & (west ? MF_W : MF_E)) != 0u, nx > 1u,
                                   z[jn] + h[jn], z[jn], z[i], hi, mf_vel(hu[i], hi),
                                   mf_vel(hv[i], hi), n2[i], west ? -1.0f : 1.0f, p.dx, p.dx, g,
                                   &outflow, &wlin);
@@ -1411,6 +1423,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
 
     if (yon) {                        // y-face at (face row r, col c), 0..ny. Normal = y (south +).
         uint f = r * nx + c;
+        uint fm = mf_free_y(ok, c, p);       // this column's FREE sides
         F3 fl;
         fl.h = 0.0f; fl.mn = 0.0f; fl.mt = 0.0f;
         float byU = 0.0f, byD = 0.0f;        // bed terms (interior faces only; 0 at walls and edges)
@@ -1421,9 +1434,9 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                 float zu = z[u], zd = z[d];
                 // each cell's minmod bed slope along +y (south; 0 next to the edge or NoData)
                 float mU = (r >= 2u && ok[u - nx] != 0) ? mf_mm(zu - z[u - nx], zd - zu)
-                          : (r == 1u && (p.free_mask & MF_N) != 0u) ? fmax(zd - zu, 0.0f) : 0.0f;
+                          : (r == 1u && (fm & MF_N) != 0u) ? fmax(zd - zu, 0.0f) : 0.0f;
                 float mD = (r + 1u < ny && ok[d + nx] != 0) ? mf_mm(zd - zu, z[d + nx] - zd)
-                          : (r + 1u == ny && (p.free_mask & MF_S) != 0u) ? fmin(zd - zu, 0.0f) : 0.0f;
+                          : (r + 1u == ny && (fm & MF_S) != 0u) ? fmin(zd - zu, 0.0f) : 0.0f;
                 // normal velocity is +y (toward larger row index = south); tangential is +x
                 float nU = mf_vel(hv[u], h[u]);
                 float tU = mf_vel(hu[u], h[u]);
@@ -1485,7 +1498,7 @@ kernel void k_faces_fv(MF_ARGS_FV) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + 2u * ny + (north ? c : nx + c)] : MF_WL_NONE;
                 float hi = h[i];
                 uint jn = ny > 1u ? (north ? i + nx : i - nx) : i;   // one step inward
-                fl = mf_edge_face(lev, (p.free_mask & (north ? MF_N : MF_S)) != 0u, ny > 1u,
+                fl = mf_edge_face(lev, (fm & (north ? MF_N : MF_S)) != 0u, ny > 1u,
                                   z[jn] + h[jn], z[jn], z[i], hi, mf_vel(hv[i], hi),
                                   mf_vel(hu[i], hi), n2[i], north ? -1.0f : 1.0f, p.dx, p.dx, g,
                                   &outflow, &wlin);

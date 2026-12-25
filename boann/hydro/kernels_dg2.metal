@@ -81,6 +81,7 @@ using namespace metal;
 #define MF_S 2u
 #define MF_E 4u
 #define MF_W 8u
+#define MF_PART 16u     // a FREE side is a wall on some of its cells (mf_free_x / mf_free_y)
 
 // words of the state buffer (shared with kernels_fv2.metal)
 #define S_T 0
@@ -176,6 +177,16 @@ struct Params {
 // normal-momentum flux folded in. tseed and ton are the dry-tile skip (one uint per tile). 30
 // buffers plus Params fill Metal's 31-slot cap.
 inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
+
+// The FREE sides as row r's W / E edge cell and column c's N / S edge cell see them. A .bci line may
+// make only part of a side FREE; then free_mask has MF_PART and ok goes on past the cells with one
+// byte per row, then one per column: the bits of the sides that are a wall there (fvdeck.shut_bytes).
+inline uint mf_free_x(device const uchar* ok, uint r, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + r] : p.free_mask;
+}
+inline uint mf_free_y(device const uchar* ok, uint c, constant Params& p) {
+    return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + p.ny + c] : p.free_mask;
+}
 
 #define MF_ARGS_DG2 \
     device const float* z B(0), \
@@ -1639,6 +1650,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
 
     if (xon) {                        // x-face at (row r, face column c), 0..nx
         uint f = r * (nx + 1u) + c;
+        uint fm = mf_free_x(ok, r, p);       // this row's FREE sides
         uint xfn = mf_fs_x(p);
         mf_fs_zero(fs, 0u, xfn, f);
         F3 fl;
@@ -1692,7 +1704,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                     fs[2u * xfn + f] = sc.bL; fs[3u * xfn + f] = sc.bR;
                 } else {
                     // face depths from the surface reconstruction of the two modal edge depths
-                    DS q = mf_dg2_srm_x(z, Uh, Uhu, Uhv, ok, l, c - 1u, nx, p.free_mask, g);
+                    DS q = mf_dg2_srm_x(z, Uh, Uhu, Uhv, ok, l, c - 1u, nx, fm, g);
                     mf_fs(fs, 0u, xfn, f, q, g);
                     hLs = q.s.sL;
                     hRs = q.s.sR;
@@ -1734,7 +1746,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + (west ? r : ny + r)] : MF_WL_NONE;
                 float hi = Uh[3u * ii];
                 uint jn = nx > 1u ? (west ? ii + 1u : ii - 1u) : ii;   // one step inward
-                bool fr = (p.free_mask & (west ? MF_W : MF_E)) != 0u;
+                bool fr = (fm & (west ? MF_W : MF_E)) != 0u;
                 if (fr && !(lev > MF_WL_CUT) && hi > MF_HVEL) {
                     float fac = west ? -MF_SQ3 : MF_SQ3;
                     float se = mf_sx(Uh, ii, hi);
@@ -1765,6 +1777,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
 
     if (yon) {                        // y-face at (face row r, col c), 0..ny. Normal = y (south +).
         uint f = r * nx + c;
+        uint fm = mf_free_y(ok, c, p);       // this column's FREE sides
         uint yb = 4u * mf_fs_x(p), yfn = mf_fs_y(p);
         mf_fs_zero(fs, yb, yfn, f);
         F3 fl;
@@ -1814,7 +1827,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                     fs[yb + f] = sc.bL;          fs[yb + yfn + f] = sc.bR;
                     fs[yb + 2u * yfn + f] = sc.bL; fs[yb + 3u * yfn + f] = sc.bR;
                 } else {
-                    DS q = mf_dg2_srm_y(z, Uh, Uhu, Uhv, ok, u, r - 1u, nx, ny, p.free_mask, g);
+                    DS q = mf_dg2_srm_y(z, Uh, Uhu, Uhv, ok, u, r - 1u, nx, ny, fm, g);
                     mf_fs(fs, yb, yfn, f, q, g);
                     hUs = q.s.sL;
                     hDs = q.s.sR;
@@ -1854,7 +1867,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
                 float lev = p.n_wl != 0u ? src[mf_cells(p) + 2u * ny + (north ? c : nx + c)] : MF_WL_NONE;
                 float hi = Uh[3u * ii];
                 uint jn = ny > 1u ? (north ? ii + nx : ii - nx) : ii;   // one step inward
-                bool fr = (p.free_mask & (north ? MF_N : MF_S)) != 0u;
+                bool fr = (fm & (north ? MF_N : MF_S)) != 0u;
                 if (fr && !(lev > MF_WL_CUT) && hi > MF_HVEL) {
                     float fac = north ? -MF_SQ3 : MF_SQ3;
                     float se = mf_sy(Uh, ii, hi);
@@ -2166,7 +2179,9 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
 // left out). Boann runs it on DG2 only, after each SSP-RK2 step, on the element averages (the
 // mixing between elements; the modal slopes are left to the Galerkin update): a second-order
 // central viscous flux at each face between two wet cells, h nu_t taken as the two cells' mean.
-// A face next to a dry cell, NoData or the domain edge passes no viscous flux (free slip). The
+// A face next to a dry cell, NoData or the domain edge passes no viscous flux (free slip), nor does
+// one that stands between two waters (mf_visc_shut: a crest above both levels, a closed gate): there
+// the gradients take the cell across as they take a dry one, and lm half a cell. The
 // face's h nu_t is held at or below dx^2 / (8 dt) times the shallower side's depth, so the
 // explicit update of each cell's velocity is a convex blend of its neighbours' (no new extremes,
 // stable at the DG2 step). Momentum is conserved (each face's flux leaves one cell and enters the
@@ -2179,6 +2194,29 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
 
 inline bool mf_visc_wet(device const float* Uh, device const uchar* ok, uint i) {
     return ok[i] != 0 && Uh[3u * i] > MF_VISC_H;
+}
+
+// Whether face (f, axis) keeps the water of its two wet cells apart, a west / north and b east /
+// south: a breakline, weir or road crest at or above both levels, or a gate that is shut at tm (a
+// wall, whatever the levels; mf_structure). Without a crest the face stands on the higher of the two
+// beds, under the water of the wet cell there, so it never does.
+inline bool mf_visc_shut(device const float* z, device const float* Uh, device const uchar* ok,
+                         device const float* ser_q, device const uint* ser_off,
+                         device const float* ser_t, uint a, uint b, uint f, uint axis, float tm,
+                         constant Params& p) {
+    uint zo = mf_zfind(ser_q, ok[a], f, axis, p);
+    if (zo == 0xFFFFFFFFu) {
+        return false;
+    }
+    if (fmax(z[a] + Uh[3u * a], z[b] + Uh[3u * b]) <= ser_q[zo + 2u]) {
+        return true;
+    }
+    if (ser_q[zo + 3u] > 0.5f) {
+        device const float* w = ser_q + (p.zbase + p.n_zface * MF_ZBLK
+                                         + ((uint)(ser_q[zo + 3u] + 0.5f) - 1u) * MF_SBLK);
+        return w[0] > 1.5f && !(mf_series_ro((uint)(w[5] + 0.5f), tm, ser_off, ser_t, ser_q) > 0.0f);
+    }
+    return false;
 }
 
 kernel void k_viscn_dg2(MF_ARGS_DG2) {
@@ -2201,9 +2239,18 @@ kernel void k_viscn_dg2(MF_ARGS_DG2) {
         bool we = he && mf_visc_wet(Uh, ok, i + 1u);
         bool wn = hn && mf_visc_wet(Uh, ok, i - nx);
         bool ws = hs && mf_visc_wet(Uh, ok, i + nx);
+        if (p.n_zface != 0u) {
+            // water behind a crest or a closed gate is no neighbour
+            float tm = p.t0 + sf[S_T];
+            uint fw = r * (nx + 1u) + c;
+            ww = ww && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i - 1u, i, fw, 0u, tm, p);
+            we = we && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i, i + 1u, fw + 1u, 0u, tm, p);
+            wn = wn && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i - nx, i, i, 1u, tm, p);
+            ws = ws && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i, i + nx, i + nx, 1u, tm, p);
+        }
         float lm = h;
         if ((hw && !ww) || (he && !we) || (hn && !wn) || (hs && !ws)) {
-            lm = fmin(lm, 0.5f * p.dx);          // a dry or NoData cell next door
+            lm = fmin(lm, 0.5f * p.dx);          // a dry or NoData cell, or a shut face, next door
         }
         float ustar = sqrt(p.g * n2[i] * (u * u + v * v)) / pow(h, 1.0f / 6.0f);
         float nu3 = p.visc3d * lm * ustar;
@@ -2260,7 +2307,9 @@ kernel void k_viscf_dg2(MF_ARGS_DG2) {
             && mf_on(st, ton, gid.x, gid.y, p)) {
             uint l = r * nx + c - 1u;
             uint rr = l + 1u;
-            if (mf_visc_wet(Uh, ok, l) && mf_visc_wet(Uh, ok, rr)) {
+            if (mf_visc_wet(Uh, ok, l) && mf_visc_wet(Uh, ok, rr)
+                && !(p.n_zface != 0u && mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, l, rr, f, 0u,
+                                                     p.t0 + sf[S_T], p))) {
                 float k = mf_visc_face(Uh, fs, l, rr, dt, dx) / dx;
                 fu = -k * (Uhu[3u * rr] / Uh[3u * rr] - Uhu[3u * l] / Uh[3u * l]);
                 fv = -k * (Uhv[3u * rr] / Uh[3u * rr] - Uhv[3u * l] / Uh[3u * l]);
@@ -2276,7 +2325,9 @@ kernel void k_viscf_dg2(MF_ARGS_DG2) {
             && mf_on(st, ton, gid.x, gid.y, p)) {
             uint u = (r - 1u) * nx + c;
             uint d = u + nx;
-            if (mf_visc_wet(Uh, ok, u) && mf_visc_wet(Uh, ok, d)) {
+            if (mf_visc_wet(Uh, ok, u) && mf_visc_wet(Uh, ok, d)
+                && !(p.n_zface != 0u && mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, u, d, f, 1u,
+                                                     p.t0 + sf[S_T], p))) {
                 float k = mf_visc_face(Uh, fs, u, d, dt, dx) / dx;
                 fu = -k * (Uhu[3u * d] / Uh[3u * d] - Uhu[3u * u] / Uh[3u * u]);
                 fv = -k * (Uhv[3u * d] / Uh[3u * d] - Uhv[3u * u] / Uh[3u * u]);
