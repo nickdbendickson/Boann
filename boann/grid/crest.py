@@ -190,13 +190,35 @@ def _datum(srs):
     if srs is None:
         return None
     v = srs.GetAttrValue("VERT_CS|VERT_DATUM")
-    return v or ("the ellipsoid" if srs.GetAxesCount() > 2 else None)
+    if v or srs.GetAxesCount() <= 2:
+        return v
+    flat = srs.Clone()
+    _horizontal(flat)                   # strips it; two frames' ellipsoids can be a metre apart
+    return "the ellipsoid of " + (flat.GetAttrValue("DATUM") or "a datum it does not name")
 
 
 def _height_unit(srs):
     """Metres per unit of the heights the vertical part of `srs` states; an ellipsoidal height's is that
-    of its third axis, the metre in every system in use."""
-    return float(srs.GetTargetLinearUnits("VERT_CS") or 1.0) if srs.GetAttrValue("VERT_CS") else 1.0
+    of its third axis: the metre in a system in degrees, and in a projected one that of the other two (GDAL
+    takes no mixture)."""
+    if srs.GetAttrValue("VERT_CS"):
+        return float(srs.GetTargetLinearUnits("VERT_CS") or 1.0)
+    return 1.0 if srs.IsGeographic() or srs.IsGeocentric() else float(srs.GetLinearUnits() or 1.0)
+
+
+def _points(ct, pts):
+    """The points `pts` (tuples) through the osr.CoordinateTransformation `ct`, one row each, not finite
+    where it has no answer. With GDAL's exceptions on one such point fails them all: then one by one."""
+    try:
+        return np.array(ct.TransformPoints(pts))
+    except RuntimeError:
+        out = np.full((len(pts), 3), np.nan)
+        for i, p in enumerate(pts):
+            try:
+                out[i] = ct.TransformPoint(*p)[:3]
+            except RuntimeError:
+                pass
+        return out
 
 
 def _datum_shift(osr, src, dst, x, y):
@@ -218,9 +240,9 @@ def _datum_shift(osr, src, dst, x, y):
         # a point at 0 above the datum of dst is so high above that of src; the way back is the inverse
         # of the way there, as in gdal.Warp, for PROJ may choose another one. No date (inf): without one
         # TransformPoints takes the year 0, and two frames drift apart by metres
-        back = osr.CoordinateTransformation(a, b, opts).GetInverse()
-        h = np.array(back.TransformPoints(
-            [(float(u), float(v), 0.0, math.inf) for u, v in zip(x.ravel(), y.ravel())]))[:, 2]
+        back = getattr(osr.CoordinateTransformation(a, b, opts), "GetInverse", None)
+        back = back() if back else osr.CoordinateTransformation(b, a, opts)     # not in every GDAL
+        h = _points(back, [(float(u), float(v), 0.0, math.inf) for u, v in zip(x.ravel(), y.ravel())])[:, 2]
         h = -h.reshape(x.shape) * _height_unit(a)
         return np.where(np.isfinite(h), h, np.nan)
     gdal.PushErrorHandler("CPLQuietErrorHandler")
@@ -231,8 +253,8 @@ def _datum_shift(osr, src, dst, x, y):
             s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
         # which of PROJ's ways holds here depends on where here is, as for gdal.Warp; and some it only
         # gives when not asked for a place
-        box = np.array(osr.CoordinateTransformation(flat, deg).TransformPoints(
-            [(float(u), float(v)) for u in (x.min(), x.max()) for v in (y.min(), y.max())]))[:, :2]
+        box = _points(osr.CoordinateTransformation(flat, deg),
+                      [(float(u), float(v)) for u in (x.min(), x.max()) for v in (y.min(), y.max())])[:, :2]
         w, s, e, n = (float(v) for v in (*(box.min(0) - 0.01), *(box.max(0) + 0.01)))
         inside = -180.0 <= w <= e <= 180.0 and -90.0 <= s <= n <= 90.0      # False for inf and NaN
         got = none

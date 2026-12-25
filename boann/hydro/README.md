@@ -1063,7 +1063,10 @@ stay in metres.
   is raised to the highest ground of a 2 m or finer DEM inside it (GDAL "max" at full
   resolution), never lowered, never by more than 5 m (16.4 ft), and never within 1.5 cells of a
   `--keep-open` line or a bridge point. A cell's average loses a 1-2 m embankment that the
-  real ground holds a flood behind. The output's band names the DEM's elevation unit.
+  real ground holds a flood behind. The output's band names the DEM's elevation unit. Where both DEMs name
+  what their heights are above and it differs (NAVD88, the ellipsoid ...), the fine heights are shifted from
+  the one to the other. Cells PROJ knows no shift for, mostly as its geoid grid is not installed, are
+  compared as they are, with a warning; a DEM that names no vertical datum is never shifted.
 - `boann prep culverts DEM OUT.geojson --roads roads.geojson (--channels lines |
   --min-area A) [--known culverts.geojson] [--fine LIDAR]`: the culvert finder. Every
   road / drainage crossing becomes a GUESSED culvert, named "guess: ...", `surveyed` false,

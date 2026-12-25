@@ -847,17 +847,20 @@ import numpy as np
 sys.path.insert(0, sys.argv[1])
 d = sys.argv[2]
 with open(os.path.join(d, "egm96_15.gtx"), "wb") as f:                # a geoid 25 m below the ellipsoid
-    f.write(struct.pack(">4d2i", -90, -180, 1, 1, 181, 360) + np.full((181, 360), -25.0, ">f4").tobytes())
+    n, south = (8, 46.9526 - 7) if sys.argv[3] == "part" else (181, -90)      # "part": it ends on the DEM
+    f.write(struct.pack(">4d2i", south, -180, 1, 1, n, 360) + np.full((n, 360), -25.0, ">f4").tobytes())
 from osgeo import gdal, osr
-if sys.argv[3] == "grid":
+if sys.argv[3] != "none":
     osr.SetPROJSearchPaths([d] + list(osr.GetPROJSearchPaths() or []))
 from boann.grid import prep
 def tif(name, a, gt, epsg):
     s = osr.SpatialReference()
-    s.SetFromUserInput(epsg)
+    s.SetFromUserInput(epsg.replace(" 3D", ""))
+    if "3D" in epsg:
+        s.PromoteTo3D()
     t = gdal.GetDriverByName("GTiff").Create(os.path.join(d, name), a.shape[1], a.shape[0], 1, gdal.GDT_Float32)
     t.SetGeoTransform(gt)
-    t.SetProjection(s.ExportToWkt())
+    t.SetProjection(s.ExportToWkt(["FORMAT=WKT2_2019"]) if "3D" in epsg else s.ExportToWkt())
     t.GetRasterBand(1).WriteArray(a)
     return os.path.join(d, name)
 def lidar(name, a, gt, epsg, unit):
@@ -875,6 +878,14 @@ def crest(name, dem, fine, k, *more):
                       "--fine", fine, *more], say=said.append) == 0
     up = float(gdal.Open(os.path.join(d, "o.tif")).ReadAsArray()[10, 10]) * k - 300.0
     print(name, round(up, 2) + 0.0, any("no shift between the two" in t for t in said))
+if sys.argv[3] == "part":
+    for use in (gdal.DontUseExceptions, osr.DontUseExceptions, gdal.UseExceptions, osr.UseExceptions):
+        use()
+        if use in (osr.DontUseExceptions, osr.UseExceptions):
+            crest("PART", dem, fine, 1.0)
+            up = gdal.Open(os.path.join(d, "o.tif")).ReadAsArray()[:, 10] - 300.0
+            print("CELLS", int((abs(up - 2.0) < 0.01).sum()), int((up == 0.0).sum()))
+    sys.exit()
 crest("RAISE", dem, fine, 1.0)
 # the band says feet and the option metres: GDAL would convert by the band
 crest("BAND", dem, lidar("ft.tif", np.full((60, 60), 302.0 - 25.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4),
@@ -886,6 +897,20 @@ crest("FEET", tif("demft.tif", np.full((20, 20), 300.0 / ft), (500000, 10, 0, 52
 # another realisation of the ellipsoid's frame: its 0.8 m are not the geoid's 25
 crest("FRAME", dem, tif("itrf.tif", np.full((60, 60), 302.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4),
                         "EPSG:7912"), 1.0)
+# and against a DEM above the ellipsoid of the other frame
+crest("FRAMES", tif("dem3.tif", np.full((20, 20), 300.0), (500000, 10, 0, 5200000, 0, -10), "EPSG:6343 3D"),
+      tif("itrf.tif", np.full((60, 60), 302.0 - 0.789), (-99.001, 1e-4, 0, 46.957, 0, -1e-4), "EPSG:7912"), 1.0)
+crest("SAME", tif("dem3.tif", np.full((20, 20), 300.0), (500000, 10, 0, 5200000, 0, -10), "EPSG:26914 3D"),
+      tif("wgs.tif", np.full((60, 60), 302.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4), "EPSG:4979"), 1.0)
+# a system in feet has its ellipsoidal heights in feet too
+a, b = osr.SpatialReference(), osr.SpatialReference()
+a.ImportFromEPSG(26914)
+b.ImportFromEPSG(2265)
+for s in (a, b):
+    s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+u, v = osr.CoordinateTransformation(a, b).TransformPoint(500100, 5199900)[:2]
+crest("FEET3D", dem, tif("ft3.tif", np.full((100, 100), (302.0 - 25.0) / 0.3048), (u - 500, 10, 0, v + 500, 0, -10),
+                         "EPSG:2265 3D"), 1.0, "--fine-z-unit", "ft")
 """
 
 
@@ -895,14 +920,19 @@ def test_boann_prep_crest_takes_ellipsoidal_lidar_to_the_dems_datum():
     found on a search path that GDAL keeps."""
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for how, want in (("grid", ("RAISE 2.0 False", "BAND 2.0 False", "FEET 2.0 False")),
-                      ("none", ("RAISE 0.0 True", "BAND 0.0 True", "FEET 0.0 True", "FRAME 2.0 True"))):
+    for how, want in (("grid", ("RAISE 2.0 False", "BAND 2.0 False", "FEET 2.0 False", "FEET3D 2.0 False")),
+                      ("part", ("True", "CELLS")),
+                      ("none", ("RAISE 0.0 True", "BAND 0.0 True", "FEET 0.0 True", "FRAME 2.0 True",
+                                "FRAMES 2.0 False", "SAME 2.0 False", "FEET3D 0.0 True"))):
         with _folder() as p:
             r = subprocess.run([sys.executable, "-W", "ignore", "-c", _GEOID, root, os.path.dirname(p("x")), how],
                                capture_output=True, text=True, env=dict(os.environ, PROJ_NETWORK="OFF"))
             if how == "none" and "RAISE" in r.stdout and "RAISE 0.0 True" not in r.stdout and not r.returncode:
                 continue                                    # this machine's PROJ has a geoid grid of its own
             assert all(w in r.stdout for w in want), (how, r.stdout[-500:], r.stderr[-800:])
+            if how == "part":                               # the same with GDAL's exceptions off and on
+                n = [tuple(int(v) for v in t.split()[1:]) for t in r.stdout.splitlines() if "CELLS" in t]
+                assert len(n) == 2 and n[0] == n[1] and min(n[0]) > 2 and sum(n[0]) == 20, r.stdout
 
 
 def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():
