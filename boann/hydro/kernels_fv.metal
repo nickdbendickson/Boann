@@ -13,7 +13,8 @@
 //     momentum rides the contact (passive advection), which HLL would smear;
 //   - the Audusse bed source (0.5 g (h^2 - h*^2)) added per face so still water stays still;
 //   - forward Euler in time; dt = min(initial_tstep, cfl dx / max_cell(|u|+c, |v|+c)), cfl capped
-//     at 0.45 for the 2-D explicit stability limit, computed on the GPU every step;
+//     at 0.45 for the 2-D explicit stability limit, computed on the GPU every step, at a point
+//     source also from the depth its inflow reaches in the step (mf_src_dt, 16.0.2);
 //   - domain edges use ghost cells (Boann 9 spec, "FV1, FV2 and DG2 edge rules"; see
 //     mf_edge_face): closed = reflective wall; FREE = transmissive for OUTFLOW only (an inward
 //     velocity is cut to 0, so no water enters from outside the model); HFIX / HVAR = a water-level
@@ -1116,6 +1117,71 @@ inline BF mf_structure(device const float* ser_q, uint o, float zs, float sL, fl
     return out;
 }
 
+// FREE-edge outflow floor: the Manning normal-depth velocity of the edge cell's depth, on the
+// smaller of the water-surface fall and the bed fall to the edge cell from the cell one step
+// inward, so a flooded basin that decelerates into a FREE boundary still drains instead of
+// ponding. 0 when either does not fall outward, and at an established outflow the cell's own
+// velocity already exceeds it, so the transmissive outflow is only ever raised, never cut.
+// Boann 14.0.0: the bed fall caps it. On the surface fall alone the floor fed itself: it drained
+// the edge cell, which steepened the surface into it, which raised the floor, until the edge cell
+// held a few cm moving at 20 m/s and the momentum it carried out backed the river up behind it
+// (a 200 m channel at normal depth 1.42 m stood at 2.6 m at 2 m cells, 4.6 m at 1 m).
+inline float mf_free_und(float etac, float etain, float hc, float n2c, float dx, float zc,
+                         float zin) {
+    float slope = fmin(etain - etac, zin - zc) / dx;
+    // deadband: a surface flat to within MF_SLOPE_EPS has no drainage drive, and sqrt(slope) is
+    // ill-conditioned as slope -> 0, so below it the transmissive flux stands (keeps engines matched).
+    if (slope <= MF_SLOPE_EPS || hc <= MF_HVEL) {
+        return 0.0f;
+    }
+    return sqrt(slope) * pow(hc, 2.0f / 3.0f) / sqrt(fmax(n2c, 1e-12f));
+}
+
+// The step for a cell that a point source fills (kernels_fv2.metal's mf_src_dt, word for word; here
+// since 16.0.2). S_WMAX knows only the water already there, so on dry ground a step used to be
+// initial_tstep long whatever the inflow, and the whole step's inflow stood up in the source cell:
+// the cell's peak, and the wave that ran off it, were too high, and the cell could drain below 0
+// in the next step, where the depth clip made water. Where the step would more than double the
+// cell's depth, the wave speed of the depth it ends at counts too:
+// dt (un + sqrt(g (hc + r dt))) <= cfl dx, r = q / dx^2, un the cell's larger |velocity component|.
+// A source in water it does not double (an established flow) leaves the step alone.
+inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float dx, float g) {
+    float r = q / (dx * dx);
+    float h0 = fmax(hc, 0.0f);
+    if (!(r * dt > h0)) {
+        return dt;
+    }
+    float t = dt;
+    for (uint k = 0u; k < 40u; ++k) {
+        float c = sqrt(g * (h0 + r * t));
+        float f = t * (un + c) - cfl * dx;
+        if (!(f > 1.0e-4f * cfl * dx)) {
+            break;                                     // the step already fits, or has converged
+        }
+        t -= f / (un + c + 0.5f * t * g * r / c);
+    }
+    return t;
+}
+
+// The largest bed fall (m) into cell e from its inward neighbour across the grid's FREE edges, 0 where
+// it has none: water leaves such a cell at the floor speed (mf_free_und), which on steep ground is
+// several times its wave speed. A source there whose step did not count it filled the cell in one
+// step and drained it below 0 in the next, over and over, and the depth clip made water: up to as
+// much as went in.
+inline float mf_src_fall(device const float* z, uint e, constant Params& p) {
+    uint r = e / p.nx, c = e % p.nx;
+    float f = 0.0f;
+    if (p.nx > 1u) {
+        if (c == 0u && (p.free_mask & MF_W) != 0u) f = fmax(f, z[e + 1u] - z[e]);
+        if (c == p.nx - 1u && (p.free_mask & MF_E) != 0u) f = fmax(f, z[e - 1u] - z[e]);
+    }
+    if (p.ny > 1u) {
+        if (r == 0u && (p.free_mask & MF_N) != 0u) f = fmax(f, z[e + p.nx] - z[e]);
+        if (r == p.ny - 1u && (p.free_mask & MF_S) != 0u) f = fmax(f, z[e - p.nx] - z[e]);
+    }
+    return f;
+}
+
 kernel void k_begin_fv(MF_ARGS_FV) {
     device float* sf = (device float*)st;
     float t = sf[S_T];
@@ -1145,10 +1211,6 @@ kernel void k_begin_fv(MF_ARGS_FV) {
     if (wm > 1.0e-6f) {
         dt = fmin(dt, cfl * p.dx / wm);
     }
-    if (p.clip_end != 0u && dt >= rem) {
-        dt = rem;
-    }
-    sf[S_DT] = dt;
     st[S_WNEXT] = 0u;
     st[S_QOUT] = 0u;
     st[S_QOUT2] = 0u;
@@ -1167,6 +1229,35 @@ kernel void k_begin_fv(MF_ARGS_FV) {
         src[s_cell[i]] += q;
         qin += q;
     }
+    // the inflow's own wave speed counts in the CFL (mf_src_dt); sources sharing a cell are summed
+    // by now
+    for (uint i = 0; i < p.n_src; ++i) {
+        uint e = s_cell[i];
+        float he = h[e];
+        float un = fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he)));
+        if (src[e] > 0.0f) {
+            dt = mf_src_dt(dt, src[e], he, un, cfl, p.dx, p.g);
+        }
+        // on a steep FREE edge the outflow speed counts too: at the most depth the step can reach,
+        // and at the depth already there, which an inflow that falls or stops leaves behind. Without
+        // friction there is no such speed (its floor of n^2 would stop the run)
+        float fall = mf_src_fall(z, e, p);
+        if (fall > 0.0f && n2[e] > 1.0e-8f) {
+            if (src[e] > 0.0f) {
+                float hr = he + src[e] * dt / (p.dx * p.dx);
+                un = fmax(un, mf_free_und(0.0f, fall, hr, n2[e], p.dx, 0.0f, fall));
+                dt = mf_src_dt(dt, src[e], he, un, cfl, p.dx, p.g);
+            }
+            float uo = mf_free_und(0.0f, fall, he, n2[e], p.dx, 0.0f, fall);
+            if (uo > 0.0f) {
+                dt = fmin(dt, cfl * p.dx / uo);
+            }
+        }
+    }
+    if (p.clip_end != 0u && dt >= rem) {
+        dt = rem;
+    }
+    sf[S_DT] = dt;
     sf[S_QIN] = qin;
     sf[S_VIN] += qin * dt;
     // the culverts are planned by k_culv_rate (one thread each, parallel) and booked by
@@ -1180,26 +1271,6 @@ kernel void k_begin_fv(MF_ARGS_FV) {
     }
     sf[S_RAIN] = rr;
     sf[S_RAIND] += rr * dt;
-}
-
-// FREE-edge outflow floor: the Manning normal-depth velocity of the edge cell's depth, on the
-// smaller of the water-surface fall and the bed fall to the edge cell from the cell one step
-// inward, so a flooded basin that decelerates into a FREE boundary still drains instead of
-// ponding. 0 when either does not fall outward, and at an established outflow the cell's own
-// velocity already exceeds it, so the transmissive outflow is only ever raised, never cut.
-// Boann 14.0.0: the bed fall caps it. On the surface fall alone the floor fed itself: it drained
-// the edge cell, which steepened the surface into it, which raised the floor, until the edge cell
-// held a few cm moving at 20 m/s and the momentum it carried out backed the river up behind it
-// (a 200 m channel at normal depth 1.42 m stood at 2.6 m at 2 m cells, 4.6 m at 1 m).
-inline float mf_free_und(float etac, float etain, float hc, float n2c, float dx, float zc,
-                         float zin) {
-    float slope = fmin(etain - etac, zin - zc) / dx;
-    // deadband: a surface flat to within MF_SLOPE_EPS has no drainage drive, and sqrt(slope) is
-    // ill-conditioned as slope -> 0, so below it the transmissive flux stands (keeps engines matched).
-    if (slope <= MF_SLOPE_EPS || hc <= MF_HVEL) {
-        return 0.0f;
-    }
-    return sqrt(slope) * pow(hc, 2.0f / 3.0f) / sqrt(fmax(n2c, 1e-12f));
 }
 
 // one domain-edge face, built from the spec's ghost table and solved with the interior HLLC flux,
