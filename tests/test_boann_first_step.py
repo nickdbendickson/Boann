@@ -196,6 +196,18 @@ def _check_edge(backend):
                 if side == "E":
                     fine = peak[0.02]
                 assert abs(peak[10.0] - fine) < 0.05 * fine, (solver, side, peak, fine)
+            # an inflow that falls or stops leaves its water to drain at that speed
+            for name, rate in (("falls", 20.0), ("stops", 0.0)):
+                z = np.tile(1000.0 - (np.arange(24) + 0.5), (15, 1))
+                par = _point_deck(os.path.join(root, solver + name), 10.0, z, 10.0, (7, 23),
+                                  ((0, 1000.0), (0.5, 1000.0), (1, rate), (1000, rate)), 30.0)
+                with open(par) as f:
+                    text = f.read().replace("fpfric 0.035", "fpfric 0.015")
+                with open(par, "w") as f:
+                    f.write(text)
+                s = _run(solver, par, backend)
+                assert s["clipped_m3"] < 1e-4 * s["injected_m3"], (solver, name, s["clipped_m3"],
+                                                                  s["injected_m3"])
     finally:
         shutil.rmtree(root, True)
 

@@ -1233,15 +1233,24 @@ kernel void k_begin_fv(MF_ARGS_FV) {
     // by now
     for (uint i = 0; i < p.n_src; ++i) {
         uint e = s_cell[i];
+        float he = h[e];
+        float un = fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he)));
         if (src[e] > 0.0f) {
-            float he = h[e];
-            float un = fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he)));
             dt = mf_src_dt(dt, src[e], he, un, cfl, p.dx, p.g);
-            float fall = mf_src_fall(z, e, p);
-            if (fall > 0.0f) {      // the outflow speed at the depth just found, the most it can reach
+        }
+        // on a steep FREE edge the outflow speed counts too: at the most depth the step can reach,
+        // and at the depth already there, which an inflow that falls or stops leaves behind. Without
+        // friction there is no such speed (its floor of n^2 would stop the run)
+        float fall = mf_src_fall(z, e, p);
+        if (fall > 0.0f && n2[e] > 1.0e-8f) {
+            if (src[e] > 0.0f) {
                 float hr = he + src[e] * dt / (p.dx * p.dx);
                 un = fmax(un, mf_free_und(0.0f, fall, hr, n2[e], p.dx, 0.0f, fall));
                 dt = mf_src_dt(dt, src[e], he, un, cfl, p.dx, p.g);
+            }
+            float uo = mf_free_und(0.0f, fall, he, n2[e], p.dx, 0.0f, fall);
+            if (uo > 0.0f) {
+                dt = fmin(dt, cfl * p.dx / uo);
             }
         }
     }
