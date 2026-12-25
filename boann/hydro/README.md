@@ -734,6 +734,13 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   of the water the giving patch holds per step. The giving patch's cells give in proportion to
   their water and the limiter keeps that water in them; the other patch's cells get equal shares.
   Volume moves cell to cell, so mass is exact.
+- **Links that share a cell.** Several culverts or pumps may draw from one cell. Each keeps its own
+  draw cap, and where their draws on that cell add up to more than it holds, every one of them is
+  scaled by the same factor to what it holds (FV1 and the quadtree FV1, which have no positivity
+  limit: to `culvert_drawcap` of it). A link so cut delivers, and reports as its Q, what it draws. A
+  cell may also take water from one link and give it to another. Up to 16.0.1 the links could deliver
+  water no cell gave: ACC booked it as inflow or lost the pool to NaN, NIT stopped as unstable, the FV
+  solvers reported it as clipped volume. Links that share no cell run as before.
 - **Levels one rise out.** Read on the patches themselves the levels include the drawdown at the
   inlet and the mound at the outlet, which the HDS-5 entrance and exit losses already count:
   the flat-channel pool then sits 6-7 cm above the HDS-5 headwater at every cell size. Read one

@@ -34,7 +34,7 @@ COPIED = ("mf_vel", "mf_add", "mf_book", "mf_booked", "mf_mm", "mf_froude", "mf_
           "mf_edge_face", "mf_crest_cap",
           # Boann 12.4.0: the culvert link
           "mf_ctab", "mf_patch_eta", "mf_patch_depth", "mf_culvert_clear", "mf_pump",
-          "mf_culvert_rate", "mf_culvert_apply",
+          "mf_culvert_rate", "mf_culvert_share", "mf_culvert_apply",
           # Boann 13.9.0: the bridge face
           "mf_bface", "mf_bridge_cap", "mf_bdrag")
 COPIED_LINES = ("#define MF_NODATA", "#define MF_TEPS", "#define MF_HVEL", "#define MF_SLOPE_EPS",
