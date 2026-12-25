@@ -788,9 +788,9 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   with nothing held. A link so cut delivers, and reports as its Q, what it draws. How much each
   asked for and was cut is in its entry of the stats' culverts (`shared_asked_m3`,
   `shared_cut_m3`), and a run where a link lost more than 0.1 % of what it asked for warns in
-  run.json and names it. On FV1 and the quadtree FV1 a `culvert_drawcap` above 0.5 holds a link on
-  its own cells the same way. Who shares what is worked out once, at load, so a step costs what the
-  shared patch cells number, however many links there are. What is left: at a flood front on a dry
+  run.json and names it. On FV1, FV2, DG2 and the quadtree FV1 a `culvert_drawcap` above 0.5 holds
+  a link on its own cells the same way. Who shares what is worked out once, at load, so a step costs
+  what the shared patch cells number, however many links there are. What is left: at a flood front on a dry
   bed FV1, FV2 and the quadtree FV1 can take more through a cell's own faces than it holds, links or
   not; the clip fills that, and the stats report it as clipped volume (FV1, the quadtree FV1).
   Up to 16.1.0 the links could deliver water no cell gave: ACC booked it as inflow or lost the pool
