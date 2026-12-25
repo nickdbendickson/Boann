@@ -304,7 +304,7 @@ class Engine:
             # entries after the point sources and one header word, on the zref datum
             cpack = cv.kernel_pack(self.culverts, d.grid, d.culvert_settings,
                                    len(d.src_cells) + 1, zshift=self.zref,
-                                   points=list(d.src_cells),
+                                   points=[r * d.nx + c for r, c, _k in d.src_cells],
                                    every=d.culvert_settings.drawcap > cv.DRAWCAP)
         # bridges (Boann 13.9.0): the uniform FV1's block, keyed on the quadtree face between
         # each bridge face's two fine cells, after the culverts' in ser_q, on the zref datum

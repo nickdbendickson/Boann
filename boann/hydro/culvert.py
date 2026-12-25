@@ -795,7 +795,8 @@ def share_table(gives, takes, n_src, src0, points, every):
     """What the kernels need to hold links to the water of a cell several of them draw from: only
     the patch entries on those cells, so that a step costs what they are and not all links times
     all links. gives / takes: per link the {cell: entry} it may draw from and can only deliver to;
-    n_src: the end of the sources; points: the cells of the deck's own point sources, for the
+    n_src: the end of the sources; points: the cells of the deck's own point sources, flat indices as
+    gives and takes have them (a cell that matched none would lose its inflow in silence), for the
     kernels that must look those up; every: list each cell a link draws from, shared or not.
 
     Returns ([whether each link draws from such a cell], table), the table [] when none does. It
@@ -805,6 +806,9 @@ def share_table(gives, takes, n_src, src0, points, every):
     first of the cells' (what each can give, then what each gets from point sources), how many
     cells have a point source (they come first), where each cell's entries start and end, and the
     entries: source, link + 1 (0: a point source)."""
+    for c in points or ():
+        if not isinstance(c, (int, np.integer)):
+            raise TypeError("share_table wants each point source's flat cell index, not {!r}".format(c))
     drawn = {}
     for k, g in enumerate(gives):
         for c in g:
@@ -866,6 +870,10 @@ def kernel_pack(links, grid, settings, src0, zshift=0.0, points=None, every=Fals
     # the links that share a cell they may draw from carry their draw cap negative: the kernels
     # then hold their combined draw to what the cell has
     marked, share = share_table(gives, takes, s, src0, points, every)
+    for c in points or ():               # a cell of another grid (the deck's finer one) may lie past it
+        if not 0 <= c < grid.nx * grid.ny:
+            raise ValueError("point source cell {} is off the links' grid of {} x {} cells".format(
+                c, grid.nx, grid.ny))
     if share and twice:
         share[1] += s
         share[3] += s

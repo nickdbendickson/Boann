@@ -1046,7 +1046,9 @@ inline void mf_culvert_settle(device float* src, device float* cw, device const 
         const uint e0 = (uint)(sh[5u + i] + 0.5f), e1 = (uint)(sh[6u + i] + 0.5f);
         float r = cw[room + nc + i];
         for (uint e = e0; e < e1; e += 2u) {
-            r += cw[(uint)(sh[e] + 0.5f)];
+            if (sh[e + 1u] > 0.5f) {                       // the point sources are in r already
+                r += cw[(uint)(sh[e] + 0.5f)];
+            }
         }
         src[s_cell[(uint)(sh[e0] + 0.5f)]] = r;
     }

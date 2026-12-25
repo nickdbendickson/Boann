@@ -101,7 +101,7 @@ class Engine:
         if self.culverts:
             cpack = cv.kernel_pack(self.culverts, d.grid, d.culvert_settings,
                                    len(d.src_cells) + n_wl + 1, zshift=self.zref,
-                                   points=list(d.src_cells),
+                                   points=[r * nx + c for r, c, _k in d.src_cells],
                                    every=d.culvert_settings.drawcap > cv.DRAWCAP)
         # bridges (FV1, FV2, DG2): their block after the culverts' in ser_q, levels on the zref datum
         self.bridges = list(getattr(d, "bridges", []) or [])

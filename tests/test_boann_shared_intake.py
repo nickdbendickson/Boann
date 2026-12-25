@@ -11,7 +11,9 @@ pump's flow lost in a metre of water), and every link was held against every oth
 the draws are cut only where the cell would end the step below empty, and a run says so.
 
 The decks are closed 40 x 12 m boxes with a wall across the middle: nothing runs in or out, so the
-water at the end is the water at the start."""
+water at the end is the water at the start. In 17.0.0 an inflow into a shared cell was lost on the
+finite-volume solvers in every step the links were held in, which such decks cannot show: in the
+decks of _fed water comes in by points and by rain."""
 import json
 import os
 import shutil
@@ -24,6 +26,7 @@ from boann.hydro import culvert as cv
 from boann.hydro import opencl_backend as ob
 from boann.hydro.culvert_cases import _asc
 from common import Skip, need_cpu_build
+from test_boann_precision import _need_opencl_double
 
 FREE = ["culvert_relax 0"]                      # each link asks for its full flow at once
 
@@ -34,8 +37,9 @@ def _pump(name, x, y, x2, y2, q=20.0, **more):
 
 
 def _run(solver, backend="cpu", pumps=(), culverts=(), west=0.3, east=0.0, sim=5.0, extra=FREE,
-         dx=1.0, rough=0.0):
+         dx=1.0, rough=0.0, points=(), rain=0.0):
     """(stats, final depths) of the box; dx: the cells' side; rough: bed bumps up to this (m).
+    points: inflows (x, y, m3/s), the same all run long; rain: mm/h, likewise.
     stats["warnings"]: run.json's."""
     d = tempfile.mkdtemp(prefix="share_")
     try:
@@ -60,6 +64,18 @@ def _run(solver, backend="cpu", pumps=(), culverts=(), west=0.3, east=0.0, sim=5
             with open(os.path.join(d, "run.culvert"), "w") as f:
                 f.write("\n".join(culverts) + "\n")
             lines.append("culvertfile run.culvert")
+        if points:
+            with open(os.path.join(d, "run.bci"), "w") as f:
+                f.writelines("P {} {} QVAR q{}\n".format(x, y, k)
+                             for k, (x, y, _q) in enumerate(points))
+            with open(os.path.join(d, "run.bdy"), "w") as f:
+                f.write("inflows\n" + "".join("q{0}\n2 seconds\n{1!r} 0\n{1!r} 100000\n".format(
+                    k, q / dx) for k, (_x, _y, q) in enumerate(points)))
+            lines += ["bcifile run.bci", "bdyfile run.bdy"]
+        if rain:
+            with open(os.path.join(d, "run.rain"), "w") as f:
+                f.write("rain\n2 seconds\n{0!r} 0\n{0!r} 100000\n".format(rain))
+            lines.append("rainfall run.rain")
         par = os.path.join(d, "run.par")
         with open(par, "w") as f:
             f.write("\n".join(lines + list(extra)) + "\n")
@@ -105,6 +121,88 @@ def _culverts(reverse):
         out.append("c{} {} {} {} {} shape=box span={} rise=1.5 inv_up=0 inv_dn=0 length=4".format(
             k, x0, up, x1, dn, 1 + k))
     return out
+
+
+FED = ("fv", "fv2", "dg2", "fvq", "subfv", "acc", "accq", "nit")
+# four wide boxes whose inlets are one cell and whose inverts lie 3 m down, for the quadtrees (no
+# pumps there): they ask for all the cell has
+DEEP = ["c{} 5.5 5.5 22.5 {} shape=box span=10 rise=3.2 inv_up=-3 inv_dn=-3 length=18".format(
+    k, 2.5 + 2 * k) for k in range(4)]
+# in the last row, where the sources' own words begin after the cells' (and on sub-grid FV's cells)
+LAST = [(38.5, 0.5, 0.2), (36.5, 0.5, 0.2)]
+CAP1 = ["culvert_drawcap 1"]
+
+
+def _fed(backend, precision, solvers=FED, before=(), rain=0.0, extra=()):
+    """Links that ask one cell for more than it has, with 0.5 m3/s running into it: the water at the
+    end is what was there and what came in. before: inflows named ahead of that one."""
+    points = list(before) + [(5.5, 5.5, 0.5)]
+    rate = sum(q for _x, _y, q in points) + rain / 3.6e6 * 12 * 40
+    wrong = {}
+    for solver in solvers:
+        links = dict(culverts=DEEP) if solver in ("fvq", "accq") else dict(pumps=THREE)
+        s, _h = _run(solver, backend, west=0.05, sim=30.0, points=points, rain=rain,
+                     extra=FREE + ["precision " + precision] + list(extra), **links)
+        v0 = s["initial_volume_m3"] if "initial_volume_m3" in s else s["start_volume_m3"]
+        v1 = s["final_volume_m3"] if "final_volume_m3" in s else s["end_volume_m3"]
+        came = rate * s.get("sim_time_s", 30.0)      # the FV solvers end a step past 30 s
+        made = v1 - v0 - came
+        if abs(made) >= (1e-3 if precision == "single" else 1e-6):
+            wrong[solver] = round(made, 6)
+        if extra == CAP1:                            # the deck is one that holds the links
+            cut = sum(c.get("shared_cut_m3", 0.0) for c in s["culverts"])
+            assert cut > 1.0, (solver, backend, precision, cut)
+    assert not wrong, "m3 made of {:.1f} m3 that came in, {} in {}: {}".format(
+        came, backend, precision, wrong)
+
+
+def test_boann_shared_intake_keeps_an_inflow():
+    """An inflow into the shared cell counts as its water and stays in the run (17.0.0: the FV
+    solvers lost it in each step that held the links)."""
+    need_cpu_build()
+    for precision in ("single", "double"):
+        _fed("cpu", precision)
+
+
+def test_boann_shared_intake_keeps_to_its_own_inflow():
+    """Inflows near the last cell are not added to the shared cell's too: when its sources are summed
+    again each has a word of its own, and a point source's number is not such a word."""
+    need_cpu_build()
+    for precision in ("single", "double"):
+        _fed("cpu", precision, before=LAST, extra=CAP1)
+
+
+def test_boann_shared_intake_keeps_an_inflow_and_rain():
+    """All but sub-grid FV, which has no rain."""
+    need_cpu_build()
+    for precision in ("single", "double"):
+        _fed("cpu", precision, [s for s in FED if s != "subfv"], rain=200.0, extra=CAP1)
+
+
+def test_boann_shared_intake_keeps_an_inflow_on_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL here ({})".format(why))
+    _fed("opencl", "single", before=LAST, extra=CAP1)
+
+
+def test_boann_shared_intake_keeps_an_inflow_on_opencl_in_double():
+    _need_opencl_double()
+    _fed("opencl", "double", before=LAST, extra=CAP1)
+
+
+def test_boann_shared_intake_refuses_a_point_that_is_no_cell_index():
+    """What lost those inflows: (row, col, series) matched no cell, without a word."""
+    gives, takes = [{7: 3}, {7: 4}], [{}, {}]
+    marked, table = cv.share_table(gives, takes, 5, 3, [np.int64(7)], False)
+    assert marked == [True, True] and table[4] == 1 and table[-6:] == [0, 0, 3, 1, 4, 2], table
+    for bad in ((0, 7, 0), 7.0, "7"):
+        try:
+            cv.share_table(gives, takes, 5, 3, [bad], False)
+        except TypeError as e:
+            assert "flat cell index" in str(e)
+        else:
+            raise AssertionError("{!r} was taken".format(bad))
 
 
 def _acc_family_holds(backends):
