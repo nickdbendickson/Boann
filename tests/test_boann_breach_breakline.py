@@ -1,0 +1,257 @@
+"""An in-terrain breach through an embankment that is a breakline (breakline.NotchFaces).
+
+The bed fell but the crest on the cell faces stayed, so the breach stayed shut on every engine while
+the .bed showed it open. A crest face on an edge of a breach cell now falls with the notch. Checked on
+real runs: a pool behind a wall that is a breakline on flat ground passes the water that the same wall
+in the DEM passes; before the breach starts, and off the notch, the line holds; a weir on the notch
+keeps its crest and the run says so."""
+import json
+import os
+import shutil
+import tempfile
+
+import numpy as np
+
+from boann.hydro import breakline as bl
+from boann.hydro import engine_acc9 as e9
+from boann.hydro import engine_accq as eaq
+from boann.hydro import engine_fv as efv
+from boann.hydro import engine_fvq as efq
+from boann.hydro import outputs
+from boann.hydro.cases import read_asc, write_asc
+from test_boann_accq import _need_cpu_build
+from common import Skip
+
+NY, NX, DX = 20, 40, 10.0
+WALL = 14                       # the breach cells' column; the line runs along its west side
+RUN = {"acc": lambda p, b: e9.run_par(p, backend=b),
+       "accq": lambda p, b: eaq.run_par(p, backend=b),
+       "fv1": lambda p, b: efv.run_par(p, backend=b, order=1),
+       "fv2": lambda p, b: efv.run_par(p, backend=b, order=2),
+       "dg2": lambda p, b: efv.run_par(p, backend=b, order=3),
+       "fvq": lambda p, b: efq.run_par(p, backend=b)}
+
+
+def _run(kind, wall="line", sim=300.0, backend="cpu", weir_c=None, structure=None, col=WALL, **spec):
+    """(stats, final depths, bytes of the grids) of a walled flat basin, bed 10 m, with 4 m of water
+    west of a wall 15 m high: a breakline ("line"), the breach cells' own bed ("dem") or none."""
+    d = tempfile.mkdtemp(prefix="brbl_{}_".format(kind))
+    try:
+        z = np.full((NY, NX), 10.0)
+        z[0, :] = z[-1, :] = z[:, 0] = z[:, -1] = 20.0
+        if wall == "dem":
+            z[1:-1, WALL] = 15.0
+        h = np.zeros_like(z)
+        h[1:-1, 1:WALL] = 4.0
+        for name, a in (("dem.asc", z), ("start.asc", h), ("pool.asc", (h > 0) * 1.0)):
+            write_asc(os.path.join(d, name), a, 0.0, 0.0, DX, fmt="%.4f")
+        words = ["DEMfile dem.asc", "resroot r", "dirroot out", "sim_time {}".format(sim),
+                 "initial_tstep 1.0", "massint 50", "saveint {}".format(sim), "fpfric 0.04",
+                 "startfile start.asc", "z_units metres", "xy_units metres", "qt_tol 0.05"]
+        if wall == "line":
+            x = WALL * DX
+            _geojson(os.path.join(d, "l.geojson"), [[x, 0.0, 15.0], [x, NY * DX, 15.0]],
+                     {"name": "levee"})
+            words.append("breaklinefile l.geojson")
+            if weir_c:
+                words.append("breakline_weir_c {}".format(weir_c))
+        if structure:
+            _geojson(os.path.join(d, "s.geojson"), *structure)
+            words.append("structurefile s.geojson")
+        if spec.pop("breach", True):
+            sp = dict(version=1, start_s=0.0, formation_s=60.0, invert_start_m=15.0,
+                      invert_final_m=10.0, bottom_width_final_m=60.0, side_slope_h=0.5, update_s=5.0,
+                      pool_mask="pool.asc",
+                      cells=[[r, col, (r + 0.5 - NY / 2) * DX] for r in range(1, NY - 1)])
+            with open(os.path.join(d, "b.json"), "w", encoding="utf-8") as f:
+                json.dump(dict(sp, **spec), f)
+            words.append("breachfile b.json")
+        par = os.path.join(d, "run.par")
+        with open(par, "w", encoding="utf-8") as f:
+            f.write("\n".join(words) + "\n")
+        s = RUN[kind](par, backend)
+        assert s["backend"] == backend, s["backend"]
+        out = {}
+        for name in sorted(os.listdir(os.path.join(d, "out"))):
+            if name.rsplit(".", 1)[-1] in ("max", "maxVc", "mxe", "wd", "mass", "bed", "pool"):
+                with open(os.path.join(d, "out", name), "rb") as f:
+                    out[name] = f.read()
+        return s, read_asc(os.path.join(d, "out", "r-0001.wd")), out
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _geojson(path, xy, props):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": props,
+             "geometry": {"type": "LineString", "coordinates": xy}}]}, f)
+
+
+def _passed(h):
+    """m3 of water east of the wall"""
+    return float(h[1:-1, WALL + 1:-1].sum()) * DX * DX
+
+
+def _opens_like_the_dem_wall(kind, backend="cpu"):
+    s, h, _ = _run(kind, backend=backend)
+    s0, h0, _ = _run(kind, wall="dem", backend=backend)
+    q, q0 = _passed(h), _passed(h0)
+    print("  {} on {}: {:.0f} m3 through the breakline, {:.0f} m3 through the DEM wall".format(
+        kind, backend, q, q0))
+    if not q > 0.0:
+        raise AssertionError("{}: no water passed the breach: the breakline is still shut".format(kind))
+    if abs(q - q0) > 0.15 * q0:
+        raise AssertionError("{}: {:.0f} m3 passed the breakline, {:.0f} m3 the DEM wall".format(
+            kind, q, q0))
+    vol = s["initial_volume_m3"]
+    if abs(s["mass_error_m3"]) > 1e-4 * vol:
+        raise AssertionError("{}: volume error {} m3".format(kind, s["mass_error_m3"]))
+    b = s["breaklines"]["breach"]
+    # the bottom is 60 m wide, 6 cells; the sides climb 5 m over 2.5 m, so no more cells are cut
+    if b["faces"] != 6 or b["lowest_crest_m"] != 10.0:
+        raise AssertionError("{}: {}".format(kind, b))
+
+
+def test_boann_breach_opens_a_breakline_acc():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("acc")
+
+
+def test_boann_breach_opens_a_breakline_accq():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("accq")
+
+
+def test_boann_breach_opens_a_breakline_fv1():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("fv1")
+
+
+def test_boann_breach_opens_a_breakline_fv2():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("fv2")
+
+
+def test_boann_breach_opens_a_breakline_dg2():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("dg2")
+
+
+def test_boann_breach_opens_a_breakline_fvq():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("fvq")
+
+
+def test_boann_breach_opens_a_breakline_opencl():
+    """The cut reaches the GPU's crests, with zero-copy buffers and with copies (a discrete card)."""
+    from boann.hydro import opencl_backend as ocl
+    ok, why = ocl.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL GPU here ({})".format(why))
+    _need_cpu_build()
+    was = os.environ.get("DAMSAFETY_MF_CL_ZEROCOPY")
+    try:
+        for zc in ("1", "0"):
+            os.environ["DAMSAFETY_MF_CL_ZEROCOPY"] = zc
+            for kind in RUN:
+                q = _passed(_run(kind, backend="opencl")[1])
+                q0 = _passed(_run(kind)[1])
+                if not abs(q - q0) < 0.02 * q0:
+                    raise AssertionError("{} zero-copy {}: {:.0f} m3, CPU {:.0f} m3".format(
+                        kind, zc, q, q0))
+    finally:
+        os.environ.pop("DAMSAFETY_MF_CL_ZEROCOPY", None)
+        if was is not None:
+            os.environ["DAMSAFETY_MF_CL_ZEROCOPY"] = was
+
+
+def test_boann_breach_that_takes_the_whole_line_leaves_the_run_without_it():
+    """A notch that takes the whole line out at t = 0, the ground on both its sides with it: every
+    grid is, byte for byte, the run's without the breakline (also of a line with its own weir_c,
+    which the quadtree does not take)."""
+    _need_cpu_build()
+    k = dict(formation_s=0.0, bottom_width_final_m=1000.0, side_slope_h=0.0, sim=120.0,
+             invert_final_m=9.3, cells=[[r, c, 0.0] for r in range(1, NY - 1)
+                                        for c in (WALL - 1, WALL)])
+    for kind in RUN:
+        b = _run(kind, wall="none", **k)[2]
+        for wc in (None,) if kind in ("accq", "fvq") else (None, 1.4):
+            a = _run(kind, weir_c=wc, **k)[2]
+            for name in a:
+                if a[name] != b[name]:
+                    raise AssertionError("{} weir_c {}: {} differs".format(kind, wc, name))
+
+
+def test_boann_breach_leaves_the_breakline_alone_until_it_starts_and_off_the_notch():
+    """Up to start_s, with a level trigger that never fires, and off the notch, the line holds: the
+    run is the one with the line and no breach, byte for byte."""
+    _need_cpu_build()
+    for kind in RUN:
+        none = _run(kind, sim=100.0, breach=False)[2]
+        for spec in (dict(start_s=500.0), dict(trigger_level_m=14.9)):
+            s, h, out = _run(kind, sim=100.0, **spec)
+            if _passed(h) != 0.0:
+                raise AssertionError("{} {}: the line leaked {} m3".format(kind, spec, _passed(h)))
+            if s["breaklines"]["breach"] != {"faces": 0, "lowest_crest_m": None}:
+                raise AssertionError((kind, s["breaklines"]))
+            bad = [n for n in none if out[n] != none[n]]
+            if bad:
+                raise AssertionError("{} {}: {} differ".format(kind, spec, bad))
+        # a level trigger met by the pool opens it from the time it fires
+        s, h, _ = _run(kind, trigger_level_m=13.5, trigger_duration_s=20.0)
+        if not _passed(h) > 0.0 or s["breaklines"]["breach"]["faces"] != 6:
+            raise AssertionError("{}: the triggered breach stayed shut".format(kind))
+
+
+def test_boann_breach_cuts_a_stepped_line():
+    """A line at 45 degrees, a staircase of x and y faces: each face on an edge of a breach cell falls
+    to the lower notch of its two cells, the others keep their crest; none ever rises."""
+    nx = 12
+    crest = {}
+    for k in range(2, 9):                      # the staircase west and north of cells (k, k)
+        crest[(0, k * (nx + 1) + k)] = 15.0
+        crest[(1, k * nx + k)] = 15.0
+    cells = [(k, k) for k in range(4, 7)] + [(4, 5)]
+    f = bl.NotchFaces(crest, [r for r, _c in cells], [c for _r, c in cells], nx)
+    if len(f) != 6:                             # (4, 5) has (5, 5)'s north face, and none of its own
+        raise AssertionError(f.key)
+    notch = np.array([13.0, 12.0, np.nan, 11.0])
+    f.lower(notch)
+    got = {(int(k) & 1, int(k) >> 1): v for k, v in zip(f.key, f.z)}
+    want = {(0, 4 * (nx + 1) + 4): 13.0, (1, 4 * nx + 4): 13.0, (0, 5 * (nx + 1) + 5): 12.0,
+            (1, 5 * nx + 5): 11.0,              # (4, 5) is lower there than (5, 5)
+            (0, 6 * (nx + 1) + 6): 15.0, (1, 6 * nx + 6): 15.0}
+    if {k: got[k] for k in want} != want:
+        raise AssertionError(got)
+    if f.lower(notch + 1.0).size or got != {(int(k) & 1, int(k) >> 1): v
+                                            for k, v in zip(f.key, f.z)}:
+        raise AssertionError("a crest rose again")
+
+
+def _warned(stats, words):
+    said = [w for w in outputs.manifest_warnings(stats, 0.0, None) if words in w]
+    if len(said) != 1:
+        raise AssertionError("{!r} warnings: {}".format(words, said or stats.get("breaklines")))
+    return said[0]
+
+
+def test_boann_breach_does_not_remove_a_weir_and_says_so():
+    """A weir (or gate) of the structurefile on the notch keeps its crest; run.json warns."""
+    _need_cpu_build()
+    x = WALL * DX
+    weir = ([[x, 0.0, 15.0], [x, NY * DX, 15.0]], {"type": "weir", "name": "spill"})
+    for kind in ("acc", "fv1", "fv2", "dg2"):
+        s, h, _ = _run(kind, sim=100.0, structure=weir)
+        if _passed(h) != 0.0:
+            raise AssertionError("{}: the weir was cut: {} m3".format(kind, _passed(h)))
+        _warned(s, "keep their own crest and law")
+
+
+def test_boann_breach_beside_a_breakline_it_does_not_touch_warns():
+    _need_cpu_build()
+    s, _h, _ = _run("acc", sim=50.0, col=WALL + 2)
+    _warned(s, "cuts none")
+    s, _h, _ = _run("acc", sim=50.0, col=WALL + 12)
+    if (s["breaklines"].get("warnings") or []) != []:
+        raise AssertionError(s["breaklines"])

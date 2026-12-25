@@ -675,6 +675,10 @@ class Breach:
             cand[~inside] = invert + (a[~inside] - half) / self.side_slope_h
         return np.where(np.isnan(cand), cand, np.maximum(cand, self.invert_final_m))
 
+    def final_notch(self):
+        """notch() at the end of the formation."""
+        return self.notch(self.start_s + max(self.formation_s, 0.0))
+
     def update_times(self, t_end):
         """float64 array of the bed-update times start_s + k*update_s within [0, t_end]."""
         if self.start_s > t_end:
@@ -738,6 +742,11 @@ def load_breach(path, grid, solver=None, rain=math.inf):
         raise DeckError("{}: formation_s is negative".format(path))
     if not float(spec["update_s"]) > 0.0:
         raise DeckError("{}: update_s must be positive".format(path))
+    if float(spec["invert_final_m"]) > float(spec["invert_start_m"]):
+        raise DeckError("{}: the breach file's invert_final_m is above invert_start_m ({:g} m above "
+                        "{:g} m), so the notch would not fall: swap them if they are the wrong way "
+                        "round".format(path, float(spec["invert_final_m"]),
+                                       float(spec["invert_start_m"])))
     if float(spec["side_slope_h"]) < 0.0 or float(spec["bottom_width_final_m"]) < 0.0:
         raise DeckError("{}: side_slope_h and bottom_width_final_m cannot be negative"
                         .format(path))
@@ -762,6 +771,11 @@ def load_breach(path, grid, solver=None, rain=math.inf):
     if np.any(bad):
         k = int(np.argmax(bad))
         raise DeckError("{}: cell [{}, {}] is a no-data cell".format(path, rows[k], cols[k]))
+    flat, first = np.unique(rows * grid.nx + cols, return_index=True)
+    if flat.size < rows.size:
+        k = int(np.setdiff1d(np.arange(rows.size), first)[0])
+        raise DeckError("{}: breach cell ({}, {}) is listed twice: keep the entry with its right "
+                        "offset_m".format(path, rows[k], cols[k]))
     mask_path = os.path.join(os.path.dirname(os.path.abspath(path)), str(spec["pool_mask"]))
     head, m = read_asc(mask_path)
     if m.shape != (grid.ny, grid.nx):

@@ -1371,6 +1371,15 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   (`mf_crest_push`), so any value but exactly 1.7046 also moves the pool up about 2 cm (1 m2/s over
   a 1 m crest, 2 m cells). H is the water level, not the energy level, so a river along a levee does
   not raise the flow over it as it does over a `weir` in the structurefile.
+- **With a breach** (`breachfile`; ACC, FV1, FV2, DG2, `accq`, `fvq`). A crest face on an edge of a
+  breach cell falls with the notch: it never stands above the notch reached so far at that cell (the
+  lower of the two where both its cells are breach cells). Before the breach starts, and where the
+  notch stays above the crest, the line holds. Only faces on an edge of a listed cell are cut, so list
+  the cells beside the line; `run.json` warns when the breach touches no line and one within 3 cells
+  of it stands above the finished notch. Faces of a weir, road or gate (`structurefile`) are never cut,
+  and `run.json` warns when they stand in the notch. The run record's `breaklines.breach` holds the
+  number of faces cut and the lowest crest. Before, the bed fell and the crest stayed, so the breach
+  stayed shut (tests/test_boann_breach_breakline.py).
 - **Other engines.** NIT stops with a message on a breakline deck.
 - **Units** (Boann 14.1.0, the DEM unit contract). The deck's `z_units` / `xy_units` cover the
   breaklines. Crest heights (vertex z, `crest_z`, the `breaklinedem`) are metres on the DEM's

@@ -490,6 +490,11 @@ class Engine:
         self.zbase = self.bbase + bblock.size
         if self.n_zface:
             a["ser_ab"][self.zbase:self.zbase + zblock.size] = zblock
+        # the breaklines the breach cuts, and where their crests are in ser_ab
+        self.notch_faces = bl.notch_faces(d.crest, d.breach, d.nx, d.structures,
+                                          d.breakline_warnings)
+        if self.notch_faces is not None:
+            self.notch_at = self.zbase + bl.crest_words(zblock, self.notch_faces, self.n_zface)
         self.lbase = self.zbase + zblock.size
         if self.level_rows.size:
             self.level_rows.pack(a["ser_ab"][self.lbase:self.lbase + self.level_rows.size])
@@ -524,6 +529,13 @@ class Engine:
     def grid(self, name):
         n = self.d.ny * self.d.nx
         return self.bk.arrays[name][:n].reshape(self.d.ny, self.d.nx)
+
+    def cut_crests(self, notch):
+        """Lower the breaklines on the edges of the breach cells to the notch (m, per breach
+        cell)."""
+        low = self.notch_faces.lower(notch)
+        if low.size:
+            self.bk.arrays["ser_ab"][self.notch_at[low]] = self.notch_faces.z[low]
 
     def culvert_state(self):
         """[(Q, eta_in, eta_out, |Q| max, eta_in max, eta_out max)] per culvert, as k_head left
@@ -756,6 +768,8 @@ def _run(d, bk, progress, cancel, say):
         if d.breach.waiting():                   # 14.13.0 level trigger
             wr, wc = d.breach.watch_rows, d.breach.watch_cols
             d.breach.check(t, h_now()[wr, wc], zz[wr, wc])
+        if eng.notch_faces is not None and not d.breach.waiting():
+            eng.cut_crests(d.breach.notch(t))
         n = d.breach.apply(zz, t)
         if n:
             z[...] = zz
@@ -1042,6 +1056,9 @@ def _run(d, bk, progress, cancel, say):
         stats["breaklines"] = bl.summary(d.crest, d.z, d.nx, d.dx)
         say("Breaklines: {faces} faces ({length_m} m), crest {rise_m_mean} m above the cells on "
             "average, {rise_m_max} m at most.".format(**stats["breaklines"]))
+        if eng.notch_faces is not None:
+            stats["breaklines"]["breach"] = eng.notch_faces.stats()
+            say(eng.notch_faces.line())
         if bw:
             stats["breaklines"]["warnings"] = bw          # outputs.manifest_warnings: run.json
     if d.breach is not None and d.breach.trigger is not None:     # 14.13.0

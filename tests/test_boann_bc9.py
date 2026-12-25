@@ -239,9 +239,8 @@ def test_boann9_bc_breach_notch_law_and_bed_updates():
         assert b.update_times(50.0).size == 0
         ev = bc9.event_times(None, None, b, t_end=125.0)
         assert np.allclose(ev, [100.0, 110.0, 120.0])
-        # instant formation; no side slope cuts only the bottom; never below the final invert
-        b0 = bc9.load_breach(_breach_files(d, g, formation_s=0.0, side_slope_h=0.0,
-                                           invert_start_m=3.0), g)
+        # instant formation; no side slope cuts only the bottom
+        b0 = bc9.load_breach(_breach_files(d, g, formation_s=0.0, side_slope_h=0.0), g)
         assert b0.frac(99.0) == 0.0 and b0.frac(100.0) == 1.0
         n0 = b0.notch(100.0)
         assert np.allclose(n0[1:3], 4.0) and np.isnan(n0[[0, 3, 4]]).all()   # |12| > 10: no cut
@@ -265,6 +264,13 @@ def test_boann9_bc_breach_refusals():
         _raises(lambda: bc9.load_breach(_breach_files(d, g, cells=[[9, 0, 0.0]]), g),
                 "off the")
         _raises(lambda: bc9.load_breach(_breach_files(d, g, cells=[[1, 0]]), g), "triples")
+        # the FV reader's two checks: inverts the wrong way round, a cell given twice
+        _raises(lambda: bc9.load_breach(_breach_files(d, g, invert_start_m=95.0,
+                                                      invert_final_m=106.0), g),
+                "invert_final_m is above invert_start_m (106 m above 95 m)")
+        _raises(lambda: bc9.load_breach(_breach_files(
+            d, g, cells=[[2, 1, 0.0], [2, 2, 10.0], [2, 1, 20.0]]), g),
+            "breach cell (2, 1) is listed twice")
         with open(_breach_files(d, g), encoding="utf-8") as f:
             spec = json.load(f)
         del spec["side_slope_h"]
