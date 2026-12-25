@@ -75,6 +75,11 @@ def test_boann_auto_takes_an_arc_on_windows_for_the_timed_solvers_only():
         for spec in (be.FV_SPEC, be.FV2_SPEC, be.DG2_SPEC, sb.SUBFV_SPEC, ab.ACC9_GPU_SPEC):
             assert _arc(spec) is not None and _arc(spec).auto, spec.name
         assert ab.make("auto").real is np.float32
+        for spec in (be.FV_SPEC, be.FV2_SPEC, be.DG2_SPEC, sb.SUBFV_SPEC):       # and in double
+            bk = be.make_backend("auto", spec=spec, prec="double")
+            assert bk.kind == "opencl" and bk.spec.real is np.float64, spec.name
+        bk = ab.make("auto", prec="double")
+        assert bk.inner.kind == "opencl" and bk.real is np.float64
         for spec in (be.FVQ_SPEC, ab.ACCQ_GPU_SPEC, nb.NIT_SPEC, nb.NIT_SPEC_F32):
             assert _arc(spec) is None, spec.name
 

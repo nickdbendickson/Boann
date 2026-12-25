@@ -42,12 +42,13 @@ VERSION = "0.13.0"    # 0.13.0 (Boann 16.0.0): each cell keeps what rounding lea
                       # result moves). 0.3.1: DG2's GPU dry-tile skip (no result moves). 0.3.0 (Runner 3.93.0): a face against NoData is a reflecting wall; 0.2.0 (Runner 3.67.0): edge/Gauss velocities reconstructed as primitives
 
 
-def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", limiter=None):
+def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", limiter=None,
+            precision=None):
     """Run a .par file with the 2nd-order discontinuous-Galerkin scheme (RKDG2). backend: 'auto',
     'metal' or 'cpu'. limiter: the local slope limiter; None reads the deck (on unless the .par has
     'nolimitslopes'), True/False overrides it. Same inputs and outputs as engine_fv.run_par; order 3."""
     return _run_par_fv(par_path, progress=progress, cancel=cancel, log=log,
-                       backend=backend, order=3, limiter=limiter)
+                       backend=backend, order=3, limiter=limiter, precision=precision)
 
 
 def main(argv):

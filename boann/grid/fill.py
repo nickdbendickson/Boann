@@ -200,7 +200,7 @@ def _fill_relax(a, eps, backend, sweeps_per_batch, max_sweeps, log, conn):
     w0 = np.where(valid, BIG, NODATA).astype(np.float32)
     w0[outlet] = z32[outlet]
 
-    bk = be.make_backend(backend, log=log, spec=SPEC)
+    bk = be.make_backend(backend, log=log, spec=SPEC, prec="single")
     try:
         arr = bk.allocate(_layout(ny, nx))
         arr["z"][:] = z32.ravel()

@@ -36,10 +36,12 @@ SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
 # They are not held byte-identical to an origin/main older than that version; from the day main has it
 # they are again, with nothing to edit here. A later change that moves results on purpose puts its own
 # version here. 15.0.0: ACC and NIT ("subli" is NIT's old name) hold their step through events, so every
-# step time, and with it every file, moves a little. No finite-volume solver may move. While a solver's
-# files may differ its peak depths stay within MOVED_M of main's: against 14.19.1 they move by 0.026 m
-# (ACC) and 0.022 m (NIT) at most.
-MOVED = {"acc": ("15.0.0", OLD_EXTS), "subli": ("15.0.0", OLD_EXTS)}
+# step time, and with it every file, moves a little. 16.0.2: sub-grid FV shortens a step whose inflow
+# would more than double the water in the source cell; in this deck one step does (6.2 to 5.8 s, 12 s
+# into the run). No other finite-volume solver may move. While a solver's files may differ its peak
+# depths stay within MOVED_M of main's: they move by 0.026 m (ACC) and 0.022 m (NIT) at most against
+# 14.19.1, and by 0.002 m (sub-grid FV) against 16.0.0.
+MOVED = {"acc": ("15.0.0", OLD_EXTS), "subli": ("15.0.0", OLD_EXTS), "subfv": ("16.0.2", OLD_EXTS)}
 MOVED_M = 0.03
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
 ROUND = 0.0005
@@ -124,8 +126,9 @@ def _moved(main):
 
 def test_boann_peak_dv_results_may_differ_from_an_older_main_only():
     """The exception for results a version moved ends by itself once origin/main is that version."""
-    assert set(_moved("14.19.1")) == set(_moved("9.0.0")) == {"acc", "subli"}
-    assert _moved("15.0.0") == _moved("15.0.1") == _moved("15.10.0") == _moved("100.0.0") == {}
+    assert set(_moved("14.19.1")) == set(_moved("9.0.0")) == {"acc", "subli", "subfv"}
+    assert set(_moved("15.0.0")) == set(_moved("15.10.0")) == set(_moved("16.0.1")) == {"subfv"}
+    assert _moved("16.0.2") == _moved("16.10.0") == _moved("100.0.0") == {}
 
 
 def _but_outflow(mass):

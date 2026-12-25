@@ -264,9 +264,10 @@ def _shown(path):
 
 def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet=False,
         stats_json=None, out=print, profile=False, products=None, command=None,
-        restart_from=None):
+        restart_from=None, precision=None):
     """Run a .par deck, or a TOML case (tomldeck.py: written to <dirroot>/<resroot>.par first).
-    solver / backend None: the TOML's [solver] name / backend, else acc / auto."""
+    solver / backend None: the TOML's [solver] name / backend, else acc / auto.
+    precision: single or double (precision.py); None: the deck's `precision`, else auto."""
     if str(par_path).lower().endswith(".toml"):
         from . import tomldeck
         if not os.path.isfile(par_path):
@@ -296,6 +297,17 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
                                                                          s / 3600.0))
     if key == "dg2" and limiter is not None:
         kw["limiter"] = limiter
+    from . import precision as pr
+    try:
+        prec = pr.word(precision)
+        if key != "external":
+            pr.wanted(precision, deckio_par(par_path))      # a wrong word stops before anything is solved
+    except ValueError as e:
+        raise CliError(str(e))
+    if prec != "auto":
+        if key == "external":
+            raise CliError("--precision is for Boann's own solvers")
+        kw["precision"] = prec
     if not quiet:
         # getattr defaults: a validated external plugin is guaranteed run_par but not NAME/VERSION
         out("Boann {} - {} {}".format(BOANN_VERSION, getattr(mod, "NAME", key),
@@ -554,6 +566,10 @@ def _parser():
                    choices=("auto", "metal", "cpu", "opencl"),
                    help="auto (an Apple GPU, or on Windows an Intel Arc, when there is one, "
                         "else the CPU build), metal, cpu, or opencl")
+    r.add_argument("--precision", default=None, type=str.lower, choices=("auto", "single", "double"),
+                   help="the numbers the run computes in: single (32-bit) or double (64-bit), on the "
+                        "CPU or a GPU that has it (Apple's have not); auto (default): double for acc, "
+                        "accq and nit on the CPU, else single")
     r.add_argument("--no-limiter", action="store_true",
                    help="dg2 only: the raw, unlimited scheme (same as 'nolimitslopes' in the .par)")
     r.add_argument("--progress", "-v", action="store_true", help="print the simulated time")
@@ -582,6 +598,8 @@ def _parser():
                    help="as for run (default: a TOML case's [solver] name, else acc)")
     e.add_argument("--backend", "-b", default=os.environ.get("DAMSAFETY_MF_BACKEND"),
                    choices=("auto", "metal", "cpu", "opencl"))
+    e.add_argument("--precision", default=None, type=str.lower, choices=("auto", "single", "double"),
+                   help="as for run")
     e.add_argument("--out", metavar="DIR", help="where the members and maps go "
                    "(default: ensemble/ beside the case)")
     e.add_argument("--sample", type=int, default=0, metavar="N",
@@ -619,21 +637,22 @@ def _parser():
 
 
 def _legacy(argv):
-    """The old form `boann.py run.par [--solver WORD] [-backend auto|metal|cpu|opencl] [-v]`, words
-    in any order: ACC unless --solver names another, quiet unless -v. It takes no other word; one
+    """The old form `boann.py run.par [--solver WORD] [-backend auto|metal|cpu|opencl]
+    [--precision auto|single|double] [-v]`, words in any order: ACC unless --solver names another, quiet unless -v. It takes no other word; one
     it does not know stops it before the run."""
     p = argparse.ArgumentParser(prog="boann", add_help=False, allow_abbrev=False,
                                 usage="boann run DECK.par [--solver ...] [--backend ...]")
     p.add_argument("--solver", "-solver", "-s", default="acc")
     p.add_argument("--backend", "-backend", "-b", default="auto", type=str.lower,
                    choices=("auto", "metal", "cpu", "opencl"))
+    p.add_argument("--precision", default=None, type=str.lower, choices=("auto", "single", "double"))
     p.add_argument("-v", dest="verbose", action="store_true")
     # the .par is picked from the words argparse leaves, so it can stand anywhere among them
     args, left = p.parse_known_args(argv[1:])
     pars = [a for a in left if a.lower().endswith(".par") and not a.startswith("-")]
     other = [a for a in left if a not in pars]
     if other:
-        p.error("without a command only DECK.par, --solver, --backend and -v are taken, not: {} "
+        p.error("without a command only DECK.par, --solver, --backend, --precision and -v are taken, not: {} "
                 "(use `boann run DECK.par|CASE.toml ...`; `boann run -h` lists its options)".format(
                     " ".join(other)))
     if not args.solver.strip():             # an unset shell variable: run() would take it as ACC
@@ -642,7 +661,8 @@ def _legacy(argv):
         p.print_usage(sys.stderr)
         return 2
     try:
-        run(pars[0], args.solver, args.backend, quiet=not args.verbose)
+        run(pars[0], args.solver, args.backend, quiet=not args.verbose,
+            **({"precision": args.precision} if args.precision else {}))
     except Exception as e:  # noqa: BLE001  (the old form printed the error and returned 1)
         print("error: {}".format(e), file=sys.stderr)
         return 1
@@ -700,8 +720,9 @@ def main(argv=None):
         if ds == []:
             print("OpenCL: no device")
         for i, d in enumerate(ds or []):
-            print("OpenCL device {}: {} ({}, {}, {:.1f} GB, {} compute units{})".format(
-                i, d[2], d[0], d[3], d[5] / 2.0 ** 30, d[6], ", GPU" if d[4] else ""))
+            print("OpenCL device {}: {} ({}, {}, {:.1f} GB, {} compute units{}, {})".format(
+                i, d[2], d[0], d[3], d[5] / 2.0 ** 30, d[6], ", GPU" if d[4] else "",
+                "double precision" if ob.has_double(ob._load(), d[1]) else "single precision only"))
         return 0 if ok else 1
     if args.cmd == "init":                          # 10.13.0
         from . import case_template
@@ -751,7 +772,7 @@ def main(argv=None):
             ensemble.run(args.par, vary=args.vary or (), members_csv=args.members,
                          solver=args.solver, backend=args.backend, out_dir=args.out,
                          depths=depths, quiet=args.quiet, dists=args.dist or (),
-                         sample=args.sample, seed=args.seed)
+                         sample=args.sample, seed=args.seed, precision=args.precision)
         except (ensemble.EnsembleError, CliError, EngineError, BackendError, OSError,
                 ValueError) as e:
             print("ERROR: {}".format(e), file=sys.stderr)
@@ -765,7 +786,7 @@ def main(argv=None):
             limiter=False if args.no_limiter else None, progress=args.progress,
             quiet=args.quiet, stats_json=args.stats_json, profile=args.profile,
             products=args.outputs, command=" ".join(["boann"] + rest),
-            restart_from=args.restart)
+            restart_from=args.restart, precision=args.precision)
     except (CliError, EngineError, BackendError, OSError, ValueError) as e:
         print("ERROR: {}".format(e), file=sys.stderr)
         return 1
