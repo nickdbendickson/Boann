@@ -737,12 +737,85 @@ inline nreal nit_patch_water(device const nreal* V, device const uint* pcell, ui
     return w;
 }
 
+// links whose patches share a cell they may draw from (culvert.kernel_pack marks them: hd[15], the
+// draw cap, is negative). Each is capped on its own, so together they can ask a cell for more than
+// it holds: water would be delivered that nothing gave. Where they do, every draw on that cell is
+// scaled by the one factor that takes just what it holds, and a link so cut gives, and reports,
+// what it draws. Runs once every link is planned; -1 in a link's first receiving word marks it cut.
+inline void nit_share(device const nreal* V, device const uint* pcell, device const nreal* blk,
+                      device nreal* pval, nreal dt, constant Params& p) {
+    for (uint k = 0u; k < p.n_culv; ++k) {
+        device const nreal* hd = blk + k * NIT_CBLK;
+        if (hd[15] >= (nreal)0.0) {
+            continue;
+        }
+        const uint w = pval[(uint)(hd[13] + (nreal)0.5)] > (nreal)0.0 ? 9u : 11u;
+        const uint g0 = (uint)(hd[w] + (nreal)0.5), gn = (uint)(hd[w + 1u] + (nreal)0.5);
+        for (uint s = g0; s < g0 + gn; ++s) {
+            const uint C = pcell[s];
+            const nreal held = (V[C] > 0) ? V[C] : (nreal)0;
+            nreal sum = (nreal)0.0, f = (nreal)1.0;
+            bool first = true;                           // this cell's first draw settles them all
+            for (uint pass = 0u; pass < 2u && first; ++pass) {
+                for (uint j = 0u; j < p.n_culv && first; ++j) {
+                    device const nreal* hj = blk + j * NIT_CBLK;
+                    if (hj[15] >= (nreal)0.0) {
+                        continue;
+                    }
+                    const bool fw = pval[(uint)(hj[13] + (nreal)0.5)] > (nreal)0.0;
+                    const uint t0 = (uint)(hj[fw ? 9 : 11] + (nreal)0.5);
+                    const uint tn = (uint)(hj[fw ? 10 : 12] + (nreal)0.5);
+                    for (uint t = t0; t < t0 + tn; ++t) {
+                        if (pcell[t] != C) {
+                            continue;
+                        }
+                        if (t < s) {
+                            first = false;
+                            break;
+                        }
+                        if (pass == 0u) {
+                            sum -= pval[t];
+                        } else {
+                            pval[t] *= f;
+                            pval[(uint)(hj[fw ? 11 : 9] + (nreal)0.5)] = (nreal)-1.0;
+                        }
+                    }
+                }
+                if (!(sum > held)) {
+                    break;                               // the cell holds what they ask for
+                }
+                f = held / sum;
+            }
+        }
+    }
+    for (uint k = 0u; k < p.n_culv; ++k) {
+        device const nreal* hd = blk + k * NIT_CBLK;
+        const uint s_st = (uint)(hd[13] + (nreal)0.5);
+        const bool fw = pval[s_st] > (nreal)0.0;
+        const uint g0 = (uint)(hd[fw ? 9 : 11] + (nreal)0.5), gn = (uint)(hd[fw ? 10 : 12] + (nreal)0.5);
+        const uint r0 = (uint)(hd[fw ? 11 : 9] + (nreal)0.5), rn = (uint)(hd[fw ? 12 : 10] + (nreal)0.5);
+        if (pval[r0] < (nreal)0.0) {
+            nreal v = (nreal)0.0;
+            for (uint s = g0; s < g0 + gn; ++s) {
+                v -= pval[s];
+            }
+            pval[s_st] = (fw ? v : -v) / dt;
+            for (uint s = r0; s < r0 + rn; ++s) {
+                pval[s] = v / (nreal)rn;
+            }
+        }
+        if (fabs(pval[s_st]) > pval[s_st + 3u]) pval[s_st + 3u] = fabs(pval[s_st]);
+    }
+}
+
 inline void nit_culverts(device const nreal* zb, device const nreal* V, device const nreal* eta,
                          device nreal* src, device const uint* pkind, device const uint* pcell,
                          device nreal* pval, device nreal* red, device const nreal* ser_v,
                          nreal dt, nreal dx, constant Params& p) {
     device const nreal* blk = ser_v + p.cblk;
     for (uint i = 0; i < p.n_p; ++i) if (pkind[i] == P_CULV) red[(size_t)pcell[i] * NIT_NR + R_LVL] = 0;
+    bool shared = false;                 // links that share a cell: plan all, then book (nit_share)
+    for (uint k = 0; k < p.n_culv && !shared; ++k) shared = blk[k * NIT_CBLK + 15u] < 0;
     for (uint k = 0; k < p.n_culv; ++k) {
         device const nreal* hd = blk + k * NIT_CBLK;
         uint nh = (uint)(hd[5] + (nreal)0.5), nt = (uint)(hd[6] + (nreal)0.5);
@@ -787,11 +860,12 @@ inline void nit_culverts(device const nreal* zb, device const nreal* V, device c
             if (fabs(q) > qeq) q = (q > 0) ? qeq : -qeq;
         }
         nreal wsrc = (q > 0) ? w_in : w_out;
-        if (fabs(q) * dt > hd[15] * wsrc) q = ((q > 0) ? (nreal)1 : (nreal)-1) * hd[15] * wsrc / dt;
+        nreal kcap = fabs(hd[15]);
+        if (fabs(q) * dt > kcap * wsrc) q = ((q > 0) ? (nreal)1 : (nreal)-1) * kcap * wsrc / dt;
         pval[s_st] = q;
         pval[s_st + 1u] = e_in;
         pval[s_st + 2u] = e_out;
-        if (fabs(q) > pval[s_st + 3u]) pval[s_st + 3u] = fabs(q);
+        if (!shared && fabs(q) > pval[s_st + 3u]) pval[s_st + 3u] = fabs(q);
         if (e_in > pval[s_st + 4u]) pval[s_st + 4u] = e_in;
         if (e_out > pval[s_st + 5u]) pval[s_st + 5u] = e_out;
         nreal v = fabs(q) * dt;
@@ -802,14 +876,30 @@ inline void nit_culverts(device const nreal* zb, device const nreal* V, device c
             nreal vc = (V[c] > 0) ? V[c] : (nreal)0;
             nreal d = (v > 0 && wsrc > 0) ? v * (vc / wsrc) : (nreal)0;
             pval[s] = -d;
+            if (shared) continue;
             src[c] -= d;
             red[(size_t)c * NIT_NR + R_LVL] -= d;
         }
         nreal give = v / (nreal)rn;
         for (uint s = r0; s < r0 + rn; ++s) {
             pval[s] = give;
+            if (shared) continue;
             src[pcell[s]] += give;
             red[(size_t)pcell[s] * NIT_NR + R_LVL] += give;
+        }
+    }
+    if (!shared) return;
+    nit_share(V, pcell, blk, pval, dt, p);
+    for (uint k = 0; k < p.n_culv; ++k) {                // as above: giving, then receiving
+        device const nreal* hd = blk + k * NIT_CBLK;
+        bool fw = pval[(uint)(hd[13] + (nreal)0.5)] > 0;
+        for (uint e = 0; e < 2u; ++e) {
+            uint w = (fw == (e == 0u)) ? 9u : 11u;
+            uint s0 = (uint)(hd[w] + (nreal)0.5), n = (uint)(hd[w + 1u] + (nreal)0.5);
+            for (uint s = s0; s < s0 + n; ++s) {
+                src[pcell[s]] += pval[s];
+                red[(size_t)pcell[s] * NIT_NR + R_LVL] += pval[s];
+            }
         }
     }
 }
@@ -1086,6 +1176,7 @@ kernel void k_limit_nit(MF_ARGS_NIT) {
         avail = ((ok[c] != 0) ? V[c] : (nreal)0) + src[c]
                 + ((ok[c] != 0) ? cst[C_RAIN] * dt * dx * dx : (nreal)0);
     }
+    if (avail < 0) avail = 0;            // by rounding, where links draw all the cell holds
     lim[c] = (out > avail) ? avail / out : (nreal)1.0;
 }
 

@@ -799,6 +799,14 @@ def kernel_pack(links, grid, settings, src0, zshift=0.0):
     relative to a datum (FV: the lowest cell)."""
     cells, kinds, cidx = [], [], []
     heads, tables = [], []
+    # the links that share a cell they may draw from (a pump only draws at its intake) carry their
+    # draw cap negative: the kernels then hold their combined draw to what the cell has
+    gives = [set(lk.pin) if getattr(lk, "pump", False) else set(lk.pin) | set(lk.pout)
+             for lk in links]
+    drawn = {}
+    for g in gives:
+        for c in g:
+            drawn[c] = drawn.get(c, 0) + 1
     tab_off = BLOCK * len(links)
     for k, lk in enumerate(links):
         s_in0 = src0 + len(cells)
@@ -853,7 +861,9 @@ def kernel_pack(links, grid, settings, src0, zshift=0.0):
             hw, dhf, eqc = lk.hwmax, lk.dhmax_f, settings.eqcap
         heads.append([lk.c.inv_up - zshift, lk.c.inv_dn - zshift, hw, dhf, lk.dhmax_r, nh, nt,
                       off_f, off_r, s_in0, len(lk.pin), s_out0, len(lk.pout), s_state,
-                      settings.relax, settings.drawcap, eqc,
+                      settings.relax,
+                      -settings.drawcap if any(drawn[c] > 1 for c in gives[k])
+                      else settings.drawcap, eqc,
                       s_sin0, len(lk.sin), s_sout0, len(lk.sout), off_fb, off_rb, trig])
     block = np.concatenate([np.asarray(heads, np.float64).ravel()] + tables) if links \
         else np.zeros(0)
