@@ -511,6 +511,67 @@ def test_boann_dg2_eddy_viscosity_smooths_a_roughness_step():
         shutil.rmtree(d, True)
 
 
+def _two_lanes(folder, wall, south=0.8, extra=("visc wu 6 0.5",), dx=5.0, nx=24):
+    """A closed box of two lanes, three rows each: water sloshing along the north one (1.0 to 1.4 m
+    deep), `south` m of still water in the south one, and between them `wall`: "levee" (a breakline
+    2 m high), "low" (one 0.2 m high), "weir" (a structure crest of 2 m), "shut" or "open" (a gate).
+    Returns the final and the peak grids {ext: array}."""
+    from boann.hydro import engine_dg2
+    os.makedirs(folder, exist_ok=True)
+    z = np.zeros((6, nx))
+    h0 = np.full(z.shape, float(south))
+    h0[:3] = 1.2 - 0.2 * np.tanh((np.arange(nx) - nx / 2.0) / 3.0)
+    write_asc(os.path.join(folder, "run.dem.asc"), z, 0.0, 0.0, dx)
+    write_asc(os.path.join(folder, "run.start"), h0, 0.0, 0.0, dx)
+    kind, props = {"levee": ("breakline", {"crest_z": 2.0}), "low": ("breakline", {"crest_z": 0.2}),
+                   "weir": ("structure", {"type": "weir", "name": "w", "crest_z": 2.0}),
+                   "shut": ("structure", {"type": "gate", "name": "g", "sill": 0.0, "opening": 0.0}),
+                   "open": ("structure", {"type": "gate", "name": "g", "sill": 0.0, "opening": 1.0}),
+                   }[wall]
+    with open(os.path.join(folder, "line.geojson"), "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": props,
+             "geometry": {"type": "LineString",
+                          "coordinates": [[-5.0, 3 * dx], [nx * dx + 5.0, 3 * dx]]}}]}, f)
+    lines = ["DEMfile run.dem.asc", "startfile run.start", "resroot run", "dirroot results",
+             "sim_time 60", "initial_tstep 5.0", "massint 60", "saveint 60", "fpfric 0.03",
+             kind + "file line.geojson"] + list(extra)
+    par = os.path.join(folder, "run.par")
+    with open(par, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    engine_dg2.run_par(par, backend="cpu")
+    return {e: np.loadtxt(os.path.join(folder, "results", "run" + e), skiprows=6)
+            for e in ("-0001.wd", ".maxVc", ".max", ".maxDV")}
+
+
+def test_boann_dg2_eddy_viscosity_stops_at_a_levee_and_a_closed_gate():
+    """No mixing between two waters a crest or a closed gate keeps apart: beside a lane of sloshing
+    water, across a dry levee, a dry weir or a shut gate, the still lane stays still, and the moving
+    lane runs to the last bit as it does beside a dry lane (no flux and no velocity gradient across
+    the face; it once took the still water for a neighbour and set it moving at 0.1 m/s). Over a
+    crest under water, and through an open gate, the lanes still act on each other."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="boann_visc_wall_")
+    try:
+        bad = []
+        for wall in ("levee", "weir", "shut"):
+            wet = _two_lanes(os.path.join(d, wall), wall)
+            dry = _two_lanes(os.path.join(d, wall + "_dry"), wall, south=0.0)
+            v = float(wet[".maxVc"][3:].max())
+            assert float(wet[".maxVc"][:3].max()) > 0.3, wet[".maxVc"]
+            if v != 0.0:
+                bad.append("{}: the still lane moved at {:.3f} m/s".format(wall, v))
+            moved = [e for e in wet if not np.array_equal(wet[e][:3], dry[e][:3])]
+            if moved:
+                bad.append("{}: the moving lane feels the still water: {} by up to {:.4f}".format(
+                    wall, moved, max(float(np.abs(wet[e][:3] - dry[e][:3]).max()) for e in moved)))
+        assert not bad, "\n".join(bad)
+        for wall in ("low", "open"):
+            assert float(_two_lanes(os.path.join(d, wall), wall)[".maxVc"][3:].max()) > 0.05, wall
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_boann_ice_n_visc_refusals():
     """visc on ACC, FV1, FV2, NIT, sub-grid FV and the quadtree FV1; depth-varying n on FV2, NIT,
     sub-grid FV and both quadtree solvers; bad visc / ndepth values; nclassfile without

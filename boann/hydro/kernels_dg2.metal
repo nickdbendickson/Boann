@@ -2179,7 +2179,9 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
 // left out). Boann runs it on DG2 only, after each SSP-RK2 step, on the element averages (the
 // mixing between elements; the modal slopes are left to the Galerkin update): a second-order
 // central viscous flux at each face between two wet cells, h nu_t taken as the two cells' mean.
-// A face next to a dry cell, NoData or the domain edge passes no viscous flux (free slip). The
+// A face next to a dry cell, NoData or the domain edge passes no viscous flux (free slip), nor does
+// one that stands between two waters (mf_visc_shut: a crest above both levels, a closed gate): there
+// the gradients take the cell across as they take a dry one, and lm half a cell. The
 // face's h nu_t is held at or below dx^2 / (8 dt) times the shallower side's depth, so the
 // explicit update of each cell's velocity is a convex blend of its neighbours' (no new extremes,
 // stable at the DG2 step). Momentum is conserved (each face's flux leaves one cell and enters the
@@ -2192,6 +2194,29 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
 
 inline bool mf_visc_wet(device const float* Uh, device const uchar* ok, uint i) {
     return ok[i] != 0 && Uh[3u * i] > MF_VISC_H;
+}
+
+// Whether face (f, axis) keeps the water of its two wet cells apart, a west / north and b east /
+// south: a breakline, weir or road crest at or above both levels, or a gate that is shut at tm (a
+// wall, whatever the levels; mf_structure). Without a crest the face stands on the higher of the two
+// beds, under the water of the wet cell there, so it never does.
+inline bool mf_visc_shut(device const float* z, device const float* Uh, device const uchar* ok,
+                         device const float* ser_q, device const uint* ser_off,
+                         device const float* ser_t, uint a, uint b, uint f, uint axis, float tm,
+                         constant Params& p) {
+    uint zo = mf_zfind(ser_q, ok[a], f, axis, p);
+    if (zo == 0xFFFFFFFFu) {
+        return false;
+    }
+    if (fmax(z[a] + Uh[3u * a], z[b] + Uh[3u * b]) <= ser_q[zo + 2u]) {
+        return true;
+    }
+    if (ser_q[zo + 3u] > 0.5f) {
+        device const float* w = ser_q + (p.zbase + p.n_zface * MF_ZBLK
+                                         + ((uint)(ser_q[zo + 3u] + 0.5f) - 1u) * MF_SBLK);
+        return w[0] > 1.5f && !(mf_series_ro((uint)(w[5] + 0.5f), tm, ser_off, ser_t, ser_q) > 0.0f);
+    }
+    return false;
 }
 
 kernel void k_viscn_dg2(MF_ARGS_DG2) {
@@ -2214,9 +2239,18 @@ kernel void k_viscn_dg2(MF_ARGS_DG2) {
         bool we = he && mf_visc_wet(Uh, ok, i + 1u);
         bool wn = hn && mf_visc_wet(Uh, ok, i - nx);
         bool ws = hs && mf_visc_wet(Uh, ok, i + nx);
+        if (p.n_zface != 0u) {
+            // water behind a crest or a closed gate is no neighbour
+            float tm = p.t0 + sf[S_T];
+            uint fw = r * (nx + 1u) + c;
+            ww = ww && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i - 1u, i, fw, 0u, tm, p);
+            we = we && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i, i + 1u, fw + 1u, 0u, tm, p);
+            wn = wn && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i - nx, i, i, 1u, tm, p);
+            ws = ws && !mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, i, i + nx, i + nx, 1u, tm, p);
+        }
         float lm = h;
         if ((hw && !ww) || (he && !we) || (hn && !wn) || (hs && !ws)) {
-            lm = fmin(lm, 0.5f * p.dx);          // a dry or NoData cell next door
+            lm = fmin(lm, 0.5f * p.dx);          // a dry or NoData cell, or a shut face, next door
         }
         float ustar = sqrt(p.g * n2[i] * (u * u + v * v)) / pow(h, 1.0f / 6.0f);
         float nu3 = p.visc3d * lm * ustar;
@@ -2273,7 +2307,9 @@ kernel void k_viscf_dg2(MF_ARGS_DG2) {
             && mf_on(st, ton, gid.x, gid.y, p)) {
             uint l = r * nx + c - 1u;
             uint rr = l + 1u;
-            if (mf_visc_wet(Uh, ok, l) && mf_visc_wet(Uh, ok, rr)) {
+            if (mf_visc_wet(Uh, ok, l) && mf_visc_wet(Uh, ok, rr)
+                && !(p.n_zface != 0u && mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, l, rr, f, 0u,
+                                                     p.t0 + sf[S_T], p))) {
                 float k = mf_visc_face(Uh, fs, l, rr, dt, dx) / dx;
                 fu = -k * (Uhu[3u * rr] / Uh[3u * rr] - Uhu[3u * l] / Uh[3u * l]);
                 fv = -k * (Uhv[3u * rr] / Uh[3u * rr] - Uhv[3u * l] / Uh[3u * l]);
@@ -2289,7 +2325,9 @@ kernel void k_viscf_dg2(MF_ARGS_DG2) {
             && mf_on(st, ton, gid.x, gid.y, p)) {
             uint u = (r - 1u) * nx + c;
             uint d = u + nx;
-            if (mf_visc_wet(Uh, ok, u) && mf_visc_wet(Uh, ok, d)) {
+            if (mf_visc_wet(Uh, ok, u) && mf_visc_wet(Uh, ok, d)
+                && !(p.n_zface != 0u && mf_visc_shut(z, Uh, ok, ser_q, ser_off, ser_t, u, d, f, 1u,
+                                                     p.t0 + sf[S_T], p))) {
                 float k = mf_visc_face(Uh, fs, u, d, dt, dx) / dx;
                 fu = -k * (Uhu[3u * d] / Uh[3u * d] - Uhu[3u * u] / Uh[3u * u]);
                 fv = -k * (Uhv[3u * d] / Uh[3u * d] - Uhv[3u * u] / Uh[3u * u]);

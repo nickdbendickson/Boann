@@ -954,9 +954,10 @@ composed with the cover as above. FV2, NIT, sub-grid FV and the quadtree solvers
 **DG2 eddy viscosity** (`visc wu [C3D [C2D]]`, default `wu 6 0`; DG2 only). The Wu
 depth-scaled closure as written by Collecutt, Syme and Rogencamp (2020, Eq. 9):
 `nu_t = sqrt((C2D lm^2 |S|)^2 + (C3D lm U*)^2)` with `U* = sqrt(g) n |U| / h^(1/6)` and mixing
-length `lm = h`, held to dx/2 next to a dry or NoData cell. After each corrector the element-average
+length `lm = h`, held to dx/2 next to a dry or NoData cell or a shut face. After each corrector the element-average
 momentum takes an explicit diffusion step with face viscosity the mean of h nu_t, capped at
-`dx^2 / (8 dt)` so the step stays stable; faces with a dry side carry nothing. It adds the
+`dx^2 / (8 dt)` so the step stays stable; faces with a dry side carry nothing, nor do shut faces: a breakline, weir
+or road crest above both water levels, or a closed gate (no velocity gradient is taken across one). It adds the
 lateral mixing an inviscid scheme lacks (DG2 under-mixed the Soares-Frazao gauges G1 / G2).
 `visc off` or no word leaves DG2 as before; other solvers stop with a message on `visc`.
 
