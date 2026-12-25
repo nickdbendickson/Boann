@@ -49,26 +49,27 @@ def _blocks(dem_fine, r):
     return dem_fine[:nyc * r, :nxc * r].reshape(nyc, r, nxc, r).transpose(0, 2, 1, 3)
 
 
-def face_sills(dem_fine, r, edge_dem=None):
+def face_sills(dem_fine, r, fine_shape=None):
     """(sx (nyc, nxc + 1, r), sy (nyc + 1, nxc, r)): the sub-edge sills of every face.
 
     sx[j, i, k] is the face west of cell (j, i), sub-edge k counted from the north; sy[j, i, k]
     the face north of cell (j, i), sub-edge k counted from the west. An inner sub-edge is the higher
     of the two fine pixels that meet there [N24 Eq. 11]. A grid-edge sub-edge is the edge cell's own
-    outer pixel, taken from edge_dem when given (the same grid as dem_fine; the engine passes a copy
-    whose padding repeats the deck's last real row and column, so an edge in the padding is the
-    deck's own edge, not the wall the padding is in the volume tables)."""
-    b = _blocks(np.asarray(dem_fine, np.float64), r)
+    outer pixel. fine_shape: the (rows, cols) of the deck's own grid when dem_fine is padded south and
+    east to whole cells: the south and east edges are then the deck's last row and column, not the
+    padding past them. Sub-edges past the end of that row or column are the padding's walls."""
+    z = np.asarray(dem_fine, np.float64)
+    b = _blocks(z, r)
     nyc, nxc = b.shape[:2]
-    e = b if edge_dem is None else _blocks(np.asarray(edge_dem, np.float64), r)
+    rows, cols = z.shape if fine_shape is None else fine_shape
     sx = np.empty((nyc, nxc + 1, r))
     sx[:, 1:-1, :] = np.maximum(b[:, :-1, :, -1], b[:, 1:, :, 0])
-    sx[:, 0, :] = e[:, 0, :, 0]
-    sx[:, -1, :] = e[:, -1, :, -1]
+    sx[:, 0, :] = b[:, 0, :, 0]
+    sx[:, -1, :] = z[:, cols - 1].reshape(nyc, r)
     sy = np.empty((nyc + 1, nxc, r))
     sy[1:-1, :, :] = np.maximum(b[:-1, :, -1, :], b[1:, :, 0, :])
-    sy[0, :, :] = e[0, :, 0, :]
-    sy[-1, :, :] = e[-1, :, -1, :]
+    sy[0, :, :] = b[0, :, 0, :]
+    sy[-1, :, :] = z[rows - 1, :].reshape(nxc, r)
     return sx, sy
 
 
@@ -142,16 +143,18 @@ def roughness_weights(nsub_x, nsub_y, ncell):
     return wx, wy
 
 
-def conv_ladders(sills, n_levels, pad, weights=None):
+def conv_ladders(sills, n_levels, pad, weights=None, top=None):
     """Conveyance ladders of faces with sub-edge sills (..., r): (..., 2 L + 2) per face, laid out
     [z0, span, Sh_0 .. Sh_{L-1}, T_0 .. T_{L-1}] (see the module notes). With weights (..., r)
-    (14.2.0, roughness_weights) T_k = (sum_j w_j max(z_k - s_j, 0)^(5/3))^(3/5); Sh is unweighted."""
+    (14.2.0, roughness_weights) T_k = (sum_j w_j max(z_k - s_j, 0)^(5/3))^(3/5); Sh is unweighted.
+    top (...): each face's highest sill, when some of its sub-edges are walls that no ladder need
+    reach (it would have a node or two in the depths that occur)."""
     s = np.asarray(sills, np.float64)
     L = int(n_levels)
     if L < 2:
         raise ValueError("a conveyance ladder needs at least 2 levels (got {})".format(L))
     z0 = s.min(axis=-1)
-    span = (s.max(axis=-1) - z0) + float(pad)
+    span = ((s.max(axis=-1) if top is None else top) - z0) + float(pad)
     u = np.arange(L, dtype=np.float64) / float(L - 1)
     lev = z0[..., None] + span[..., None] * (u * u)                      # (..., L)
     d = np.maximum(lev[..., :, None] - s[..., None, :], 0.0)             # (..., L, r)
@@ -211,7 +214,7 @@ class Tables:
     dx, dxf, asub, r
     """
 
-    def __init__(self, dem_fine, r, dxf, edge_dem=None, crest_x=None, crest_y=None,
+    def __init__(self, dem_fine, r, dxf, fine_shape=None, crest_x=None, crest_y=None,
                  conv_levels=0, conv_pad=10.0, valid=None):
         z = np.asarray(dem_fine, np.float64)
         if z.shape[0] % r or z.shape[1] % r:
@@ -244,14 +247,20 @@ class Tables:
         np.put_along_axis(rank, order, np.arange(self.m)[None, None, :], axis=-1)
         self.rank = (rank.reshape(self.nyc, self.nxc, self.r, self.r).transpose(0, 2, 1, 3)
                      .reshape(self.nyc * self.r, self.nxc * self.r))
-        self.sx, self.sy = face_sills(z, self.r, edge_dem)
+        self.sx, self.sy = face_sills(z, self.r, fine_shape)
         self.crest_subedges = apply_crests(self.sx, self.sy, crest_x, crest_y)
         self.nlev = int(conv_levels)
         self.cx = self.cy = None
         self.conv_pad = float(conv_pad)
+        # the grid-edge faces' ladders stop at the deck's own sub-edges, below the padding's walls
+        self.topx, self.topy = self.sx.max(axis=-1), self.sy.max(axis=-1)
+        if fine_shape is not None:
+            nr, nc = (n - (k - 1) * self.r for n, k in zip(fine_shape, (self.nyc, self.nxc)))
+            self.topx[-1, [0, -1]] = self.sx[-1, [0, -1], :nr].max(axis=-1)
+            self.topy[[0, -1], -1] = self.sy[[0, -1], -1, :nc].max(axis=-1)
         if self.nlev:
-            self.cx = conv_ladders(self.sx, self.nlev, conv_pad)
-            self.cy = conv_ladders(self.sy, self.nlev, conv_pad)
+            self.cx = conv_ladders(self.sx, self.nlev, conv_pad, top=self.topx)
+            self.cy = conv_ladders(self.sy, self.nlev, conv_pad, top=self.topy)
         # running sums of the sorted beds, for the exact inverse
         self.csum = np.cumsum(self.s, axis=-1)
         k = np.arange(self.m, dtype=np.float64)
@@ -263,8 +272,8 @@ class Tables:
         the ladders on (conv_levels > 0): the r-sum kernels carry no weights."""
         if not self.nlev:
             raise ValueError("per-sub-edge roughness needs the conveyance ladders (nitconvtable)")
-        self.cx = conv_ladders(self.sx, self.nlev, self.conv_pad, wx)
-        self.cy = conv_ladders(self.sy, self.nlev, self.conv_pad, wy)
+        self.cx = conv_ladders(self.sx, self.nlev, self.conv_pad, wx, self.topx)
+        self.cy = conv_ladders(self.sy, self.nlev, self.conv_pad, wy, self.topy)
 
     def volume(self, eta):
         """V(eta) per cell [N24 Eq. 10], summed in sorted order."""

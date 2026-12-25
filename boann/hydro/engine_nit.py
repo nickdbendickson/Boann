@@ -42,8 +42,8 @@ Spec gaps decided here (reported to the spec owner; see also nit_ref.py):
     as q per deck (fine) cell width, so the hydrograph's volume enters unchanged.
   * A coarse cell's Manning n is the mean of its valid fine pixels' n (then x sinuosity^1.5).
   * A start-depth grid (fine) is placed as volume: V0 = a_f x the sum of its fine depths per cell.
-  * The fine grid is padded to a whole number of coarse cells with walls (no storage); an edge in
-    the padding takes its sills from the deck's last real row / column.
+  * The fine grid is padded to a whole number of coarse cells with walls (no storage); the south
+    and east edges take their sills from the deck's last real row / column, and are walls past its ends.
   * Rain falls on a coarse cell's valid pixels only: padding and no-data take none.
 """
 import math
@@ -372,8 +372,6 @@ class Model:
         hi = float(np.nanmax(d.z)) + 1000.0
         dem = np.full((nyp, nxp), hi)
         dem[:nyf, :nxf] = np.where(d.valid, d.z, hi)
-        # the edges' own sills: the padding repeats the deck's last real row and column
-        edge = np.pad(np.where(d.valid, d.z, hi), ((0, nyp - nyf), (0, nxp - nxf)), mode="edge")
         self.dem = dem
         vpad = np.zeros((nyp, nxp), bool)
         vpad[:nyf, :nxf] = d.valid
@@ -388,7 +386,7 @@ class Model:
             cx, cy, rec = nterr.barrier_crests(dem, r, d.crest_height)
             rec["scan_s"] = round(time.perf_counter() - t0, 3)
             self.records["auto_crests"] = rec
-        t = self.t = ntab.Tables(dem, r, d.dxf, edge_dem=edge, crest_x=cx, crest_y=cy,
+        t = self.t = ntab.Tables(dem, r, d.dxf, fine_shape=(nyf, nxf), crest_x=cx, crest_y=cy,
                                  conv_levels=d.conv_levels, conv_pad=d.conv_pad, valid=vpad)
         npad = np.zeros((nyp, nxp))
         npad[:nyf, :nxf] = np.where(d.valid, d.n, 0.0)

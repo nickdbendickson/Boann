@@ -1374,6 +1374,61 @@ def test_nit_losses_and_melt_count_the_ground_inside_the_dem_only():
         shutil.rmtree(d, True)
 
 
+def test_nit_an_open_edge_ends_where_the_dem_ends():
+    """The padding to whole coarse cells stood open beside the last pixel of a FREE or water-level edge:
+    a channel one pixel wide on the DEM's border left by an outlet four pixels wide, 0.10 m deep where
+    0.28 m belongs. Along the edge the padding is wall, as the same pixels given as no-data are."""
+    _need_cpu_build()
+    en, nb, _nr, nt = _mods()
+    from boann.hydro import engine_subfv as sf
+    d = tempfile.mkdtemp(prefix="nit_padedge_")
+    try:
+        # each side's sills: the DEM's own border pixels, then walls, whichever way the DEM is padded
+        for ny, nx in ((8, 8), (8, 9), (9, 8), (9, 11), (3, 2)):
+            z = np.round(5.0 + _bumpy(ny, nx, seed=ny * nx), 6)
+            par = _deck(os.path.join(d, "sills"), z, 2.0, 60.0,
+                        extra=("subgrid 4", "nitconvtable 256", "nitcrests 0"))
+            t = en.Model(en.Deck(par), nb.make_backend("cpu")).t
+            b = sf.sg.all_faces(sf.Engine(sf.Deck(par), sf.be.make_backend("cpu", spec=sf.sb.SUBFV_SPEC)).t)
+            for k, (sill, lad, sub, own) in enumerate((
+                    (t.sy[0], t.cy[0], b[2][0], z[0]), (t.sy[-1], t.cy[-1], b[2][-1], z[-1]),
+                    (t.sx[:, 0], t.cx[:, 0], b[0][:, 0], z[:, 0]),
+                    (t.sx[:, -1], t.cx[:, -1], b[0][:, -1], z[:, -1]))):
+                for row in (sill.reshape(-1), sub.reshape(-1)):
+                    assert np.array_equal(row[:own.size], own), (ny, nx, k, row, own)
+                    assert (row[own.size:] > 1000.0).all(), (ny, nx, k, row)
+                # and a ladder that spends its nodes below those walls (Sh is exact but at its kinks)
+                for lev in (5.3, 6.0, 9.0):
+                    dep = np.maximum(lev - sill, 0.0).sum(axis=-1)
+                    sh = nt.conv_lookup(lad, np.full(len(sill), lev))[0]
+                    assert np.abs(sh - dep).max() < 0.01, (ny, nx, k, lev, sh, dep)
+        # a channel of one pixel along the border, 3 columns (or rows) short of a whole coarse cell
+        z = np.full((40, 9), -9999.0)
+        z[:, 8] = 20.0 - 0.02 * np.arange(40)
+        own = z[:, 8:] > 0.0
+        for k, (line, prec) in enumerate((("FREE", None), ("FREE", "f32"), ("HFIX 19.6", None))):
+            for side, turn in (("S", lambda a: a), ("N", lambda a: a[::-1]), ("E", lambda a: a.T),
+                               ("W", lambda a: a.T[:, ::-1])):
+                got = []
+                for name, bed in (("pad", z), ("nodata", np.pad(z, ((0, 0), (0, 3)), constant_values=-9999.0))):
+                    bed = turn(bed)
+                    j, i = np.argwhere(bed == 20.0)[0]
+                    f = os.path.join(d, "{}{}{}".format(k, side, name))
+                    s = _run_small(_deck(
+                        f, bed, 2.0, 400.0, n=0.05, extra=("subgrid 4",),
+                        bci="P {:g} {:g} QVAR in\n{} -1e9 1e9 {}\n".format(
+                            2 * i + 1, 2 * (bed.shape[0] - j) - 1, side, line),
+                        bdy="x\nin\n2 seconds\n0.3 0\n0.3 1e5\n"), precision=prec)
+                    h = _read_asc(os.path.join(f, "results", "run.max"))
+                    got.append(([s[q] for q in ("injected_m3", "outflow_m3", "final_volume_m3", "steps")],
+                                h[np.isfinite(h)]))
+                assert got[0][0] == got[1][0], (side, line, prec, got[0][0], got[1][0])
+                assert np.array_equal(got[0][1], got[1][1]) and got[0][1].size == own.sum(), (side, line)
+                assert got[0][1].min() > 0.2, (side, line, got[0][1])
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_nit_kernel_equals_the_float64_reference_on_a_ragged_edge():
     """The rain, the limiter and the mean bed of cells partly outside the grid: the same in the compiled
     kernel as in the float64 reference, step for step, with a FREE edge that drains thin sheets."""
