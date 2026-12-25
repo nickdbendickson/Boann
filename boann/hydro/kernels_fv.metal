@@ -1427,16 +1427,18 @@ inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float d
 // several times its wave speed. A source there whose step did not count it filled the cell in one
 // step and drained it below 0 in the next, over and over, and the depth clip made water: up to as
 // much as went in.
-inline float mf_src_fall(device const float* z, uint e, constant Params& p) {
+inline float mf_src_fall(device const float* z, device const uchar* ok, uint e,
+                         constant Params& p) {
     uint r = e / p.nx, c = e % p.nx;
+    uint fx = mf_free_x(ok, r, p), fy = mf_free_y(ok, c, p);   // of this cell, as its faces have it
     float f = 0.0f;
     if (p.nx > 1u) {
-        if (c == 0u && (p.free_mask & MF_W) != 0u) f = fmax(f, z[e + 1u] - z[e]);
-        if (c == p.nx - 1u && (p.free_mask & MF_E) != 0u) f = fmax(f, z[e - 1u] - z[e]);
+        if (c == 0u && (fx & MF_W) != 0u) f = fmax(f, z[e + 1u] - z[e]);
+        if (c == p.nx - 1u && (fx & MF_E) != 0u) f = fmax(f, z[e - 1u] - z[e]);
     }
     if (p.ny > 1u) {
-        if (r == 0u && (p.free_mask & MF_N) != 0u) f = fmax(f, z[e + p.nx] - z[e]);
-        if (r == p.ny - 1u && (p.free_mask & MF_S) != 0u) f = fmax(f, z[e - p.nx] - z[e]);
+        if (r == 0u && (fy & MF_N) != 0u) f = fmax(f, z[e + p.nx] - z[e]);
+        if (r == p.ny - 1u && (fy & MF_S) != 0u) f = fmax(f, z[e - p.nx] - z[e]);
     }
     return f;
 }
@@ -1500,7 +1502,7 @@ kernel void k_begin_fv(MF_ARGS_FV) {
         // on a steep FREE edge the outflow speed counts too: at the most depth the step can reach,
         // and at the depth already there, which an inflow that falls or stops leaves behind. Without
         // friction there is no such speed (its floor of n^2 would stop the run)
-        float fall = mf_src_fall(z, e, p);
+        float fall = mf_src_fall(z, ok, e, p);
         if (fall > 0.0f && n2[e] > 1.0e-8f) {
             if (src[e] > 0.0f) {
                 float hr = he + src[e] * dt / (p.dx * p.dx);
