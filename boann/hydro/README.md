@@ -1613,11 +1613,13 @@ structurefile works.geojson
 - **Crest of a weir or road.** As for breaklines; with neither z, `crest_z` nor a `breaklinedem`, the
   model DEM's own ground. A `breaklinedem` the crest comes from is checked as for breaklines (one
   that misses the grid, or reads as feet, stops). Where it has no height between two places where it
-  has, the faces take the crest between those two, linear along the line; where the line runs on past
-  the last crest read (a road leaving the levee the lidar was clipped to) they are at the model
-  ground. Both warn when a face is more than one face from a crest read (`structure_warnings` in the
-  run's stats, and run.json). A line with no readable crest at all stops, and so does a `crest_z` or
-  `sill` that is used and is not a finite number (in a gate a `crest_z` of NaN counts as not given).
+  has, the faces there stand above the model ground as the crest does on either side, that height linear
+  along the line: a road at grade between two levees the lidar was clipped to stays at grade, a wall of
+  even height on flat ground stays a wall, and a level crest over a low spot needs heights of its own.
+  Where the line runs on past the last crest read they are at the model ground. Both warn when a face
+  is more than one face from a crest read (`structure_warnings` in the run's stats, and run.json). A
+  line with no readable crest at all stops, and so does a `crest_z` or `sill` that is used and is not
+  a finite number (in a gate a `crest_z` of NaN counts as not given).
 - **Share.** A line drawn at an angle runs along more cell edges than its own length; each face's
   law is scaled by (line length) / (staircase length), and a gate by `width` / staircase length.
 - **Output.** `<resroot>.structure`: each structure's signed Q at every mass row, and for a road
