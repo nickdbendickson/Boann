@@ -115,6 +115,29 @@ def test_boann_review_an_empty_pool_in_a_run():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_review_the_storage_table_warning_says_what_the_table_holds():
+    def said(storage, **kw):
+        r = _res(storage=storage, **kw)
+        r.route(2 * 3600.0)
+        assert len(r.warnings()) == 1, r.warnings()
+        return r.warnings()[0]
+    # tables that reach the breach bottom (100 m) and hold no water below 102 m: nothing to ask for
+    for low in ([[100, 0]], [[90, 0], [99, 0]], [[101, 0]]):
+        w = said(low + [[102, 0], [110, 1e6]])
+        assert "holds no water from level 102 m down to {} m".format(low[0][0]) in w, w
+        assert "stops at" not in w and "Give the table" not in w, w
+    w = said([[90, 5e4], [102, 5e4], [110, 1e6]])
+    assert "the same 50000 m3 at every level from 90 m up to 102 m" in w and "stops at" not in w, w
+    # tables that do stop above it
+    w = said([[102, 0], [110, 1e6]])
+    assert "stops at level 102 m (0 m3)" in w and "down to the breach bottom, with 0 m3 there if" in w, w
+    w = said([[102, 5e4], [110, 1e6]])
+    assert "stops at level 102 m (50000 m3)" in w and w.endswith("Give the table down to the breach bottom"), w
+    # the table reaches the breach bottom, and it is the spillway that flows on
+    w = said([[100, 0], [110, 1e6]], spillway=[[90, 0], [98, 20], [110, 50]])
+    assert "the spillway still flows there" in w and "breach" not in w, w
+
+
 TOML = """[domain]
 dem = "run.dem.asc"
 roughness_file = "run.n.asc"

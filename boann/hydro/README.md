@@ -429,7 +429,7 @@ mode has no headcut or slope failure, so its timing rests on kd, which varies by
 magnitude between soils: sweep it with `boann ensemble --dist res_kd=...`. The full equations
 are in `reservoir.py`'s notes.
 
-Give the storage table down to the breach bottom. The level of a pool below the table's lowest row is
+Give the storage table down to the breach bottom, with 0 m3 from the pool's floor down. The level of a pool below the table's lowest row is
 not known: Boann holds it at that row until the row's volume has run out too, an empty pool lets out only
 its inflow, and `run.json` warns that the end of the outflow is approximate.
 
