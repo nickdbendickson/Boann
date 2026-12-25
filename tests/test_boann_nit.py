@@ -1179,6 +1179,50 @@ def test_nit_runs_every_boundary_line_it_knows():
         shutil.rmtree(d, True)
 
 
+def test_nit_closed_edges_and_other_comment_marks():
+    """An edge line may say CLOSED: a wall, on cells an earlier line opened too, as in the other solvers.
+    The marks other programs start a comment with are passed over, as up to 16.0.1. Both stopped the
+    run."""
+    _need_cpu_build()
+    en = _mods()[0]
+    d = tempfile.mkdtemp(prefix="nit_closed_")
+    keys = ("injected_m3", "outflow_m3", "final_volume_m3", "steps")
+    try:
+        def run(name, bci):
+            s = _run(_bci_deck(os.path.join(d, name), "P 3 33 QVAR in\n" + bci))
+            return [s[k] for k in keys], s["notes"]
+        wall, _n = run("wall", "")
+        part, _n = run("part", "E 0 32 FREE\n")
+        full, _n = run("full", "E 0 64 FREE\n")
+        assert wall[1] == 0.0 < part[1] < full[1], (wall, part, full)
+        for k, (bci, want, noted) in enumerate((
+                ("E 0 64 CLOSED\n", wall, None),
+                ("e 0 64 closed\n", wall, None),
+                ("E 0 64 CLOSED 0 ; shut\n", wall, "'0 ; shut' is not read"),
+                ("E 0 64 CLOSED // shut\n", wall, None),
+                ("E 0 64 FREE\nE 0 64 CLOSED\n", wall, None),
+                ("E 0 64 HFIX 9.6\nE 0 64 CLOSED\n", wall, None),
+                ("E 0 64 HVAR tide\nE 0 64 CLOSED\n", wall, None),
+                ("E 0 64 FREE\nE 32 64 CLOSED\n", part, None),
+                ("E 0 64 CLOSED\nE 0 64 FREE\n", full, None),
+                ("E 0 64 FREE\nE 900 990 CLOSED\n", full, "covers no edge cell"),
+                ("; a\n;E 0 64 FREE\n// b\n//E 0 64 FREE\n! c\n!E 0 64 FREE\n* d\n*E 0 64 FREE\n*** e\n",
+                 wall, None))):
+            got, notes = run(str(k), bci)
+            assert got == want, (bci, got, want)
+            assert [noted in n for n in notes] == [True] if noted else not notes, (bci, notes)
+        for bci, words in (("P 9 9 CLOSED\n", "CLOSED is an edge kind"), ("E 0 64 CLOSE\n", "kind 'CLOSE'"),
+                           ("EE 0 64 CLOSED\n", "start a comment with '#'")):
+            try:
+                run("bad", bci)
+            except en.EngineError as e:
+                assert words in str(e) and "run.bci line 2:" in str(e), (bci, str(e))
+            else:
+                raise AssertionError("{!r} ran".format(bci))
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_nit_mean_bed_leaves_out_what_lies_outside_the_grid():
     """No-data and padding pixels are 1000 m walls in the tables; the mean bed the slope rule reads
     counted them, so a flat bed at 100 m with one padded column in four had its mean at 350 m."""

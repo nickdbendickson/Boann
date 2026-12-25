@@ -89,7 +89,9 @@ EngineError = dio.EngineError
 Cancelled = dio.Cancelled
 H_DRY = nref.H_DRY
 
-KIND = {"FREE": nref.FREE, "HFIX": nref.HFIX, "HVAR": nref.HVAR}
+KIND = {"CLOSED": nref.CLOSED, "FREE": nref.FREE, "HFIX": nref.HFIX, "HVAR": nref.HVAR}
+# how a .bci comment starts: '#' in the other solvers too, the others were passed over here up to 16.0.1
+COMMENT = ("#", ";", "//", "!", "*")
 
 
 def _flag(par, key, default):
@@ -109,13 +111,13 @@ def check_bci(path, series):
     not read; the notes returned say so, unless they are a comment."""
     notes = []
     for n, p in dio.bci_lines(path):
-        if p[0].startswith("#"):
+        if p[0].startswith(COMMENT):
             continue
         where = "{} line {}".format(path, n)
         side = p[0].upper()
         if side not in ("N", "S", "E", "W", "P"):
-            raise EngineError("{}: '{}' is not an edge (N, S, E, W) or point (P) line"
-                              .format(where, " ".join(p)))
+            raise EngineError("{}: '{}' is not an edge (N, S, E, W) or point (P) line; start a "
+                              "comment with '#'".format(where, " ".join(p)))
         point = side == "P"
         if len(p) < 4:
             raise EngineError("{}: {}".format(where, "a point line is 'P <x> <y> <kind> <value>'"
@@ -127,16 +129,16 @@ def check_bci(path, series):
             a = b = math.nan
         if math.isnan(a) or math.isnan(b):
             raise EngineError("{}: '{} {}' is not two numbers".format(where, p[1], p[2]))
-        used = 4 if p[3].upper() == "FREE" else 5
+        used = 4 if p[3].upper() in ("FREE", "CLOSED") else 5
         try:
             kind, _value, _name = bc9._kind_and_value(series, where, p[:used], 3)
         except bc9.DeckError as e:
             raise EngineError(str(e))
-        if point and kind == "FREE":
-            raise EngineError("{}: FREE is an edge kind, not a point kind".format(where))
+        if point and kind in ("FREE", "CLOSED"):
+            raise EngineError("{}: {} is an edge kind, not a point kind".format(where, kind))
         if not point and kind == "QVAR":
             raise EngineError("{}: a QVAR edge is not supported; use P point lines".format(where))
-        if len(p) > used and not p[used].startswith("#"):
+        if len(p) > used and not p[used].startswith(COMMENT):
             notes.append("{}: '{}' is not read: NIT takes nothing after '{}'.".format(
                 where, " ".join(p[used:]), " ".join(p[:used])))
     return notes
@@ -453,6 +455,10 @@ class Model:
             else:
                 ks = np.flatnonzero((yc >= lo) & (yc <= hi_) & ok[:, 0 if side == "W" else nxc - 1])
             if not ks.size:
+                if kind == "CLOSED":                     # all wall there as it is
+                    d.notes.append("the boundary line '{} {:g} {:g} CLOSED' covers no edge cell."
+                                   .format(side, a, b))
+                    continue
                 raise EngineError("the boundary line '{} {:g} {:g} {}' covers no edge cell"
                                   .format(side, a, b, kind))
             e = nref.edge_index(side, 0, nxc, nyc) + ks

@@ -27,7 +27,7 @@ SIDES = ("N", "S", "E", "W")
 
 # edge kind codes in the dense per-side arrays
 CLOSED, FREE, HFIX, HVAR = 0, 1, 2, 3
-KIND_CODE = {"FREE": FREE, "HFIX": HFIX, "HVAR": HVAR}
+KIND_CODE = {"CLOSED": CLOSED, "FREE": FREE, "HFIX": HFIX, "HVAR": HVAR}
 KIND_NAME = {CLOSED: "closed", FREE: "FREE", HFIX: "HFIX", HVAR: "HVAR"}
 
 _UNITS = {"seconds": 1.0, "second": 1.0, "secs": 1.0, "sec": 1.0, "s": 1.0,
@@ -409,8 +409,8 @@ def load_boundaries(bci_path, bdy_path, grid):
     """Read a .bci (and its .bdy, may be None) onto grid. Raises DeckError on any line that
     cannot run, naming the file and line.
 
-    Edge lines '<N|S|E|W> a b <FREE | HFIX v | HVAR name>' cover the valid edge cells on that side
-    whose centre coordinate (x for N/S, y for E/W) lies in [min(a,b), max(a,b)]. Lines apply in
+    Edge lines '<N|S|E|W> a b <FREE | CLOSED | HFIX v | HVAR name>' cover the valid edge cells on that
+    side whose centre coordinate (x for N/S, y for E/W) lies in [min(a,b), max(a,b)]. Lines apply in
     deck order; a later line replaces an earlier one on the cells they share. A line that covers
     no cell is an error. Point lines 'P x y <QVAR name | HFIX v | HVAR name>' sit in the cell
     holding (x, y), which must be on the grid and valid."""
@@ -440,9 +440,9 @@ def _kind_and_value(series, where, p, k):
         raise DeckError("{}: no boundary kind".format(where))
     kind = p[k].upper()
     rest = p[k + 1:]
-    if kind == "FREE":
+    if kind in ("FREE", "CLOSED"):
         if rest:
-            raise DeckError("{}: FREE takes no value".format(where))
+            raise DeckError("{}: {} takes no value".format(where, kind))
         return kind, None, None
     if kind == "HFIX":
         if len(rest) != 1:
@@ -496,8 +496,8 @@ def _point_line(b, grid, series, where, n, p):
     except ValueError:
         raise DeckError("{}: point '{} {}' is not two numbers".format(where, p[1], p[2]))
     kind, value, sname = _kind_and_value(series, where, p, 3)
-    if kind == "FREE":
-        raise DeckError("{}: FREE is an edge kind, not a point kind".format(where))
+    if kind in ("FREE", "CLOSED"):
+        raise DeckError("{}: {} is an edge kind, not a point kind".format(where, kind))
     j, i = grid.cell_of(x, y)
     if not grid.inside(j, i):
         raise DeckError("{}: point ({}, {}) is off the grid".format(where, x, y))

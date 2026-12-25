@@ -122,6 +122,14 @@ def test_boann9_bc_edge_lines_cover_centres_in_range_last_line_wins():
         assert np.allclose(b.point_values_mid(0.0, 50.0), [1.0, 3.0])
         assert np.allclose(b.event_times(), [0.0, 60.0, 100.0, 120.0])
         assert b.any_open()
+        # CLOSED is a wall, and takes the cells back from the lines before it
+        b = bc9.load_boundaries(_write(d, "b.bci", "W 0 100 HFIX 2.5\nN 15 35 HVAR tide\nS 0 50 FREE\n"
+                                                   "W 0 40 closed\nN 0 90 CLOSED\nE 0 90 CLOSED\n"
+                                                   "S 0 50 CLOSED\nS 30 20 FREE\n"), bdy, g)
+        assert list(b.edge_kind["W"]) == [bc9.HFIX] * 4 + [bc9.CLOSED] * 4
+        assert np.isnan(b.edge_level["W"][4:]).all() and list(b.edge_series["N"]) == [-1] * 5
+        assert not b.edge_kind["N"].any() and not b.edge_kind["E"].any()
+        assert list(b.edge_kind["S"]) == [0, 0, bc9.FREE, 0, 0] and len(b.edges) == 4 + 1
     finally:
         shutil.rmtree(d, True)
 
@@ -145,6 +153,8 @@ def test_boann9_bc_refuses_lines_that_cannot_run():
         _raises(load("W 0 80 QFIX 2\n"), "QFIX is not supported")
         _raises(load("W 0 80 FREE 1\n"), "FREE takes no value")
         _raises(load("W 0 80 WALL\n"), "unknown boundary kind")
+        _raises(load("W 0 80 CLOSED 1\n"), "CLOSED takes no value")
+        _raises(load("P 25 25 CLOSED\n"), "CLOSED is an edge kind, not a point kind")
         _raises(load("P 60 10 QVAR inflow\n"), "off the grid")
         _raises(load("P 5 75 QVAR inflow\n"), "no-data cell")
         _raises(load("P 25 25 FREE\n"), "not a point kind")
