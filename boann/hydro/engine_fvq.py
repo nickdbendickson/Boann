@@ -109,6 +109,21 @@ def breach_cells(d):
     return [(int(r), int(c)) for r, c in zip(br.rows, br.cols)]
 
 
+class _Named:
+    """one of the engine's grids, looked up by its name at every read and write. On a GPU with
+    its own memory the lookup is what reads the grid back and marks it to go up before the next
+    batch (opencl_backend.HostArrays); an array kept from before the run would be neither."""
+
+    def __init__(self, arrays, name):
+        self.arrays, self.name = arrays, name
+
+    def __getitem__(self, idx):
+        return self.arrays[self.name][idx]
+
+    def __setitem__(self, idx, v):
+        self.arrays[self.name][idx] = v
+
+
 class _FineIndex:
     """a leaf array read and written through fine-cell flat indices (each leaf's owner); used
     for the breach cells, which are fine leaves"""
@@ -159,15 +174,17 @@ class _BreachView:
     """what fvdeck.TerrainBreach reads and writes on the uniform FV1 engine (a["z"], a["hmax"],
     zref, h2()), on the quadtree's leaves. The breach cells are fine leaves, so their bed and
     peak depth are the cell's own; the pool's water is that of the leaves mostly under the pool
-    mask (_PoolDepth)."""
+    mask (_PoolDepth). It lives as long as the run, so it holds the grids' names, not the grids
+    (_Named)."""
 
     def __init__(self, eng, breach):
         own = np.where(eng.mesh.own >= 0, eng.mesh.own, 0).ravel()
         self.zref = eng.zref
-        self.a = {"z": _FineIndex(eng.a["z"], own), "hmax": _FineIndex(eng.a["hmax"], own)}
-        self._pool = (_PoolDepth(eng.a["h"], eng.mesh, breach.pool_idx)
+        self.a = {k: _FineIndex(_Named(eng.a, k), own) for k in ("z", "hmax")}
+        h = _Named(eng.a, "h")
+        self._pool = (_PoolDepth(h, eng.mesh, breach.pool_idx)
                       if breach.pool_idx is not None else None)
-        self._h = _FineIndex(eng.a["h"], own)
+        self._h = _FineIndex(h, own)
 
     def breach_depth(self, idx):
         """depth on the breach cells (fine leaves: each its own leaf's), for a level trigger"""
