@@ -1343,6 +1343,26 @@ def test_nit_rain_falls_on_the_ground_inside_the_dem_only():
         shutil.rmtree(d, True)
 
 
+def test_nit_mass_area_counts_the_ground_inside_the_dem_only():
+    """The .mass file's Area was the whole coarse cell's for a cell partly outside the DEM, up to r x r
+    times its ground: volume over area was not the depth. In NIT and in sub-grid FV."""
+    _need_cpu_build()
+    from boann.hydro import engine_subfv as sf
+    d = tempfile.mkdtemp(prefix="nit_area_")
+    try:
+        for k, valid in enumerate((np.ones((5, 5), bool), np.ones((8, 12), bool), _ragged()[1])):
+            z = np.where(valid, 5.0, -9999.0)
+            for name in ("nit", "subfv"):
+                f = os.path.join(d, name + str(k))
+                par = _deck(f, z, 2.0, 60.0, start=np.where(valid, 0.5, 0.0), extra=("subgrid 4",))
+                _run_small(par) if name == "nit" else sf.run_par(par, backend="cpu")
+                log = np.loadtxt(os.path.join(f, "results", "run.mass"), skiprows=1, ndmin=2)[-1]
+                assert log[4] == valid.sum() * 4.0, (name, k, log[4], valid.sum() * 4.0)
+                assert abs(log[5] / log[4] - 0.5) < 1e-4, (name, k, log[5], log[4])
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_nit_losses_and_melt_count_the_ground_inside_the_dem_only():
     """The same with losses and snowmelt: gross rain, melt, loss and what is left on the ground are all
     those of the DEM's pixels, and the loss is what the .infil raster says soaked in."""

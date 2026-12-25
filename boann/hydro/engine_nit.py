@@ -928,7 +928,7 @@ def _run(d, bk, progress, cancel, say):
             qin = ((tot["vin"] - tot["vrain"]) - (last["vin"] - last["vrain"])) / span
             qout = (tot["vout"] - last["vout"]) / span
             h = np.maximum(m.eta() - m.t.zbed, 0.0)
-            area = float(((h > H_DRY) & m.ok).sum()) * dxc * dxc
+            area = float(m.t.share[(h > H_DRY) & m.ok].sum()) * dxc * dxc    # inside the grid
             mass_f.write("{:<12.3f} {:<10.4f} {:<10.4f} {:<12d} {:<12.1f} {:<12.3f} {:<12.4f} "
                          "{:<10.4f} {:<13.4f} {:<14.6f} {:<12.4f} {:<12.4f}\n".format(
                              tt, st["last_dt"], st["min_dt"] if st["min_dt"] else st["last_dt"],
