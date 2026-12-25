@@ -133,7 +133,8 @@ struct Params {
     uint cblk;
     uint n_bface;         // bridge faces (0: none, 10.11.0); their block is ser_v[bbase ..)
     uint bbase;
-    uint loss;      // 1: rainfall losses (losses.py): nf[nx*ny + c] is coarse cell c's share of the rain
+    uint loss;      // 1: nf[nx*ny + c] is coarse cell c's share of the rain: what the losses leave
+                    // (losses.py), times the share of the cell that lies inside the grid
     uint nlev;            // conveyance-ladder levels per face (0: off, sums over the sills; 13.1.0)
     uint sw;              // words per face in sx / sy: r sills, then 2 nlev + 2 ladder words
     uint n_sface;         // weir / road / gate faces (structure.py; 0: none); their block is
@@ -1077,8 +1078,8 @@ kernel void k_limit_nit(MF_ARGS_NIT) {
                  + ((d > 0) ? d : (nreal)0)) * dt * dx;
     nreal avail;
     if (p.loss != 0u) {
-        // rainfall losses (losses.py): the cell's share of the rain; the plain expression below
-        // is kept as it was so a run without losses is computed exactly as before
+        // rainfall losses (losses.py), or a cell partly outside the grid: the cell's share of the
+        // rain; the plain expression below is kept as it was so a run without is as before
         avail = ((ok[c] != 0) ? V[c] : (nreal)0) + src[c]
                 + ((ok[c] != 0) ? cst[C_RAIN] * dt * dx * dx * nf[p.nx * p.ny + c] : (nreal)0);
     } else {
@@ -1207,7 +1208,7 @@ kernel void k_eta_nit(MF_ARGS_NIT) {
     nreal rain = 0;
     if (cst[C_RAIN] > 0) {
         if (p.loss != 0u) {
-            rain = cst[C_RAIN] * dt * dx * dx * nf[p.nx * p.ny + c];   // losses: the cell's share
+            rain = cst[C_RAIN] * dt * dx * dx * nf[p.nx * p.ny + c];   // the cell's share
         } else {
             rain = cst[C_RAIN] * dt * dx * dx;
         }

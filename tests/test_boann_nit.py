@@ -1201,11 +1201,15 @@ def test_nit_mean_bed_leaves_out_what_lies_outside_the_grid():
         shutil.rmtree(d, True)
 
 
+def _run_small(par, **kw):
+    with _Env(DAMSAFETY_MF_OPENMP="0"):                 # a grid this small runs faster on one core
+        return _run(par, **kw)
+
+
 def _end_state(folder, z, sim, precision=None, **kw):
     """The stats, and each coarse cell's level and volume just before the end (from a restart file)."""
     extra = ("subgrid 4", "restartint {:g}".format(0.9 * sim)) + tuple(kw.pop("extra", ()))
-    with _Env(DAMSAFETY_MF_OPENMP="0"):                 # a grid this small runs faster on one core
-        s = _run(_deck(folder, z, 2.0, sim, extra=extra, **kw), precision=precision)
+    s = _run_small(_deck(folder, z, 2.0, sim, extra=extra, **kw), precision=precision)
     with np.load(os.path.join(folder, "results", "run.restart.npz")) as ck:
         shape = (-(-z.shape[0] // 4), -(-z.shape[1] // 4))
         return s, ck["a__eta"].astype(float).reshape(shape), ck["a__V"].astype(float).reshape(shape)
@@ -1256,5 +1260,102 @@ def test_nit_a_channel_half_a_cell_wide_runs_at_its_own_level():
             _s, eta, _V = _end_state(os.path.join(d, str(k)), z, 1500.0, prec, extra=extra, **flow)
             off = np.abs(eta[:, 2] - eta[:, 0])
             assert off.max() < tol, (extra, prec, off.argmax(), off.max())
+    finally:
+        shutil.rmtree(d, True)
+
+
+def _ragged(ny=26, nx=31, seed=9):
+    """A bumpy DEM whose edge runs slantwise across the coarse cells, with a hole in it, and whose size
+    is no whole number of them: the bed, and which pixels are valid."""
+    z = 5.0 + _bumpy(ny, nx, seed=seed, amp=0.4)
+    jj, ii = np.mgrid[0:ny, 0:nx]
+    valid = (ii > 0.45 * jj - 2.0) & ~((abs(jj - 13) < 3) & (abs(ii - 20) < 2))
+    return np.where(valid, z, -9999.0), valid
+
+
+def test_nit_rain_falls_on_the_ground_inside_the_dem_only():
+    """A coarse cell partly outside the DEM (its edge, a hole, the padding to whole cells) took rain on
+    its full area, up to r x r times too much. The rain booked, the rain on the ground and the rain
+    that fell on the DEM's pixels are one volume, in the stats, the .mass file and the depths."""
+    _need_cpu_build()
+    z, valid = _ragged()
+    fell = 0.036 / 3600.0 * 1800.0 * valid.sum() * 4.0          # 36 mm/h for half an hour, 2 m pixels
+    d = tempfile.mkdtemp(prefix="nit_edge_")
+    try:
+        for r in (1, 2, 4, 7):
+            for prec, tol in ((None, 1e-9), ("f32", 2e-5)):
+                f = os.path.join(d, "{}{}".format(r, prec))
+                s = _run_small(_deck(f, z, 2.0, 1800.0, rain="x\n2 seconds\n36 0\n36 3600\n",
+                                     extra=("subgrid {}".format(r), "saveint 1800")), precision=prec)
+                for k in ("rain_m3", "injected_m3", "final_volume_m3"):
+                    assert abs(s[k] / fell - 1.0) < tol, (r, prec, k, s[k], fell)
+                assert abs(s["mass_error_m3"]) < tol * fell, (r, prec, s["mass_error_m3"])
+                log = np.loadtxt(os.path.join(f, "results", "run.mass"), skiprows=1)
+                h = _read_asc(os.path.join(f, "results", "run-0001.wd"))
+                assert abs(log[-1, 11] / fell - 1.0) < 1e-5 + tol, (r, prec, log[-1, 11], fell)
+                assert np.array_equal(np.isfinite(h), valid)
+                assert abs(np.nansum(h) * 4.0 / fell - 1.0) < 5e-3, (r, prec, np.nansum(h) * 4.0, fell)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_losses_and_melt_count_the_ground_inside_the_dem_only():
+    """The same with losses and snowmelt: gross rain, melt, loss and what is left on the ground are all
+    those of the DEM's pixels, and the loss is what the .infil raster says soaked in."""
+    _need_cpu_build()
+    z, valid = _ragged()
+    area = valid.sum() * 4.0
+    fell = 0.036 / 3600.0 * 1800.0 * area
+    d = tempfile.mkdtemp(prefix="nit_edgeloss_")
+    try:
+        for k, extra in enumerate((("losses scs", "cn 80"),
+                                   ("losses greenampt", "ga_ks 5", "ga_psi 100", "ga_dtheta 0.2", "runon"),
+                                   ("losses scs", "cn 80", "snowmelt melt.txt", "swe 1"))):
+            for prec, tol in ((None, 1e-9), ("f32", 2e-5)):
+                f = os.path.join(d, "{}{}".format(k, prec))
+                os.makedirs(f)
+                open(os.path.join(f, "melt.txt"), "w").write("x\n2 seconds\n4 0\n4 3600\n")
+                s = _run_small(_deck(f, z, 2.0, 1800.0, rain="x\n2 seconds\n36 0\n36 3600\n",
+                                     extra=("subgrid 4",) + extra), precision=prec)
+                melt = s.get("melt_m3", 0.0)
+                assert (melt > 0.0) == (k == 2) and abs(melt - (k == 2) * 0.001 * area) < 1e-5 * fell, melt
+                assert abs(s["rain_gross_m3"] / (fell + melt) - 1.0) < 1e-6, (k, prec, s["rain_gross_m3"], fell)
+                soaked = np.nansum(_read_asc(os.path.join(f, "results", "run.infil"))) * 4.0
+                assert 0.1 * fell < s["loss_m3"] and abs(soaked - s["loss_m3"]) < 1e-4 * area, (
+                    k, prec, soaked, s["loss_m3"])
+                left = s["rain_gross_m3"] - s["loss_m3"]
+                assert abs(s["final_volume_m3"] - left) < 1e-6 * fell + tol * fell, (
+                    k, prec, s["final_volume_m3"], left)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_kernel_equals_the_float64_reference_on_a_ragged_edge():
+    """The rain, the limiter and the mean bed of cells partly outside the grid: the same in the compiled
+    kernel as in the float64 reference, step for step, with a FREE edge that drains thin sheets."""
+    _need_cpu_build()
+    en, nb, nr, _nt = _mods()
+    z, valid = _ragged()
+    z = np.where(valid, z - 0.05 * np.arange(z.shape[1])[None, :], z)
+    d = tempfile.mkdtemp(prefix="nit_edgeref_")
+    try:
+        for k, extra in enumerate(((), ("nitfloor 1",), ("facerule subedge",))):
+            deck = en.Deck(_deck(os.path.join(d, str(k)), z, 2.0, 900.0, bci="E -1e9 1e9 FREE\n",
+                                 rain="x\n3 seconds\n90 0\n90 300\n0 400\n", extra=("subgrid 4",) + extra))
+            with _Env(DAMSAFETY_MF_OPENMP="0"):
+                m = en.Model(deck, nb.make_backend("cpu"))
+            ref = nr.Model(m.t, m.ok, m.ncell, series=deck.series, ekind=m.ekind, elev=m.elev,
+                           rain=deck.series[deck.rain_index], face_rule=deck.rule, cfl=deck.cfl,
+                           dt_max=deck.dt_max, depth_floor=deck.depth_floor)
+            t, vin = 0.0, 0.0
+            for _ in range(250):
+                out = m.batch(t, 900.0, 1)
+                _ref_step(ref, m, nb.C)
+                t, vin = out["t"], vin + out["vrain"]
+            eta = m.a["eta"].reshape(m.nyc, m.nxc)
+            assert ref.vol_out > 1.0 and np.abs(eta - ref.eta).max() < 1e-10, (extra, ref.vol_out,
+                                                                                np.abs(eta - ref.eta).max())
+            assert abs(vin - ref.vol_rain) < 1e-9 * vin, (extra, vin, ref.vol_rain)
+            assert abs(vin / (0.09 / 3600.0 * 350.0 * valid.sum() * 4.0) - 1.0) < 1e-9, (extra, vin)
     finally:
         shutil.rmtree(d, True)

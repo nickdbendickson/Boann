@@ -414,7 +414,7 @@ class Model:
         for k, (j, i, kind, si, _v) in enumerate(self.points):
             if kind == "QVAR":
                 src[j, i] += max(samp[si], 0.0) * dx * dt
-        avail = avail + src + np.where(ok, rain_rate * dt * dx * dx, 0.0)
+        avail = avail + src + np.where(ok, rain_rate * dt * dx * dx * t.share, 0.0)
         out = (np.maximum(qx[:, 1:], 0.0) + np.maximum(-qx[:, :-1], 0.0)
                + np.maximum(qy[1:, :], 0.0) + np.maximum(-qy[:-1, :], 0.0)) * dt * dx
         lim = np.ones((ny, nx))
@@ -448,9 +448,9 @@ class Model:
                 add = -V[j, i] if V[j, i] > 0.0 else 0.0
             V[j, i] += add
             self.vol_in += add
-        # 8. rainfall
+        # 8. rainfall, on the cell's ground inside the grid
         if rain_rate > 0.0:
-            r = np.where(ok, rain_rate * dt * dx * dx, 0.0)
+            r = np.where(ok, rain_rate * dt * dx * dx * t.share, 0.0)
             V = V + r
             self.vol_rain += float(r.sum())
             self.vol_in += float(r.sum())

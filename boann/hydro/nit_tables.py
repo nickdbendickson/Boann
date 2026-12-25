@@ -203,6 +203,8 @@ class Tables:
     zbed   (nyc, nxc)    lowest fine bed, s[..., 0]
     zmean  (nyc, nxc)    mean fine bed, of the pixels inside the grid
     wall   the level of the pixels outside it (valid False: no-data, padding), inf when there are none
+    share  (nyc, nxc)    the share of the cell's plan area inside it, which is what the rain falls on
+           (1 in a cell with no pixel inside, which takes none)
     sx, sy               face sills (face_sills), crests applied
     cx, cy               conveyance ladders of the faces (conv_ladders), or None (off)
     rank   (nyf, nxf)    each fine pixel's place in its cell's sorted list (for per-pixel arrival)
@@ -228,6 +230,7 @@ class Tables:
         self.zbed = self.s[..., 0].copy()
         self.zmean = self.s.mean(axis=-1)
         self.wall = np.inf
+        self.share = np.ones(self.zmean.shape)
         if valid is not None and not np.all(valid):
             # the walls of the pixels outside the grid are no ground: with them a flat bed at 100 m
             # and one pixel in four outside had its mean at 350 m
@@ -236,6 +239,7 @@ class Tables:
             n = inside.sum(axis=-1)
             part = (n > 0) & (n < self.m)
             self.zmean[part] = np.where(inside, self.s, 0.0).sum(axis=-1)[part] / n[part]
+            self.share[part] = n[part] / float(self.m)
         rank = np.empty_like(order)
         np.put_along_axis(rank, order, np.arange(self.m)[None, None, :], axis=-1)
         self.rank = (rank.reshape(self.nyc, self.nxc, self.r, self.r).transpose(0, 2, 1, 3)

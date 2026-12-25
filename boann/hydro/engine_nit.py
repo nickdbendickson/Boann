@@ -44,6 +44,7 @@ Spec gaps decided here (reported to the spec owner; see also nit_ref.py):
   * A start-depth grid (fine) is placed as volume: V0 = a_f x the sum of its fine depths per cell.
   * The fine grid is padded to a whole number of coarse cells with walls (no storage); an edge in
     the padding takes its sills from the deck's last real row / column.
+  * Rain falls on a coarse cell's valid pixels only: padding and no-data take none.
 """
 import math
 import os
@@ -544,10 +545,13 @@ class Model:
         n_values = sum(len(s[0]) for s in d.series)
         real = self.real = nb.real_dtype(bk)
         self.loss = d.losses is not None and d.rain_index is not None
+        # the kernels read a share of the rain per cell with losses, or where a coarse cell lies partly
+        # outside the grid (no-data, padding): no rain falls there
+        share = self.loss or (d.rain_index is not None and bool((t.share < 1.0).any()))
         a = self.a = bk.allocate(nb.layout(nyc, nxc, r, len(points) + n_cp, len(d.series),
                                            n_values + cblock.size + bblock.size + sblock.size,
                                            real=real,
-                                           loss=self.loss, nlev=d.conv_levels,
+                                           loss=share, nlev=d.conv_levels,
                                            rain=d.rain_index is not None))
         a["s"][:] = t.s.reshape(-1)
         if d.conv_levels:          # each face: its r sills, then its ladder (kernels_nit.metal)
@@ -558,8 +562,8 @@ class Model:
             a["sy"][:] = t.sy.reshape(-1)
         a["zb"][:] = np.stack([t.zbed, t.zmean], axis=-1).reshape(-1)
         a["nf"][:nyc * nxc] = np.where(ok, ncell, 0.0).reshape(-1)
-        if self.loss:
-            a["nf"][nyc * nxc:] = 1.0
+        if share:
+            a["nf"][nyc * nxc:] = t.share.reshape(-1)
         a["V"][:] = V0.reshape(-1)
         a["eta"][:] = eta0.reshape(-1)
         a["ok"][:] = ok.reshape(-1).astype(np.uint8)
@@ -618,7 +622,7 @@ class Model:
         p.nlev, p.sw = d.conv_levels, nb.face_words(r, d.conv_levels)
         p.n_p, p.n_series = len(points) + n_cp, len(d.series)
         p.rain1 = 0 if d.rain_index is None else d.rain_index + 1
-        p.loss = 1 if self.loss else 0
+        p.loss = 1 if share else 0
         p.rule = nref.RULE_CODE[d.rule]
         p.gate = 1 if d.slope_gate is not None else 0
         p.theta = 1 if d.theta_min > 0.0 else 0
@@ -706,8 +710,8 @@ class Model:
 
     def set_rain_factor(self, f_fine):
         """The coarse cells' shares of the rain (losses.py) from the fine cells' factors: the mean
-        over each block's valid fine cells. Returns the coarse factors."""
-        fc = losses.block_mean(f_fine, self.d.valid, self.r, (self.nyc, self.nxc))
+        over each block's valid fine cells, times their share of the block. Returns the shares."""
+        fc = losses.block_mean(f_fine, self.d.valid, self.r, (self.nyc, self.nxc)) * self.t.share
         n = self.nyc * self.nxc
         self.a["nf"][n:2 * n] = fc.reshape(-1)
         return fc
@@ -875,7 +879,7 @@ def _run(d, bk, progress, cancel, say):
         vol0 = m.volume()
         tot = {"vin": 0.0, "vout": 0.0, "vrain": 0.0, "clip": 0.0}
         lo = d.losses
-        loss_plan = {"t_next": 0.0, "fc": None, "ncoarse": float(m.ok.sum()), "wc": None}
+        loss_plan = {"t_next": 0.0, "fc": None, "ncoarse": float(m.t.share[m.ok].sum()), "wc": None}
         if lo is not None:
             tot.update(rain_gross=0.0, loss=0.0, melt=0.0, runon=0.0, ret=0.0)
             say("losses: {} (factors every {:g} s{}{}{})".format(
@@ -1047,13 +1051,13 @@ def _run(d, bk, progress, cancel, say):
                 for k in ("vin", "vout", "vrain", "clip"):
                     tot[k] += out[k]
                 if lo is not None and m.loss:
-                    # the kernels added raind (m) x each coarse cell's factor x its area; the
-                    # water on the ground is the same with each coarse cell's mean of w
+                    # the kernels added raind (m) x each coarse cell's factor x its area inside the
+                    # grid; the water on the ground is the same with each coarse cell's mean of w
                     _g, _n, mel = lo.commit(out["raind"])
                     if lo.melt is None:
                         gross = out["raind"] * dxc * dxc * loss_plan["ncoarse"]
                     else:
-                        wc = losses.block_mean(lo.w, d.valid, r, (nyc, nxc))
+                        wc = losses.block_mean(lo.w, d.valid, r, (nyc, nxc)) * m.t.share
                         gross = out["raind"] * dxc * dxc * float(wc[m.ok].sum())
                     tot["rain_gross"] += gross
                     tot["loss"] += gross - out["vrain"]

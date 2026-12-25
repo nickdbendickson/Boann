@@ -1588,6 +1588,8 @@ DEM cells.
 
 - **Volume tables.** A cell's volume is `a_f sum max(eta - s_k, 0)` over its sorted fine beds; the
   level is the exact inverse (no fit), so a lake at rest stays at rest bit for bit in float64.
+  Where the DEM has no data, or ends short of a whole coarse cell, the cell holds no water and takes
+  no rain on that part of it.
 - **Faces.** Each of a face's r sub-edges has a sill, the higher of the two pixels across it. The
   face level is the higher cell level, lowered on a slope by half the upstream cell's mean-bed fall
   (`facerule slope`, default; `facerule subedge` = no drop; the mean is of the cell's pixels inside
