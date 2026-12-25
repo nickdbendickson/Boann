@@ -60,7 +60,8 @@ from . import qtmesh
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing on a quadtree (HLLC finite volume, block quadtree)"
-VERSION = "0.9.0"    # 0.9.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.
+VERSION = "0.9.1"   # 0.9.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell; on a FREE edge whose ground falls outward, the outflow speed there too.
+# was: VERSION = "0.9.0"    # 0.9.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.
 # was: VERSION = "0.8.1"     # 0.8.1 (Boann 14.14.1): reports runon_subgrid (see engine_accq 1.4.1) and initial_volume_m3, so post_run never has to infer the starting volume from the first .mass row; no computed result moves. 0.8.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 0.7.0 (Boann 14.0.0): the uniform FV1's FREE edge (results move at FREE edges). 0.6.0 (Boann 13.9.0): bridges. 0.5.0 (Boann 13.8.0): rainfall losses. 0.4.0 (Boann 13.7.0): dry-tile skip. 0.3.0 (Boann 13.6.0): in-terrain breach. 0.2.0 (Boann 12.4.0): culvert links. 0.1.0 (Boann 12.1.0): first quadtree FV1 (CPU, Metal, OpenCL)
 G = bl.G
 DRY_M = bl.DRY_M

@@ -84,7 +84,7 @@ document is the place that does.
   `begins_s` holds no samples from before that time (s): the run was resumed there and had not been
   asked for them before. `warnings` says so in every later session.
 - Time series on FV1, FV2, DG2, `fvq` and `subfv` are read once per solver step, which on dry ground is
-  `initial_tstep` long (shorter on FV2 and DG2 where a point inflow enters it): one-minute rain data
+  `initial_tstep` long (shorter where a point inflow enters it): one-minute rain data
   with `initial_tstep` 60 can lose 4 % of a short storm.
   Their stats say what was taken: `series_m3` holds, for `rain` and `inflow` (absent with
   water-level edges), the volume taken, the series' exact integral, and that integral without regard to
