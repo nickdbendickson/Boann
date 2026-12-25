@@ -35,7 +35,8 @@ Boann 13.4.0, breach ensembles (a case with a reservoirfile, reservoir.py):
 
 No member runs until every member can (check_members): a drawn value outside the range Boann takes,
 a curve number of 103 from cn=lognormal:90,0.06 say, stops the ensemble at once, naming the members,
-the key, the value and the range. Nothing is clipped to its range.
+the key, the value and the range. Nothing is clipped to its range. The members run in order, so a later
+one may start from an earlier one's result: that file is read when its turn comes.
 """
 import csv
 import importlib
@@ -44,11 +45,13 @@ import json
 import math
 import os
 import re
+import tempfile
+import time
 import warnings
 
 import numpy as np
 
-from . import deckwords, outputs, roughness
+from . import deckio, deckwords, outputs, precision as pr, roughness
 from .hazard import arr_classes
 from .deckio import NODATA, read_par, read_bdy, _read_asc, _write_asc
 
@@ -339,15 +342,16 @@ def _held(members, solver, leave=()):
     return out
 
 
-def _would_run(path, member, solver):
+def _would_run(path, member, solver, precision=None):
     """Read a member's deck and its files as its run will, up to the first step, and raise what the
     run would stop with. The solver's own reader judges, so a value it has no use for stops nothing
     and one it lays on a grid (the ga_ks of a ga_ksfile's no-data cells) is judged where it counts."""
-    from . import cli, deckio, fvdeck, reservoir
+    from . import cli, fvdeck, reservoir
     par, wd = read_par(path), os.path.dirname(path)
     why = deckwords.refusal(par)
     if why:
         raise EnsembleError(why)
+    pr.wanted(precision, par)
     deckio.enforce_si({k: v for k, v in par.items() if k != "reservoirfile"}, wd)
     if par.get("reservoirfile"):
         res = reservoir.load(_abs(wd, par["reservoirfile"]))
@@ -371,28 +375,95 @@ def _would_run(path, member, solver):
         qtbuild.options(d)
 
 
-def check_members(members, cases, solver, leave=()):
+def _plain(text, path):
+    """What a run of the deck at path stops with, less its paths: a file the deck names goes by its deck
+    word, so two members' words for one fault are the same, and a key is not found in a folder's name."""
+    try:
+        par = read_par(path)
+    except ValueError:
+        par = {}
+    text, wd = text.replace("\\\\", "\\"), os.path.dirname(path)     # an OSError doubles them
+    for k in FILE_KEYS:
+        if par.get(k) not in (None, True, ""):
+            p = _abs(wd, par[k])
+            text = re.sub(r"(?<![A-Za-z0-9_]){}(?![A-Za-z0-9_])".format(re.escape(os.path.basename(p))),
+                          lambda _m: "<{}>".format(k), text.replace(p, "<{}>".format(k)))
+    return text.replace(wd, "<folder>")
+
+
+def _case_stop(case, base, solver, precision):
+    """(message, _plain of it) of what stops the case with nothing replaced; None: it runs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = write_member(case, {"name": "case"}, tmp, base=base)
+        try:
+            _would_run(path, {}, solver, precision)
+        except (RuntimeError, ValueError, OSError) as e:
+            return str(e), _plain(str(e), path)
+
+
+def _from_earlier(path, out_dir, earlier):
+    """The deck words of the member's deck at path whose file lies in the results folder of a member
+    that runs before it (names in earlier): there is no such file yet, or it is an older run's."""
+    top, wd, out = os.path.normcase(os.path.realpath(out_dir)), os.path.dirname(path), []
+    for k, v in read_par(path).items():
+        if k in FILE_KEYS and v is not True:
+            p = os.path.normcase(os.path.realpath(_abs(wd, v)))
+            if p.startswith(top + os.sep):
+                part = p[len(top) + 1:].split(os.sep)
+                if len(part) > 2 and part[0] in earlier and part[1] == "results":
+                    out.append(k)
+    return out
+
+
+def check_members(members, cases, solver, leave=(), case=None, base=None, precision=None,
+                  say=lambda m: None):
     """Stop before the first run when a member cannot run (its deck in cases; None before the decks are
     written, for what no solver would refuse). A solver stops on such a value too, but only when that
-    member's turn comes: a curve number of 103 drawn for the last of 20 members threw 19 runs away."""
-    bad = []
+    member's turn comes: a curve number of 103 drawn for the last of 20 members threw 19 runs away.
+    A start file that an earlier member is still to write is left out of the check."""
+    bad, judged, told, earlier = [], 0, time.monotonic(), set()
     for i, m in enumerate(members):
         if cases is None:
             found = _outside(m, leave)
             if found:
-                bad.append((m, [k for k, _w in found], "; ".join(w for _k, w in found)))
+                bad.append((m, [k for k, _w in found], "; ".join(w for _k, w in found), None))
             continue
+        if time.monotonic() - told > 30.0:
+            told = time.monotonic()
+            say("  {} of {} members' decks checked".format(i, len(members)))
+        path = cases[i]
+        later = _from_earlier(path, os.path.dirname(os.path.dirname(path)), earlier)
+        earlier.add(os.path.normcase(m["name"]))
+        if set(later) - {"startfile"}:
+            continue                                        # nothing to judge the rest by
+        judged += 1
         try:
-            with warnings.catch_warnings():
+            with warnings.catch_warnings(), tempfile.TemporaryDirectory() as tmp:
                 warnings.simplefilter("ignore")             # the run gives them
-                _would_run(cases[i], m, solver)
+                if later:
+                    with open(path, "rb") as f:
+                        keep = [ln for ln in f if ln.split()[0].lower() != b"startfile"]
+                    path = os.path.join(tmp, "member.par")
+                    with open(path, "wb") as f:
+                        f.writelines(keep)
+                _would_run(path, m, solver, precision)
         except (RuntimeError, ValueError, OSError) as e:
-            keys = [k for k in m if k != "name" and k not in leave]
-            named = [k for k in keys if re.search(r"(?<![A-Za-z0-9_]){}(?![A-Za-z0-9_])".format(
-                re.escape(RES_KEYS[k][1] if k in RES_KEYS else k)), str(e))]
-            bad.append((m, named or keys, str(e)))
+            plain = _plain(str(e), cases[i])
+            bad.append((m, [k for k in m if k != "name" and k not in leave and re.search(
+                r"(?<![A-Za-z0-9_]){}(?![A-Za-z0-9_])".format(
+                    re.escape(RES_KEYS[k][1] if k in RES_KEYS else k)), plain)], str(e), plain))
     if not bad:
         return
+    if cases is not None and len(bad) == judged:
+        # no member can run: is it what they change, or the case?
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            own = _case_stop(case, base, solver, precision)
+        if own and (not any(named for _m, named, _w, _p in bad) or all(b[3] == own[1] for b in bad) or
+                    any(b[3] == own[1] and not b[1] for b in bad)):
+            raise EnsembleError("the case itself cannot run: {}. No member has been run".format(
+                (own[0] if any(b[3] == own[1] for b in bad) else bad[0][2]).rstrip(". ")))
+    bad = [(m, named or [k for k in m if k != "name" and k not in leave], w) for m, named, w, _p in bad]
 
     def has(m, keys):
         return "{} ({})".format(m["name"], ", ".join("{} {}".format(k, m[k]) for k in keys[:6])) \
@@ -484,11 +555,15 @@ def write_member(case, member, folder, leave=(), base=None):
         if not bci or not bdy:
             raise EnsembleError("qscale needs a bcifile with QVAR points and a bdyfile")
         qvar = set()
-        with open(_abs(folder, bci), encoding="utf-8") as f:
+        with open(_abs(folder, bci), encoding="utf-8-sig") as f:       # -sig: NIT drops the mark too
             for line in f:
                 p = line.split()
                 if len(p) >= 5 and p[0].upper() == "P" and p[3].upper() == "QVAR":
                     qvar.add(p[4])
+        if not qvar:
+            raise EnsembleError("member {}: qscale {:g} scales nothing: {} has no point inflow "
+                                "('P <x> <y> QVAR <series>'). Leave qscale out".format(
+                                    member.get("name"), qs, _abs(folder, bci)))
         series = read_bdy(_abs(folder, bdy))
         out = os.path.join(folder, "member.bdy")
         with open(out, "w", encoding="utf-8") as f:
@@ -641,9 +716,12 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     valid = None
     dropped, said = [], []
     # all before the first run: a value that stops one stops the ensemble now, not hours later
+    if ours:
+        say("checking the decks of {} member(s) before the first run".format(len(members)))
     cases = [write_member(case, m, os.path.join(out_dir, m["name"]), leave, base) for m in members]
     if ours:
-        check_members(members, cases, cli.solver_key(solver), leave)
+        with deckio.grids_kept():
+            check_members(members, cases, cli.solver_key(solver), leave, case, base, precision, say)
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
         p = cases[k]

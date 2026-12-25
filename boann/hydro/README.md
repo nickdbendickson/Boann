@@ -405,7 +405,10 @@ Before the first member runs, every member's deck and files are read as its run 
 outside the range a run takes (a curve number of 103 drawn from `cn=lognormal:90,0.06`, a soil value that a
 grid's no-data cells take, a reservoir start level below its storage table) stops the ensemble there, with
 the members, the key, the value and the range. Nothing is clipped to its range: draw such a key from
-`tri` or `uniform`. A `cfl` above 0.7 on ACC, `accq` or NIT, which run it as 0.7, is named in a warning.
+`tri` or `uniform`. When the case cannot run whatever the members change, the ensemble says only why. The
+members run in order, so a later one may start from an earlier one's result (`startfile` with the full path
+of `<out>/<name>/results/run.max`): that file is read when its turn comes. A `cfl` above 0.7 on ACC, `accq`
+or NIT, which run it as 0.7, is named in a warning.
 
 Every ensemble now also writes `ensemble_hazard_ge_H3 / H4 / H5 / H6.tif`, the share of members
 whose ARR 2019 hazard class reaches that class, and `ensemble_hazard_max.tif`, the highest class

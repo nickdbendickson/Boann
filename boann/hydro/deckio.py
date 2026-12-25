@@ -1,5 +1,6 @@
 """Readers and writers of the .par deck (with its .dem.asc / .bci / .bdy / .n / .start / .gauge
 files) and of the ESRI ASCII result grids, for every Boann solver."""
+import contextlib
 import os
 import warnings
 
@@ -42,7 +43,36 @@ def _load(what, reader, path, *args):
                           "again".format(what, os.path.basename(path), detail[:200])) from None
 
 
+_KEPT = None                        # the grids read so far, inside grids_kept
+KEPT_BYTES = 1 << 30
+
+
+@contextlib.contextmanager
+def grids_kept():
+    """Inside it _read_asc reads an unchanged file once: `boann ensemble` judges every member's deck
+    before the first run, and most of them name the same grids. At most KEPT_BYTES are held, the
+    grids used last."""
+    global _KEPT
+    was, _KEPT = _KEPT, {}
+    try:
+        yield
+    finally:
+        _KEPT = was
+
+
 def _read_asc(path, shape=None):
+    if _KEPT is None or not os.path.isfile(path):
+        return _parse_asc(path, shape)
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns, shape and tuple(shape))
+    got = _KEPT.pop(key, None) or _parse_asc(path, shape)
+    _KEPT[key] = got                                        # the newest last
+    while sum(g[0].nbytes for g in _KEPT.values()) > KEPT_BYTES:
+        del _KEPT[next(iter(_KEPT))]
+    return (got[0].copy(),) + got[1:]
+
+
+def _parse_asc(path, shape):
     hdr = {}
     with open(path) as f:
         for _ in range(6):
