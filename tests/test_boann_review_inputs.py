@@ -15,7 +15,7 @@ import tempfile
 
 import numpy as np
 
-from boann.hydro import cli, engine as mfe, engine_nit, ensemble, tomldeck
+from boann.hydro import cli, deckwords, engine as mfe, engine_nit, ensemble, fvdeck, losses, tomldeck
 from boann.hydro.cases import valley_deck, write_asc
 from boann.hydro.deckio import read_par
 from common import need_cpu_build
@@ -214,6 +214,46 @@ def test_boann_review_toml_nit_flags_at_zero_run_as_no_flags():
         for ext in ("max", "mass"):
             assert filecmp.cmp(os.path.join(tmp, "plain", "run." + ext),
                                os.path.join(tmp, "zero", "run." + ext), shallow=False), ext
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_toml_false_turns_off_what_is_on_by_default():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+
+        def deck(name, words):
+            toml = os.path.join(tmp, name + ".toml")
+            with open(toml, "w") as f:
+                f.write(TOML.format(name, words).replace('"nit"', '"dg2"'))
+            return tomldeck.par_for_run(toml)[0]
+
+        def run(name, words):
+            par = deck(name, words)
+            cli.run(par, solver="dg2", backend="cpu", quiet=True)
+            with open(os.path.join(tmp, name, "run.max"), "rb") as f:
+                return f.read()
+        raw, held = run("raw", "nolimitslopes = true"), run("held", "")
+        assert raw != held
+        assert run("off", "limitslopes = false") == raw, "limitslopes = false left the limiter on"
+        assert run("on", "limitslopes = true") == held
+        for off in ("false", "0", "0.0", '"0"', '"off"'):
+            assert fvdeck.Deck(deck("w", "limitslopes = " + off)).dg2_limiter is False, off
+            assert fvdeck.Deck(deck("w", "nolimitslopes = " + off)).dg2_limiter is True, off
+        for on in ("true", "1", '"on"'):
+            assert fvdeck.Deck(deck("w", "limitslopes = " + on)).dg2_limiter is True, on
+        with open(deck("w", "culvert_relax = false\nculvert_sense = false\nqt_dryskip = false\n"
+                            "nitcrests = false")) as f:
+            lines = f.read().split("\n")
+        for line in ("culvert_relax 0", "culvert_sense 0", "qt_dryskip 0", "nitcrests 0"):
+            assert line in lines, (line, lines)
+        # a .par's limitslopes is another program's word, whose value Boann does not read
+        for v, n in (("0", 1), ("off", 1), (True, 0), ("1", 0)):
+            for solver in ("dg2", "fv"):
+                w = [x for x in deckwords.unread({"limitslopes": v}, solver) if "nolimitslopes" in x]
+                assert len(w) == (n if solver == "dg2" else 0), (v, solver, w)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
