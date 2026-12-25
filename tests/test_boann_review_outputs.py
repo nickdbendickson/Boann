@@ -10,7 +10,9 @@
   metres, and is written back in feet; one in degrees is refused; one in metres is untouched.
 - its second round: heights of an unstated unit in a foot CRS pass the limits both ways, with a warning;
   the output's band names its unit, so conditioning it again gives the same; a unit text with a datum in
-  it is read; a freeze raster is compared by its horizontal system."""
+  it is read; a freeze raster is compared by its horizontal system.
+- its third: a vertical system that a GeoTIFF would misstate is left out; a freeze raster a metre off by
+  the datum's realisation is taken, with a warning; `boann prep` reads and keeps the height unit too."""
 import contextlib
 import io
 import json
@@ -592,3 +594,90 @@ def test_boann_condition_compares_a_freeze_raster_by_its_horizontal_system():
                 text=True, env=dict(os.environ, OGR_USE_EXCEPTIONS=mode, OSR_USE_EXCEPTIONS=mode),
                 cwd=os.path.abspath(os.path.join(os.path.dirname(C.__file__), "..", "..")))
             assert r.stdout.strip() == "alike" and "ERROR" not in r.stderr, (r.stdout, r.stderr[-800:])
+
+
+def test_boann_condition_output_keeps_a_foot_height_unit_whose_system_has_no_epsg_codes():
+    """GDAL wrote such a vertical system into the GeoTIFF as one in metres. The heights stayed in feet,
+    so a second pass read them as metres and carved a 0.25 m fill (0.82 ft) that the first had left; with
+    the unit called Foot_US the output was refused as one that contradicts itself."""
+    import re
+    from osgeo import gdal, osr
+    from boann.grid import condition as C
+    s = osr.SpatialReference()
+    s.SetFromUserInput("EPSG:26914+6360")
+    bare = re.sub(r',AUTHORITY\["[^"]*","[^"]*"\]', "", s.ExportToWkt())
+    assert "AUTHORITY" not in bare and "US survey foot" in bare
+    other = bare.replace('UNIT["US survey foot"', 'UNIT["Foot_US"')
+    with _folder() as p:
+        for wkt in (bare, other):
+            for fill, carved in ((0.25, 0), (4.0, 1)):
+                write_asc(p("x.asc"), _valley(fill) / FT, X0, Y0 - NY * DX, DX, fmt="%.4f")
+                with open(p("x.prj"), "w") as f:
+                    f.write(wkt)
+                lines = []
+                one = C.condition_file(p("x.asc"), p("o1.tif"), backend="cpu", log=lines.append)
+                assert one["carved"] == carved and abs(one["dem_z_unit_m"] - FT) < 1e-5, (fill, one)
+                two = C.condition_file(p("o1.tif"), p("o2.tif"), backend="cpu")
+                assert two["carved"] == 0 and abs(two.get("dem_z_unit_m", 1.0) - FT) < 1e-5, (
+                    "the output of a DEM in feet reads as {} m a unit, and {} carved".format(
+                        two.get("dem_z_unit_m", 1.0), two["carved"]))
+                assert np.array_equal(_read(p("o1.tif")), _read(p("o2.tif")))
+                t = gdal.Open(p("o1.tif"))
+                assert t.GetRasterBand(1).GetUnitType() == "US survey foot"
+                assert osr.SpatialReference(t.GetProjection()).GetName() == "NAD83 / UTM zone 14N"
+                t = None
+                said = [w for w in lines if "WARNING" in w and "no EPSG codes" in w]
+                with open(p("o1.tif.json")) as f:
+                    js = json.load(f)
+                assert len(said) == 1 and "o1.tif" in said[0] and "US survey foot" in said[0], lines
+                assert any("no EPSG codes" in w for w in js["warnings"]), js
+
+
+def test_boann_condition_takes_a_freeze_raster_in_another_realisation_of_the_datum():
+    """NAD83 and NAD83(HARN) are about a metre apart without the HARN grid files: the raster froze the
+    crest until it was refused as 'somewhere else'. The offset is said; one of 2 m or a cell is refused."""
+    from osgeo import osr
+    from boann.grid import condition as C
+    with _folder() as p:
+        z = _valley()
+        crest = np.zeros((NY, NX))
+        crest[:, ROAD] = 1.0
+        wgt = (550000.0, DX, 0.0, 5200000.0, 0.0, -DX)
+        cgt = (6000000.0, DX / FT, 0.0, 2100000.0, 0.0, -DX / FT)
+        for dem, frz, gt, a in ((26910, 3740, wgt, z), ("EPSG:2227+6360", 2872, cgt, z / FT)):
+            lines = []
+            info = C.condition_file(_tif(p("dem.tif"), a, gt, dem), p("out.tif"), backend="cpu",
+                                    freeze_path=_tif(p("f.tif"), crest, gt, frz),
+                                    acknowledge="a test", log=lines.append)
+            assert info["refused_freeze"] == 1 and info["carved"] == 0, (dem, frz, info)
+            said = [s for s in lines if "WARNING" in s and "f.tif" in s]
+            assert len(said) <= 1, lines            # none when PROJ has the grid files
+            assert not said or ("HARN" in said[0] and " m from where" in said[0]), said
+    # the sizes, whatever PROJ has: a transformation of a known offset
+    real = C._same_place
+    say = []
+    try:
+        for off, cell, ok in ((1.28, 10.0, True), (1.28, 1.0, False), (2.5, 10.0, False),
+                              (1.99, 2.0, True), (float("inf"), 10.0, False),
+                              (float("nan"), 10.0, False)):
+            def fake(a, b, points, near, shifts=None):
+                if shifts is not None:
+                    shifts.extend([(0.0, off)] * len(points))
+                return "elsewhere"
+            C._same_place = fake
+            gt = (X0, cell, 0.0, Y0, 0.0, -cell)
+            w = []
+            for c in ("EPSG:26914", "EPSG:3745"):
+                s = osr.SpatialReference()
+                s.SetFromUserInput(c)
+                w.append(s.ExportToWkt())
+            args = ("f.tif", (4, 5), gt, w[1], "dem.tif", (4, 5), gt, w[0], say.append)
+            del say[:]
+            if ok:
+                C._check_freeze_grid(*args)
+                assert len(say) == 1 and "{:.3f}".format(off) in say[0], (off, cell, say)
+            else:
+                _refused(("f.tif", "somewhere else on the DEM"), C._check_freeze_grid, *args)
+                assert not say, say
+    finally:
+        C._same_place = real

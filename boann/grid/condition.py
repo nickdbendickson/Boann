@@ -34,6 +34,7 @@ of a carved class both as metres and as feet, the shallower one. That is warned 
 system is taken to be in metres.
 """
 import json
+import math
 import os
 import re
 import time
@@ -162,17 +163,19 @@ def _near(a, b):
     return abs(a - b) < 1e-5               # the US survey foot is a foot
 
 
-def _z_unit(path, wkt, flag=None):
+def _z_unit(path, wkt, flag=None, opt="--z-unit", out="The conditioned DEM"):
     """The unit of the DEM's elevations: (metres per unit, the text the output's band is to carry or
     "", whether anything stated it, the output's coordinate system, warnings). `flag` ("ft" or "m")
     when given, else what the DEM says of them: its band's unit, its vertical CRS'. When neither
     names one they are metres, except in a foot CRS, where nobody knows: the metres per unit is None.
-    ValueError when the DEM names a unit that is neither, or two."""
+    ValueError when the DEM names a unit that is neither, or two. The messages name the option `opt` and
+    the file `out` the coordinate system is for (None: none is written)."""
     if flag not in (None, "ft", "m"):
         raise ValueError("z_unit must be 'ft' or 'm', not {!r}".format(flag))
     from . import gdalsafe as GS
     _g, _o, osr = _gdal()
-    ask = "; say which its elevations are in with z_unit (--z-unit ft or --z-unit m)"
+    arg = opt.lstrip("-").replace("-", "_")
+    ask = "; say which its elevations are in with {1} ({0} ft or {0} m)".format(opt, arg)
     said, h, band, vert, warn = [], 1.0, None, None, []
     ds = GS.open_raster(path)
     name = (GS.band(ds, path).GetUnitType() or "").strip()
@@ -208,8 +211,8 @@ def _z_unit(path, wkt, flag=None):
             return None, name, False, wkt, warn
         if name:
             warn.append("{}: its elevation unit is {!r}, which names neither metres nor feet: its "
-                        "elevations are taken to be in metres. If they are in feet pass --z-unit ft "
-                        "(z_unit)".format(path, name))
+                        "elevations are taken to be in metres. If they are in feet pass {} ft "
+                        "({})".format(path, name, opt, arg))
         return 1.0, name, False, wkt, warn
     if band is None or not _near(band, z_m):
         name = "metre" if _near(z_m, 1.0) else "foot" if z_m == FT else "US survey foot"
@@ -218,24 +221,30 @@ def _z_unit(path, wkt, flag=None):
         gone = s.GetAttrValue("VERT_CS")
         _strip_vertical(s)
         wkt = s.ExportToWkt()
-        warn.append("{}: {}, but --z-unit (z_unit) says {}, which is what is used. The conditioned DEM "
-                    "is written without that vertical coordinate system ({}), and its band says {}"
-                    .format(path, said[-1][1], flag, gone, name))
+        warn.append("{}: {}, but {} ({}) says {}, which is what is used{}".format(
+            path, said[-1][1], opt, arg, flag, "" if out is None else
+            ". {} is written without that vertical coordinate system ({}), and its band says {}".format(
+                out, gone, name)))
     return z_m, name, True, wkt, warn
 
 
 # the most a freeze raster may lie off the DEM's grid, in cells: rounded header numbers, not a shift
 FREEZE_OFF_CELLS = 0.1
+# and the most a transformation between two coordinate systems may move one whose corners match, with a
+# warning: two realisations of a datum (NAD83 and NAD83(HARN)), of which GDAL may lack the grid files.
+# It must be under a cell too
+FREEZE_NEAR_M = 2.0
 
 
 _NO_DATUM_RE = re.compile(r"unknown|unnamed|undefined|not[ _]specified", re.I)
 
 
-def _same_place(a, b, points, near):
+def _same_place(a, b, points, near, shifts=None):
     """Whether the coordinates `points` of the CRS `a` (WKT) are the same places in `b`, to `near`
-    units: "same" for one system under two names, or two a hair apart (NAD83 and its realisations);
+    units: "same" for one system under two names, or two a hair apart (NAD83 and WGS 84);
     "elsewhere"; "alike" when one names no datum and they agree but for that; "unknown" when GDAL
-    knows no transformation between them better than a guess. Heights have no part in it."""
+    knows no transformation between them better than a guess. Heights have no part in it. A list
+    `shifts` is given how far such a transformation moves each point, (x, y)."""
     from . import gdalsafe as GS
     gdal, _o, osr = _gdal()
     sa, sb = osr.SpatialReference(), osr.SpatialReference()
@@ -250,11 +259,13 @@ def _same_place(a, b, points, near):
         opts = osr.CoordinateTransformationOptions()
         opts.SetBallparkAllowed(guess)
         tr = GS.call("comparing", osr.CreateCoordinateTransformation, sa, sb, opts)
+        by = []
         for x, y in points:
             u, v = GS.call("comparing", tr.TransformPoint, float(x), float(y))[:2]
-            if not (abs(u - x) <= near and abs(v - y) <= near):         # True for inf and NaN
-                return True
-        return False
+            by.append((u - x, v - y))
+        if shifts is not None and not guess:
+            shifts.extend(by)
+        return not all(abs(u) <= near and abs(v) <= near for u, v in by)    # True for inf and NaN
     gdal.PushErrorHandler("CPLQuietErrorHandler")       # it prints both systems when it knows no way
     try:
         try:
@@ -295,7 +306,8 @@ def _check_freeze_grid(path, shape, gt, wkt, dem_path, dem_shape, dem_gt, dem_wk
         say("[boanngrid] {} has no coordinate system: the freeze raster {} is taken to be in the "
             "DEM's, as its corners match".format(dem_path if wkt else path, path))
     elif wkt:
-        how = _same_place(wkt, dem_wkt, own, FREEZE_OFF_CELLS * cell)
+        shifts = []
+        how = _same_place(wkt, dem_wkt, own, FREEZE_OFF_CELLS * cell, shifts)
         if how == "same":
             return
         _g, _o, osr = _gdal()
@@ -305,11 +317,24 @@ def _check_freeze_grid(path, shape, gt, wkt, dem_path, dem_shape, dem_gt, dem_wk
                 "{} ({}) names no datum: the raster is taken to be in the DEM's, as its corners "
                 "match".format(path, names[0], dem_path, names[1]))
             return
+        far = ""
+        if how == "elsewhere" and shifts:
+            u, v = max(shifts, key=lambda s: math.hypot(*s) if all(map(math.isfinite, s)) else math.inf)
+            h = _crs_unit_m(dem_wkt, "the DEM {}".format(dem_path))
+            if math.hypot(u, v) * h < FREEZE_NEAR_M and math.hypot(u, v) < cell:
+                say("[boanngrid] WARNING: the freeze raster {} is in another coordinate system ({}) than "
+                    "the DEM {} ({}): GDAL puts it ({:.3f}, {:.3f}) m from where its own numbers do, "
+                    "which is {:.2g} of a cell. It is taken to be on the DEM's grid, as its corners "
+                    "match. If that is wrong, {}{}".format(
+                        path, names[0], dem_path, names[1], u * h, v * h, math.hypot(u, v) / cell,
+                        fix[0].lower(), fix[1:]))
+                return
+            far = " (GDAL puts it {:.4g} m off)".format(math.hypot(u, v) * h)
         raise ValueError(
             "freeze raster {} is in another coordinate system ({}) than the DEM {} ({}), {}. {}, or "
             "give it the DEM's coordinate system if its own is wrong".format(
                 path, names[0], dem_path, names[1],
-                "so the crest it marks is somewhere else on the DEM" if how == "elsewhere" else
+                "so the crest it marks is somewhere else on the DEM" + far if how == "elsewhere" else
                 "and GDAL knows no transformation between the two, so the crest it marks cannot be "
                 "shown to be in the same place on the DEM", fix))
 
@@ -515,6 +540,34 @@ def _write_geotiff(path, a, gt, wkt, nodata=-9999.0, unit=""):
     return path
 
 
+def _write_dem(path, a, gt, wkt, z_m, unit, nodata=-9999.0):
+    """_write_geotiff a DEM whose elevations are in the unit `z_m` (metres, by _z_unit) that `unit` names,
+    and see that the file says so: a GeoTIFF names a vertical coordinate system's unit by EPSG codes, and
+    of one without them GDAL writes the metre. Such a file is written again without that system. Returns
+    the warnings. A `z_m` of None, or no `unit`: nothing is known to be said, and nothing is checked."""
+    from . import gdalsafe as GS
+    _write_geotiff(path, a, gt, wkt, nodata=nodata, unit=unit)
+    if not wkt or z_m is None or not unit:
+        return []
+    _g, _o, osr = _gdal()
+    s = osr.SpatialReference()
+    GS.call("reading a coordinate system", s.ImportFromWkt, wkt)
+    gone = s.GetAttrValue("VERT_CS")
+    if not gone:
+        return []
+    try:
+        got = _z_unit(path, GS.open_raster(path).GetProjection())
+        if got[2] and _near(got[0], z_m):
+            return []
+    except ValueError:                     # its band and its vertical system differ
+        pass
+    _strip_vertical(s)
+    _write_geotiff(path, a, gt, s.ExportToWkt(), nodata=nodata, unit=unit)
+    return ["{}: written without the DEM's vertical coordinate system ({}): a GeoTIFF does not keep the "
+            "unit of one that carries no EPSG codes, and would say another. Its band says {}".format(
+                path, gone, unit)]
+
+
 def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
                    buffer_m=DEFAULT_BUFFER_M, freeze_path=None, min_accum_cells=20,
                    classes=B.DEFAULT_CLASSES, max_cut_m=B.DEFAULT_MAX_CUT_M, backend="auto",
@@ -524,10 +577,11 @@ def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
     layers used). Keep-out layers are `keepout_layers` plus, when `dam_folder` is given, what
     find_keepout_layers finds there. `freeze_path` is an optional raster (non-zero = frozen
     embankment / dam crest) on the same grid; one that is offset, or in another coordinate system, is
-    refused (ValueError). `z_unit` ("ft" or "m") is the DEM's elevation unit, by default what the DEM
-    says (the module's note on units); the output's band names it. Writing the DEM goes
-    through the delta-log export gate: it is refused while a freeze refusal is unresolved, unless
-    `acknowledge` says why it is acceptable. Returns the info dict."""
+    refused (ValueError), unless the two systems are under 2 m and under a cell apart (a warning).
+    `z_unit` ("ft" or "m") is the DEM's elevation unit, by default what the DEM says (the module's note
+    on units); the output's band names it. Writing the DEM goes through the delta-log export gate: it is
+    refused while a freeze refusal is unresolved, unless `acknowledge` says why it is acceptable. Returns
+    the info dict."""
     say = log or (lambda _m: None)
     z, gt, wkt = _read_raster(dem_path)
     h_m = _crs_unit_m(wkt, "the DEM {}".format(dem_path))
@@ -597,7 +651,10 @@ def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
         for old in (out_path + ".json", out_path + ".deltalog.md"):
             if os.path.exists(old):
                 os.remove(old)             # they describe the DEM being replaced
-        _write_geotiff(out_path, out, gt, out_wkt, unit=z_name)
+        for w in _write_dem(out_path, out, gt, out_wkt, z_m if stated else None, z_name):
+            say("[boanngrid] WARNING: " + w)
+            warnings.append(w)
+            info["warnings"] = warnings
         summary = dlog.summary()
     info.update({"dem": os.path.abspath(dem_path), "out": os.path.abspath(out_path),
                  "keepout_layers": {os.path.abspath(k): v for k, v in per.items()},
