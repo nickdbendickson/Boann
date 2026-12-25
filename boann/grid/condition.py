@@ -25,10 +25,13 @@ E911 / address points, and city / town / municipal limits.
 
 Units: every limit is in metres (the 25 m margin, the 6 m cut, the census' depths and areas), and so
 are the records, the delta log and the counts. A DEM in feet is converted for them and written back in
-its own unit: distances by its coordinate system's linear unit, elevations by the DEM's own height unit
-(its band's or its vertical CRS'), else feet in a foot CRS and metres in any other, unless `z_unit`
-(--z-unit) says otherwise. A DEM in degrees is refused: a cell there has no one size in metres. One
-with no coordinate system is taken to be in metres.
+its own unit, which its band then names: distances by its coordinate system's linear unit, elevations by
+the DEM's own height unit (its band's or its vertical CRS'), else metres, unless `z_unit` (--z-unit)
+says otherwise. In a foot CRS, elevations whose unit nothing states may be in either, so a carve must
+pass the limits both ways: its cut is measured as metres, the deeper reading, and a depression must be
+of a carved class both as metres and as feet, the shallower one. That is warned of and recorded in the
+.json. A DEM in degrees is refused: a cell there has no one size in metres. One with no coordinate
+system is taken to be in metres.
 """
 import json
 import os
@@ -121,49 +124,104 @@ def _crs_unit_m(wkt, what):
     return float(s.GetLinearUnits() or 1.0)
 
 
-_METRE_RE = re.compile(r"(?:m|met(?:re|er)s?)$")
-_FOOT_RE = re.compile(r"(?:(?:international|intl|us|u s) ?)?(?:survey )?(?:ft|foot|feet)"
-                      r"(?: ?(?:us|u s|intl))?$")
+_METRE = frozenset("m metre metres meter meters masl mamsl".split())
+_FOOT = frozenset("ft foot feet ftus usft ftintl".split())
+_OTHER_UNIT_RE = re.compile(r"(?:cm|mm|dm|km|(?:centi|milli|deci|kilo|deca|hecto)met(?:re|er)s?|fathoms?|"
+                            r"yards?|yds?|inch(?:es)?|miles?|chains?|links?)$")
+_SEA_LEVEL_RE = re.compile(r"\b(?:a\.\s?)?m\.\s?s\.\s?l\b")      # a.m.s.l.: that m is no metre
 
 
-def _z_unit_m(path, wkt, flag=None):
-    """Metres per unit of the DEM's elevations: `flag` ("ft" or "m") when given, else what the DEM
-    says of them (its band's unit, its vertical CRS'), else as `boann prep` takes them: feet in a
-    foot CRS, metres in any other. ValueError when the DEM names a unit that is neither, or two."""
-    if flag is not None:
-        if flag not in ("ft", "m"):
-            raise ValueError("z_unit must be 'ft' or 'm', not {!r}".format(flag))
-        return FT if flag == "ft" else 1.0
+def _unit_in(text):
+    """Metres per unit of the length unit a band's unit text names, whatever stands around it ("m",
+    "meters above NAVD88", "feet (US survey)"); None when it names none ("NAVD88"). ValueError when
+    it names another one, or both metres and feet."""
+    words = set(re.sub(r"[^a-z]+", " ", _SEA_LEVEL_RE.sub(" ", text.lower())).split())
+    metre, foot = bool(words & _METRE), bool(words & _FOOT)
+    if any(_OTHER_UNIT_RE.match(w) for w in words):
+        raise ValueError("which is neither metres nor feet")
+    if metre and foot:
+        raise ValueError("which names both metres and feet")
+    return 1.0 if metre else FT if foot else None
+
+
+def _strip_vertical(s):
+    """Leave of the spatial reference `s` only its horizontal part, in place."""
+    from . import gdalsafe as GS
+    what = "reading the horizontal part of a coordinate system"
+    if s.IsCompound():
+        if hasattr(s, "StripVertical"):
+            GS.call(what, s.StripVertical)
+        else:                              # older bindings: the PROJCS of COMPD_CS["name",PROJCS[...],...
+            w = s.ExportToWkt()
+            GS.call(what, s.ImportFromWkt, w[w.index('",') + 2:w.rindex(",VERT_CS[")])
+    if hasattr(s, "DemoteTo2D"):
+        GS.call(what, s.DemoteTo2D)
+
+
+def _near(a, b):
+    return abs(a - b) < 1e-5               # the US survey foot is a foot
+
+
+def _z_unit(path, wkt, flag=None):
+    """The unit of the DEM's elevations: (metres per unit, the text the output's band is to carry or
+    "", whether anything stated it, the output's coordinate system, warnings). `flag` ("ft" or "m")
+    when given, else what the DEM says of them: its band's unit, its vertical CRS'. When neither
+    names one they are metres, except in a foot CRS, where nobody knows: the metres per unit is None.
+    ValueError when the DEM names a unit that is neither, or two."""
+    if flag not in (None, "ft", "m"):
+        raise ValueError("z_unit must be 'ft' or 'm', not {!r}".format(flag))
     from . import gdalsafe as GS
     _g, _o, osr = _gdal()
     ask = "; say which its elevations are in with z_unit (--z-unit ft or --z-unit m)"
-    said = []
+    said, h, band, vert, warn = [], 1.0, None, None, []
     ds = GS.open_raster(path)
     name = (GS.band(ds, path).GetUnitType() or "").strip()
     if name:
-        word = re.sub(r"[^a-z]+", " ", name.lower()).strip()
-        metre = bool(_METRE_RE.match(word))
-        if not metre and not _FOOT_RE.match(word):
-            raise ValueError("{}: its elevation unit is {!r}, which is neither metres nor feet{}"
-                             .format(path, name, ask))
-        said.append((1.0 if metre else FT, "its band says {}".format(name)))
-    h = 1.0
+        try:
+            band = _unit_in(name)
+        except ValueError as e:
+            if flag is None:
+                raise ValueError("{}: its elevation unit is {!r}, {}{}".format(
+                    path, name, e, ask)) from None
+        if band is not None:
+            said.append((band, "its band says {}".format(name)))
     if wkt:
         s = osr.SpatialReference()
         GS.call("reading the coordinate system of {}".format(path), s.ImportFromWkt, wkt)
         h = float(s.GetLinearUnits() or 1.0)
         if s.GetAttrValue("VERT_CS"):
-            v = float(s.GetTargetLinearUnits("VERT_CS") or 1.0)
+            vert = float(s.GetTargetLinearUnits("VERT_CS") or 1.0)
             unit = s.GetAttrValue("VERT_CS|UNIT") or "an unnamed unit"
-            if abs(v - 1.0) > 1e-5 and abs(v - FT) > 1e-5:
+            if flag is None and not _near(vert, 1.0) and not _near(vert, FT):
                 raise ValueError("{}: its vertical coordinate system is in {}, which is neither "
                                  "metres nor feet{}".format(path, unit, ask))
-            said.append((v, "its vertical coordinate system says {}".format(unit)))
-    if len(said) > 1 and abs(said[0][0] - said[1][0]) > 1e-5:
+            said.append((vert, "its vertical coordinate system says {}".format(unit)))
+    if flag is not None:
+        z_m = FT if flag == "ft" else 1.0
+        z_m = next((v for v, _t in reversed(said) if _near(v, z_m)), z_m)       # its own kind of foot
+    elif len(said) > 1 and not _near(said[0][0], said[1][0]):
         raise ValueError("{}: {} but {}{}".format(path, said[0][1], said[1][1], ask))
-    if said:
-        return said[-1][0]
-    return h if abs(h - FT) < 1e-5 else 1.0
+    elif said:
+        z_m = said[-1][0]
+    else:
+        if _near(h, FT):
+            return None, name, False, wkt, warn
+        if name:
+            warn.append("{}: its elevation unit is {!r}, which names neither metres nor feet: its "
+                        "elevations are taken to be in metres. If they are in feet pass --z-unit ft "
+                        "(z_unit)".format(path, name))
+        return 1.0, name, False, wkt, warn
+    if band is None or not _near(band, z_m):
+        name = "metre" if _near(z_m, 1.0) else "foot" if z_m == FT else "US survey foot"
+    if vert is not None and not _near(vert, z_m):
+        # a GeoTIFF keeps no vertical system in a unit other than its own, so the output cannot have it
+        gone = s.GetAttrValue("VERT_CS")
+        _strip_vertical(s)
+        wkt = s.ExportToWkt()
+        warn.append("{}: {}, but --z-unit (z_unit) says {}, which is what is used. The conditioned DEM "
+                    "is written without that vertical coordinate system ({}), and its band says {}"
+                    .format(path, said[-1][1], flag, gone, name))
+    return z_m, name, True, wkt, warn
 
 
 # the most a freeze raster may lie off the DEM's grid, in cells: rounded header numbers, not a shift
@@ -313,10 +371,13 @@ def keepout_mask(shape, geotransform, wkt, layers, buffer_m=DEFAULT_BUFFER_M):
 
 def condition(dem, cell_m, keepout=None, freeze_mask=None, min_accum_cells=20,
               classes=B.DEFAULT_CLASSES, max_cut_m=B.DEFAULT_MAX_CUT_M, eps=1e-5,
-              backend="auto", log=None, refuse_freeze="record", method="auto"):
+              backend="auto", log=None, refuse_freeze="record", method="auto", least_z_unit=1.0):
     """Condition `dem` (2-D, metres, NaN / -9999 = NoData) for crossings, 4-connected throughout
     from one fill. `keepout` is the protect mask (True = never lower), `freeze_mask` the dam-safety freeze
     (embankments / dam crests). `method` is fill.fill_dem's method ('auto' = priority-flood).
+    `least_z_unit` (metres, at most 1) is the smallest unit the heights may be in when that is not
+    known: only a depression whose class is in `classes` in that unit too is then carved, and the
+    count of those left for it is info's "left_by_z_unit".
     Returns (conditioned, records, info); records are burn.reconnect_crossings records, info has
     the step counts and which fill ran ("fill_method", and "fill_backend": 'cpu' is the C++ build,
     'python' the slow fallback)."""
@@ -330,7 +391,7 @@ def condition(dem, cell_m, keepout=None, freeze_mask=None, min_accum_cells=20,
             fi["sweeps"], fi["converged"]))
     else:
         say("[boanngrid] fill (4-way, {}): {:.1f} s".format(fi.get("method", "priority-flood"), dt))
-    labels, items = A.depression_census(z, filled, cell_m=cell_m)
+    labels, items = A.depression_census(z, filled, cell_m=cell_m, least_z_unit=least_z_unit)
     kinds = {}
     for it in items:
         kinds[it["klass"]] = kinds.get(it["klass"], 0) + 1
@@ -338,6 +399,15 @@ def condition(dem, cell_m, keepout=None, freeze_mask=None, min_accum_cells=20,
     _d, accum, finfo = FL.flow_accum(z, filled=filled, backend=backend, conn=4, log=log)
     say("[boanngrid] flow: {:,} dead ends, largest drainage area {:,} cells".format(
         finfo["interior_sinks"], int(np.nanmax(accum)) if np.isfinite(accum).any() else 0))
+    left = 0
+    if least_z_unit != 1.0 and classes is not None:
+        n = len(items)
+        items = [it for it in items if it["klass"] not in classes or it["klass_least"] in classes]
+        left = n - len(items)
+        if left:
+            say("[boanngrid] {:,} depressions NOT considered: of a class that is carved ({}) if the "
+                "heights are in metres, too shallow for it if they are in feet".format(
+                    left, ", ".join(classes)))
     out, records = B.reconnect_crossings(
         z, min_accum_cells=min_accum_cells, cell_m=cell_m, eps=eps, backend=backend,
         filled=filled, labels=labels, items=items, accum=accum, freeze_mask=freeze_mask,
@@ -348,7 +418,7 @@ def condition(dem, cell_m, keepout=None, freeze_mask=None, min_accum_cells=20,
     info = {
         "fill_sweeps": fi["sweeps"], "fill_converged": bool(fi["converged"]),
         "fill_method": fi.get("method", "priority-flood"), "fill_backend": fi["backend"],
-        "depressions": len(items), "classes": kinds,
+        "depressions": sum(kinds.values()), "classes": kinds,
         "flow_dead_ends": int(finfo["interior_sinks"]),
         "flow_refilled_d4": bool(finfo.get("refilled_d4")),
         "max_accum_cells": int(np.nanmax(accum)) if np.isfinite(accum).any() else 0,
@@ -363,6 +433,8 @@ def condition(dem, cell_m, keepout=None, freeze_mask=None, min_accum_cells=20,
         "classes_carved": list(classes) if classes is not None else None,
         "max_cut_cap_m": max_cut_m,
     }
+    if least_z_unit != 1.0:
+        info["left_by_z_unit"] = left
     say("[boanngrid] reconnect: {carved:,} carved; refused {refused_max_cut:,} past the depth cap, "
         "{refused_keepout:,} through the keep-out mask, {refused_freeze:,} by the freeze mask; "
         "{cells_lowered:,} cells lowered, deepest cut {max_cut_m:.2f} m".format(**info))
@@ -381,11 +453,11 @@ def _read_raster(path):
     return a, ds.GetGeoTransform(), ds.GetProjection()
 
 
-def _write_geotiff(path, a, gt, wkt, nodata=-9999.0):
-    """Write `a` (NaN = NoData) as a Float32 GeoTIFF; RuntimeError "creating <path> failed: ..."
-    or "writing <path> failed: ..." in both GDAL modes when it cannot be (a full disk included:
-    the file is read back, as GDAL 3.8 can lose the error). Boann 14.1.0. Returns `path`, which
-    may be path-like."""
+def _write_geotiff(path, a, gt, wkt, nodata=-9999.0, unit=""):
+    """Write `a` (NaN = NoData) as a Float32 GeoTIFF, with `unit` as its band's unit; RuntimeError
+    "creating <path> failed: ..." or "writing <path> failed: ..." in both GDAL modes when it cannot be (a
+    full disk included: the file is read back, as GDAL 3.8 can lose the error). Boann 14.1.0. Returns
+    `path`, which may be path-like."""
     from . import gdalsafe as GS
     gdal, _ogr, _osr = _gdal()
     res = np.where(np.isfinite(a), a, nodata).astype(np.float32)
@@ -398,6 +470,8 @@ def _write_geotiff(path, a, gt, wkt, nodata=-9999.0):
         GS.call(what, ds.SetProjection, wkt)
         b = GS.band(ds, path)
         GS.call(what, b.SetNoDataValue, nodata)
+        if unit:
+            GS.call(what, b.SetUnitType, unit)
         GS.call(what, b.WriteArray, res)
     except BaseException:
         b = None
@@ -421,17 +495,34 @@ def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
     find_keepout_layers finds there. `freeze_path` is an optional raster (non-zero = frozen
     embankment / dam crest) on the same grid; one that is offset, or in another coordinate system, is
     refused (ValueError). `z_unit` ("ft" or "m") is the DEM's elevation unit, by default what the DEM
-    says (the module's note on units). Writing the DEM goes through the delta-log export
-    gate: it is refused while a freeze refusal is unresolved, unless `acknowledge` says why it is
-    acceptable. Returns the info dict."""
+    says (the module's note on units); the output's band names it. Writing the DEM goes
+    through the delta-log export gate: it is refused while a freeze refusal is unresolved, unless
+    `acknowledge` says why it is acceptable. Returns the info dict."""
     say = log or (lambda _m: None)
     z, gt, wkt = _read_raster(dem_path)
     h_m = _crs_unit_m(wkt, "the DEM {}".format(dem_path))
-    z_m = _z_unit_m(dem_path, wkt, z_unit)
+    z_m, z_name, stated, out_wkt, warnings = _z_unit(dem_path, wkt, z_unit)
+    least, note = 1.0, None
+    if z_m is None:                        # a foot CRS, and nothing says what the heights are in
+        z_m, least = 1.0, h_m
+        note = "height unit not stated: heights and depths are the DEM's own numbers, read as metres"
+        warnings.append(
+            "{}: its coordinate system is in feet, and nothing in it says whether its elevations are in "
+            "feet or in metres. Pass --z-unit ft or --z-unit m (z_unit). Until then a carve must pass "
+            "the limits both ways: its cut is measured as if in metres{}, and what is too shallow a "
+            "depression in feet is left. The depths and heights reported in metres are the DEM's own "
+            "numbers".format(dem_path, "" if max_cut_m is None else
+                             " (if they are feet, the {:g} m cap stops cuts over {:g} ft)".format(
+                                 max_cut_m, max_cut_m)))
     cell = abs(gt[1]) * h_m
     if not wkt:
         say("[boanngrid] the DEM has no coordinate system: its cells are taken to be in metres")
-    if h_m != 1.0 or z_m != 1.0:
+    for w in warnings:
+        say("[boanngrid] WARNING: " + w)
+    if note:
+        say("[boanngrid] a unit of the DEM's coordinates is {:.7g} m: its distances are converted for "
+            "the limits".format(h_m))
+    elif h_m != 1.0 or z_m != 1.0:
         say("[boanngrid] converted for the limits, counts and delta log, which are in metres: a unit "
             "of the DEM's coordinates is {:.7g} m, one of its elevations {:.7g} m (z_unit / --z-unit "
             "sets the second). The DEM is written in its own unit".format(h_m, z_m))
@@ -457,22 +548,26 @@ def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
     zm = z if z_m == 1.0 else z * z_m
     out, records, info = condition(zm, cell, keepout=keep, freeze_mask=freeze,
                                    min_accum_cells=min_accum_cells, classes=classes,
-                                   max_cut_m=max_cut_m, backend=backend, log=log, method=method)
+                                   max_cut_m=max_cut_m, backend=backend, log=log, method=method,
+                                   least_z_unit=least)
     if z_m != 1.0:
         out = np.where(out < zm, out / z_m, z)  # a cell not carved keeps its own number
     if h_m != 1.0 or z_m != 1.0:
-        info.update({"dem_xy_unit_m": h_m, "dem_z_unit_m": z_m})
+        info.update({"dem_xy_unit_m": h_m, "dem_z_unit_m": None if note else z_m,
+                     "dem_z_unit_stated": stated})
+    if warnings:
+        info["warnings"] = warnings
     run_id = "boanngrid:" + os.path.basename(dem_path)
     db = out_path + ".deltalog.sqlite"
     if os.path.exists(db):
         os.remove(db)                      # the ledger belongs to this output; rewrite it
     with DL.DeltaLog(run_id=run_id, path=db) as dlog:
-        DL.log_reconnect(dlog, records, cell_m=cell)
+        DL.log_reconnect(dlog, records, cell_m=cell, note=note)
         dlog.assert_export_allowed(acknowledge=acknowledge)
         for old in (out_path + ".json", out_path + ".deltalog.md"):
             if os.path.exists(old):
                 os.remove(old)             # they describe the DEM being replaced
-        _write_geotiff(out_path, out, gt, wkt)
+        _write_geotiff(out_path, out, gt, out_wkt, unit=z_name)
         summary = dlog.summary()
     info.update({"dem": os.path.abspath(dem_path), "out": os.path.abspath(out_path),
                  "keepout_layers": {os.path.abspath(k): v for k, v in per.items()},
@@ -481,5 +576,7 @@ def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
         json.dump(info, fh, indent=1, default=float)
     with open(out_path + ".deltalog.md", "w") as fh:
         fh.write(summary)
+        if warnings:
+            fh.write("\n\n## Warnings\n\n" + "\n".join("- " + w for w in warnings))
     say("[boanngrid] wrote {}".format(out_path))
     return info
