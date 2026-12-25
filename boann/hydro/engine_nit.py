@@ -52,6 +52,7 @@ import time
 import numpy as np
 
 from . import deckio as dio
+from . import precision as pr
 from . import deckwords
 from . import nit_tables as ntab
 from . import nit_ref as nref
@@ -764,7 +765,8 @@ def _gauge_cells(m, gauges):
 
 def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", precision=None):
     """Run a .par deck with Boann NIT. backend 'auto' (Metal on a Mac with a GPU, else the float64
-    CPU build), 'cpu', 'metal' or 'opencl'. precision='f32' runs the float32 CPU build (tests)."""
+    CPU build), 'cpu', 'metal' or 'opencl'. precision: 'single' ('f32') or 'double' on any
+    of them (precision.py); None is double on the CPU build and single on a GPU."""
     def say(msg):
         if log:
             log(msg)
@@ -774,8 +776,8 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", prec
     for n_ in d.notes:
         say(n_)
     try:
-        bk = nb.make_backend(backend, log=say, precision=precision)
-    except be.BackendError as e:
+        bk = nb.make_backend(backend, log=say, precision=pr.wanted(precision, d.par))
+    except (be.BackendError, ValueError) as e:
         raise EngineError(str(e))
     try:
         return _run(d, bk, progress, cancel, say)
@@ -1138,7 +1140,7 @@ def _run(d, bk, progress, cancel, say):
     vol = m.volume()
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
-             "precision": "float64" if m.real == np.float64 else "float32",
+             "precision": pr.name(m.real),
              "scheme": "nit", "subgrid_r": r, "face_rule": d.rule, "theta_min": d.theta_min,
              "slope_gate": list(d.slope_gate) if d.slope_gate else None,
              "conv_levels": d.conv_levels, "depth_floor": bool(d.depth_floor), "coarse_cells": nyc * nxc,

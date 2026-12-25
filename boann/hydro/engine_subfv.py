@@ -22,6 +22,7 @@ import time
 import numpy as np
 
 from . import deckio as bl
+from . import precision as pr
 from . import backends as be
 from . import bc9
 from . import breakline as brk
@@ -126,8 +127,9 @@ class Engine:
                     self.series.append(("gate " + s.name, ts, vs))
         # the inflow is read at a solver step's end, a gate's opening at its start
         n_in = len(d.series)
-        inflow, t_in = mfe.step_knots(self.series[:n_in], late=True, gap=d.dt0)
-        gates, t_gate = mfe.step_knots(self.series[n_in:], gap=d.dt0)
+        inflow, t_in = mfe.step_knots(self.series[:n_in], late=True, gap=d.dt0,
+                                       real=backend.spec.real)
+        gates, t_gate = mfe.step_knots(self.series[n_in:], gap=d.dt0, real=backend.spec.real)
         self.series, self.steps = inflow + gates, np.union1d(t_in, t_gate)
         n_values = sum(len(s[1]) for s in self.series)
         n_src = len(d.src_cells)
@@ -151,20 +153,20 @@ class Engine:
                                         n_cblock=cblock.size + bblock.size + zblock.size,
                                         side=side)
         a = self.a = backend.allocate(layout)
-        a["s"][:] = t.s.reshape(-1).astype(np.float32)
-        a["nc2"][:] = (t.ncell ** 2).reshape(-1).astype(np.float32)
+        a["s"][:] = t.s.reshape(-1)
+        a["nc2"][:] = (t.ncell ** 2).reshape(-1)
         a["ok"][:] = okc.reshape(-1).astype(np.uint8)
-        a["zfx"][:] = zfx.reshape(-1).astype(np.float32)
-        a["nf2x"][:] = nf2x.reshape(-1).astype(np.float32)
-        a["zfy"][:] = zfy.reshape(-1).astype(np.float32)
-        a["nf2y"][:] = nf2y.reshape(-1).astype(np.float32)
-        a["eta"][:] = t.zbed.reshape(-1).astype(np.float32)
+        a["zfx"][:] = zfx.reshape(-1)
+        a["nf2x"][:] = nf2x.reshape(-1)
+        a["zfy"][:] = zfy.reshape(-1)
+        a["nf2y"][:] = nf2y.reshape(-1)
+        a["eta"][:] = t.zbed.reshape(-1)
         a["hmax"][:] = 0.0
         a["tmax"][:] = NODATA
         a["arr"][:] = NODATA
         # initial volume: the fine start water placed in each coarse cell (asub = dxf^2)
         v0 = (dxf * dxf) * h0p.reshape(nyc, r, nxc, r).sum(axis=(1, 3))
-        a["V"][:] = np.where(okc, v0, 0.0).reshape(-1).astype(np.float32)
+        a["V"][:] = np.where(okc, v0, 0.0).reshape(-1)
         off = 0
         for k, (_, ts, qs) in enumerate(self.series):
             a["ser_off"][k] = off
@@ -199,7 +201,7 @@ class Engine:
             a["s_series"][i] = k
         self.src_rc = (np.array([s[0] // r for s in d.src_cells], int),
                        np.array([s[1] // r for s in d.src_cells], int))
-        p = self.p = sb.SubFVParams()
+        p = self.p = backend.spec.params_cls()
         p.nx, p.ny = nxc, nyc
         p.free_mask = sum(mfe._FREE_BITS[e] for e in d.free)
         p.n_src, p.n_series = len(d.src_cells), len(self.series)
@@ -314,12 +316,12 @@ class Engine:
         return {"t_local": _f(st, S_T), "dt": _f(st, S_LASTDT), "steps": int(st[S_STEPS]),
                 "min_dt": _f(st, S_MINDT), "vin": _f(st, S_VIN), "vout": _f(st, S_VOUT),
                 "clip": int(st[S_CLIP]) * MF_FIX, "qin": _f(st, S_QIN),
-                "qout": int(st[S_QOUT]) * MF_FIX}
+                "qout": mfe.booked_out(st, False)}
 
 
-def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
+def run_par(par_path, progress=None, cancel=None, log=None, backend="auto", precision=None):
     """Run a .par deck with the sub-grid finite-volume scheme. backend: 'auto', 'metal', 'cpu' or
-    'opencl'."""
+    'opencl'. precision: 'single' (the default) or 'double' (precision.py)."""
     def say(msg):
         if log:
             log(msg)
@@ -334,8 +336,9 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
     mfe.rough.refuse(deck, "Boann sub-grid FV")
     mfe.rough.refuse_visc(deck.par, "Boann sub-grid FV")
     try:
-        bk = be.make_backend(backend, spec=sb.SUBFV_SPEC, log=say)
-    except be.BackendError as e:
+        bk = be.make_backend(backend, spec=sb.SUBFV_SPEC, log=say,
+                             prec=pr.wanted(precision, deck.par))
+    except (be.BackendError, ValueError) as e:
         raise EngineError(str(e))
     try:
         return _run(deck, bk, progress, cancel, say)
@@ -343,7 +346,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
         say("Intel Arc not used ({}); the CPU build runs instead.".format(e))
     finally:
         bk.close()
-    return run_par(par_path, progress, cancel, log, "cpu")
+    return run_par(par_path, progress, cancel, log, "cpu", precision)
 
 
 def _run(d, bk, progress, cancel, say):
@@ -482,13 +485,14 @@ def _run(d, bk, progress, cancel, say):
     vol = eng.volume()
     wall = time.time() - t_start
     stats = {"engine": NAME, "version": VERSION, "backend": bk.kind, "device": bk.device,
+             "precision": pr.name(bk.spec.real),
              "scheme": "subfv", "subgrid_r": r, "coarse_cells": eng.nyc * eng.nxc,
              "fine_cells": nyf * nxf, "steps": steps, "batches": batches, "sim_time_s": t,
              "wall_s": round(wall, 2), "injected_m3": vin, "outflow_m3": vout,
              "initial_volume_m3": vol0,   # Boann 14.14.1: see engine_fv.py
              "final_volume_m3": vol, "mass_error_m3": vol - (vol0 + vin - vout), "clipped_m3": clip}
     stats.update(tally.stats(d, t))
-    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t)
+    stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t, bk.spec.real)
     if eng.notes:
         stats["notes"] = list(eng.notes)
     if eng.culverts:

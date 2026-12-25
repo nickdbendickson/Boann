@@ -25,11 +25,12 @@ VERSION = "0.12.0"    # 0.12.0 (Boann 16.0.0): each cell keeps what rounding lea
                       # reconstructed, not discharges
 
 
-def run_par(par_path, progress=None, cancel=None, log=None, backend="auto"):
+def run_par(par_path, progress=None, cancel=None, log=None, backend="auto",
+            precision=None):
     """Run a .par file with the 2nd-order finite-volume scheme (MUSCL + SSP-RK2). backend:
     'auto', 'metal' or 'cpu'. Same inputs and outputs as engine_fv.run_par; order 2."""
     return _run_par_fv(par_path, progress=progress, cancel=cancel, log=log,
-                       backend=backend, order=2)
+                       backend=backend, order=2, precision=precision)
 
 
 def main(argv):

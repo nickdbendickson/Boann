@@ -1147,8 +1147,10 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                      "{:.4g} m3 that flowed in: levels and depths can be too {}{}".format(
                          abs(err), "less" if err < 0.0 else "more", 100.0 * abs(err) / flow, flow,
                          "low" if err < 0.0 else "high",
-                         ". This solver computes in float32 and can round a small inflow into deep water away, "
-                         "or up: use acc for it" if stats.get("scheme") in ("fv", "fv2", "dg2", "fvq") else ""))
+                         ". In single precision (float32) this solver can round a small inflow into deep water "
+                         "away, or up: use acc, or --precision double"
+                         if stats.get("precision") != "float64" and
+                         stats.get("scheme") in ("fv", "fv2", "dg2", "fvq") else ""))
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")
@@ -1432,6 +1434,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         "solver": solver or stats.get("solver"),
         "engine": stats.get("engine"), "engine_version": stats.get("version"),
         "backend": stats.get("backend"), "device": stats.get("device"),
+        "precision": stats.get("precision"),
         "command": command,
         "started_utc": started, "finished_utc": now.isoformat() + "Z",
         "wall_s": stats.get("wall_s"), "sim_time_s": stats.get("sim_time_s"),

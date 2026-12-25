@@ -8,8 +8,8 @@ ACC9_SPEC      float64, C++ with OpenMP (cpu_kernels_acc9.cpp): the reference th
 ACC9_GPU_SPEC  float32: the Metal and OpenCL kernels, and their C++ build
                (cpu_kernels_acc9_f32.cpp) so the GPU's arithmetic can be checked without a GPU.
 
-make(which) picks: "cpu" -> float64 CPU; "metal" / "opencl" -> float32 GPU; "cpu32" -> the
-float32 CPU build; "auto" -> Metal on a Mac that has it, an Intel Arc on Windows (float32;
+make(which) picks: "cpu" -> float64 CPU; "metal" / "opencl" -> float32 GPU; "cpu32", or "cpu" in
+single precision -> the float32 CPU build; "opencl" in double -> the float64 kernels on the GPU; "auto" -> Metal on a Mac that has it, an Intel Arc on Windows (float32;
 backends.auto_arc; not the quadtree), else the float64 CPU build.
 """
 import ctypes
@@ -108,7 +108,8 @@ def _plan(p):
         ("k_faces", faces), ("k_scale", cells), ("k_update", cells), ("k_obs", cells)]
 
 
-ACC9_SPEC = be.Spec("acc9", KERNEL_SOURCE, be.SHIM, CPU_SOURCE, KERNELS, Params64, _plan)
+ACC9_SPEC = be.Spec("acc9", KERNEL_SOURCE, be.SHIM, CPU_SOURCE, KERNELS, Params64, _plan,
+                    real=np.float64, ocl_prelude="#define A9_F64 1")
 ACC9_GPU_SPEC = be.Spec("acc9g", KERNEL_SOURCE, be.SHIM, CPU32_SOURCE, KERNELS, Params32, _plan)
 
 # -- the quadtree ACC (Boann quadtree phase Q5; kernels_accq.metal, engine_accq.py) -------------
@@ -172,7 +173,8 @@ def _accq_plan(p):
 
 
 ACCQ_SPEC = be.Spec("accq", ACCQ_KERNEL_SOURCE, be.SHIM, ACCQ_CPU_SOURCE, ACCQ_KERNELS,
-                    AccqParams64, _accq_plan)
+                    AccqParams64, _accq_plan, real=np.float64,
+                    ocl_prelude="#define A9_F64 1")
 ACCQ_GPU_SPEC = be.Spec("accqg", ACCQ_KERNEL_SOURCE, be.SHIM, ACCQ_CPU32_SOURCE, ACCQ_KERNELS,
                         AccqParams32, _accq_plan)
 
@@ -184,7 +186,7 @@ class Backend:
         self.inner = inner
         self.spec = spec
         self.real = real
-        self.kind = {"acc9": "cpu", "accq": "cpu"}.get(spec.name, getattr(inner, "kind", "gpu"))
+        self.kind = getattr(inner, "kind", "gpu")
         if spec.name in ("acc9g", "accqg") and isinstance(inner, be.CpuBackend):
             self.kind = "cpu32"
         self.device = getattr(inner, "device", "?")
@@ -223,27 +225,28 @@ class Backend:
         self.inner.close()
 
 
-def make(which="auto", log=None, quadtree=False):
-    """quadtree: the quadtree ACC's kernels (kernels_accq.metal) in place of the grid's"""
+def make(which="auto", log=None, quadtree=False, prec=None):
+    """quadtree: the quadtree ACC's kernels (kernels_accq.metal) in place of the grid's.
+    prec: 'single' or 'double' (precision.py); 'auto' is float64 on the CPU build, float32 on a GPU"""
     s64, s32 = (ACCQ_SPEC, ACCQ_GPU_SPEC) if quadtree else (ACC9_SPEC, ACC9_GPU_SPEC)
-    which = (which or "auto").lower()
+    which, prec = be.choose(which, prec)
+    gpu, cpu = (s64 if prec == "double" else s32), (s32 if prec == "single" else s64)
     if which == "auto":
-        which = (os.environ.get("DAMSAFETY_MF_BACKEND") or "auto").lower()
-    if which == "auto":
-        if sys.platform == "darwin":
+        if sys.platform == "darwin" and gpu is s64:
+            if log:
+                log("Metal not used (it has no double precision); the CPU build runs instead.")
+        elif sys.platform == "darwin":
             try:
                 return Backend(be.MetalBackend(s32, log), s32, np.float32)
             except be.BackendError as e:
                 if log:
                     log("Metal not used ({}); the CPU build runs instead.".format(e))
-        arc = be.auto_arc(s32, log)
+        arc = be.auto_arc(gpu, log)
         if arc is not None:
-            return Backend(arc, s32, np.float32)
+            return Backend(arc, gpu, gpu.real)
         which = "cpu"
     if which == "cpu":
-        return Backend(be.CpuBackend(s64, log), s64, np.float64)
-    if which == "cpu32":
-        return Backend(be.CpuBackend(s32, log), s32, np.float32)
+        return Backend(be.CpuBackend(cpu, log), cpu, cpu.real)
     if which in ("metal", "opencl"):
-        return Backend(be.make_backend(which, log, spec=s32), s32, np.float32)
+        return Backend(be.make_backend(which, log, spec=gpu, prec=prec), gpu, gpu.real)
     raise be.BackendError("unknown backend {!r} (auto, cpu, cpu32, metal or opencl)".format(which))

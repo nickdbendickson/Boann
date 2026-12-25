@@ -7,6 +7,7 @@ same kernels (C++, OpenMP). Python 3.9+ and numpy; a working C++ compiler for th
 
 ```
 python3 boann.py run DECK.par  [--solver acc|fv|fv2|dg2|subfv|nit] [--backend auto|metal|opencl|cpu]
+                               [--precision auto|single|double]
 python3 boann.py run CASE.toml                 # a TOML case (see boann/hydro/tomldeck.py)
 python3 boann.py convert CASE.toml             # the .par a TOML case runs as
 python3 boann.py score RESULT.max --ref MAP.tif [--points PTS.geojson] [--buildings BLDG.geojson]

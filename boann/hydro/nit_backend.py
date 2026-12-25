@@ -89,34 +89,37 @@ def _plan(p):
             ("k_end_nit", one)]
 
 
-NIT_SPEC = be.Spec("nit", NIT_KERNEL_SOURCE, be.SHIM, NIT_CPU_SOURCE, NIT_KERNELS, NitParams, _plan)
+NIT_SPEC = be.Spec("nit", NIT_KERNEL_SOURCE, be.SHIM, NIT_CPU_SOURCE, NIT_KERNELS, NitParams, _plan,
+                   real=np.float64, ocl_prelude="#define NIT_REAL double")
 NIT_SPEC_F32 = be.Spec("nit32", NIT_KERNEL_SOURCE, be.SHIM, NIT_CPU_SOURCE_F32, NIT_KERNELS,
                        NitParams, _plan)
 
 
 def make_backend(which="auto", log=None, precision=None):
     """The backend for a NIT run. 'auto': Metal (float32) on a Mac whose GPU works, else the
-    float64 CPU build. 'cpu' is the float64 CPU build; precision='f32' picks the float32 CPU build
-    (tests). 'metal' and 'opencl' run float32."""
-    which = (which or "auto").lower()
-    if which == "auto":
-        which = os.environ.get("DAMSAFETY_MF_BACKEND", "auto").lower()
+    float64 CPU build. precision (precision.py): 'auto' is float64 on the CPU build and float32 on
+    a GPU; 'single' ('f32') and 'double' ('f64') run that on either. Metal has no double."""
+    which, prec = be.choose(which, precision)
+    cpu = NIT_SPEC_F32 if prec == "single" else NIT_SPEC
     if which == "cpu":
-        return be.CpuBackend(NIT_SPEC_F32 if precision == "f32" else NIT_SPEC, log)
+        return be.CpuBackend(cpu, log)
     if which == "metal":
         return be.MetalBackend(NIT_SPEC_F32, log)
     if which == "opencl":
         from .opencl_backend import OpenCLBackend
-        return OpenCLBackend(NIT_SPEC_F32, log)
-    if sys.platform == "darwin":
+        return OpenCLBackend(NIT_SPEC if prec == "double" else NIT_SPEC_F32, log)
+    if sys.platform == "darwin" and prec == "double":
+        if log:
+            log("Metal not used (it has no double precision); the CPU build runs instead.")
+    elif sys.platform == "darwin":
         try:
             return be.MetalBackend(NIT_SPEC_F32, log)
         except be.BackendError as e:
             if log:
                 log("Metal not used ({}); the CPU build runs instead.".format(e))
-    return be.CpuBackend(NIT_SPEC_F32 if precision == "f32" else NIT_SPEC, log)
+    return be.CpuBackend(cpu, log)
 
 
 def real_dtype(bk):
     """The numpy dtype of the kernels' nreal on this backend."""
-    return np.float64 if (bk.kind == "cpu" and bk.spec is NIT_SPEC) else np.float32
+    return bk.spec.real
