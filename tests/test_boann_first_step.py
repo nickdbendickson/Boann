@@ -169,6 +169,54 @@ def test_boann_first_step_does_not_jump_a_peak_that_falls_at_once():
         shutil.rmtree(root, True)
 
 
+def _check_edge(backend):
+    """100 m3/s into the edge cell of a 30 % slope that falls out of a FREE edge. Water leaves that
+    cell several times faster than its waves run: with the wave speed alone the cell filled in one
+    step and drained below 0 in the next, and the clip made half as much water as went in."""
+    fall = 1000.0 - 0.3 * 10.0 * (np.arange(24) + 0.5)
+    east, south = np.tile(fall, (15, 1)), np.tile(fall[:, None], (1, 15))
+    sides = {"E": (east, (7, 23)), "W": (east[:, ::-1], (7, 0)),
+             "S": (south, (23, 7)), "N": (south[::-1], (0, 7))}
+    root = tempfile.mkdtemp(prefix="boann_first_step_")
+    try:
+        for solver in ("fv1", "fvq"):
+            for side, (z, cell) in sides.items():
+                peak = {}
+                for ts in (10.0, 0.02) if side == "E" else (10.0,):
+                    d = os.path.join(root, "{}_{}_{:g}".format(solver, side, ts))
+                    par = _point_deck(d, ts, z, 10.0, cell, ((0, 100.0), (1000, 100.0)), 60.0)
+                    with open(os.path.join(d, "run.bci")) as f:
+                        bci = f.read().replace("E 0 ", side + " 0 ")
+                    with open(os.path.join(d, "run.bci"), "w") as f:
+                        f.write(bci)
+                    s = _run(solver, par, backend)
+                    assert abs(s["mass_error_m3"]) < 1e-4 * s["injected_m3"], (solver, side, s[
+                        "mass_error_m3"], s["injected_m3"])
+                    peak[ts] = grid(d, "max")[cell]
+                if side == "E":
+                    fine = peak[0.02]
+                assert abs(peak[10.0] - fine) < 0.05 * fine, (solver, side, peak, fine)
+    finally:
+        shutil.rmtree(root, True)
+
+
+def test_boann_first_step_at_a_steep_open_edge_makes_no_water():
+    need_cpu_build()
+    _check_edge("cpu")
+
+
+def test_boann_first_step_at_a_steep_open_edge_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL device here ({})".format(why))
+    _check_edge("opencl")
+
+
+def test_boann_first_step_at_a_steep_open_edge_metal():
+    need_metal()
+    _check_edge("metal")
+
+
 def test_boann_first_step_rule_does_not_hold_for_a_steady_stream():
     """0.5 m3/s down a channel 2 m wide on a 20 % slope, 1 m cells: once the stream runs, the rule
     leaves the step alone, so the run takes about the steps it takes with a short initial_tstep."""
@@ -205,11 +253,12 @@ def test_boann_first_step_leaves_an_established_source_alone():
 
 
 def test_boann_first_step_rule_is_one_copy():
-    """mf_src_dt is the same text in the four kernels, and each calls it once."""
+    """mf_src_dt is the same text in the four kernels, and each calls it."""
     body = []
     for name in ("kernels_fv2.metal", "kernels_dg2.metal", "kernels_fv.metal", "kernels_fvq.metal"):
         s = kernel_source(name).replace("\r\n", "\n")
         i = s.index("inline float mf_src_dt(")
         body.append(s[i:s.index("\n}\n", i)])
-        assert s.count("mf_src_dt(dt, src[e]") == 1, name
+        n = 1 if name in ("kernels_fv2.metal", "kernels_dg2.metal") else 2   # 2: open-edge outflow
+        assert s.count("mf_src_dt(dt, src[e]") == n, name
     assert len(set(body)) == 1

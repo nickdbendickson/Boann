@@ -897,8 +897,9 @@ inline bool qt_on(device const uint* tsk, uint c, constant Params& p) {
 // The step for a cell that a point source fills (kernels_fv2.metal's mf_src_dt, word for word; here
 // since 16.0.2). S_WMAX knows only the water already there, so on dry ground a step used to be
 // initial_tstep long whatever the inflow, and the whole step's inflow stood up in the source cell:
-// the cell's peak, and the wave that ran off it, were too high, and where the inflow then fell or
-// stopped the cell drained below 0 and the depth clip made water. Where the step would more than double the cell's depth, the wave speed of the depth it ends at counts too:
+// the cell's peak, and the wave that ran off it, were too high, and the cell could drain below 0
+// in the next step, where the depth clip made water. Where the step would more than double the
+// cell's depth, the wave speed of the depth it ends at counts too:
 // dt (un + sqrt(g (hc + r dt))) <= cfl dx, r = q / dx^2, un the cell's larger |velocity component|.
 // A source in water it does not double (an established flow) leaves the step alone.
 inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float dx, float g) {
@@ -917,6 +918,31 @@ inline float mf_src_dt(float dt, float q, float hc, float un, float cfl, float d
         t -= f / (un + c + 0.5f * t * g * r / c);
     }
     return t;
+}
+
+// The steepest bed slope into cell e from its inward neighbour across the grid's FREE edges, 0 where
+// it has none: water leaves such a cell at the floor speed (mf_free_und), which on steep ground is
+// several times its wave speed. A source there whose step did not count it filled the cell in one
+// step and drained it below 0 in the next, over and over, and the depth clip made water: up to as
+// much as went in.
+inline float mf_src_slope(device const float* z, device const float* cs, device const uint* fcell,
+                          device const uint* fnb, device const uint* finfo, device const uint* coff,
+                          device const uint* cface, uint e, constant Params& p) {
+    float s = 0.0f;
+    for (uint j = coff[4u * e]; j < coff[4u * e + 4u]; ++j) {
+        uint k = cface[j];
+        uint info = finfo[k];
+        bool xa = (info & 1u) == 0u;
+        uint kind = info >> 1;
+        if (kind != QT_EDGE_L && kind != QT_EDGE_R) continue;
+        bool cl = kind == QT_EDGE_L;
+        uint side = xa ? (cl ? MF_E : MF_W) : (cl ? MF_S : MF_N);
+        uint jn = fnb[2u * k + (cl ? 0u : 1u)];
+        if ((p.free_mask & side) != 0u && jn != QT_NONE) {
+            s = fmax(s, (z[jn] - z[e]) / (0.5f * (cs[e] + cs[jn])));
+        }
+    }
+    return s;
 }
 
 kernel void k_begin_fvq(MF_ARGS_FVQ) {
@@ -955,8 +981,14 @@ kernel void k_begin_fvq(MF_ARGS_FVQ) {
         uint e = s_cell[i];
         if (src[e] > 0.0f) {
             float he = h[e];
-            dt = mf_src_dt(dt, src[e], he, fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he))),
-                           cfl, cs[e], p.g);
+            float un = fmax(fabs(mf_vel(hu[e], he)), fabs(mf_vel(hv[e], he)));
+            dt = mf_src_dt(dt, src[e], he, un, cfl, cs[e], p.g);
+            float slope = mf_src_slope(z, cs, fcell, fnb, finfo, coff, cface, e, p);
+            if (slope > 0.0f) {     // the outflow speed at the depth just found, the most it can reach
+                float hr = he + src[e] * dt / (cs[e] * cs[e]);
+                un = fmax(un, mf_free_und(0.0f, slope, hr, n2[e], 1.0f, 0.0f, slope));
+                dt = mf_src_dt(dt, src[e], he, un, cfl, cs[e], p.g);
+            }
         }
     }
     if (p.clip_end != 0u && dt >= rem) {

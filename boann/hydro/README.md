@@ -1803,11 +1803,16 @@ forward Euler in time:
   sub-grid FV from 16.0.2): the first step of an inflow on dry ground used to be `initial_tstep`
   long whatever the inflow. The peak in the source cell was then too high (22 m for 5.3 m on FV1 in
   `test_boann_first_step.py`'s case at `initial_tstep` 10), and the depth clip could make water: on
-  FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` where it then fell at once. Sub-grid FV
+  FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` less, and most where it then fell at
+  once. FV1 and `fvq` count the outflow speed too where the source cell is on a FREE edge whose
+  ground falls outward; on FV2 and DG2 keep a point inflow a cell or more inside a steep FREE edge,
+  or they can make water there. Sub-grid FV
   takes the rule by volume, on the wet part of the cell, and for the largest inflow in the step
-  (`mf_src_dt_sub`, `mf_series_max`). On steep ground its later
+  (`mf_src_dt_sub`, `mf_series_max`); while its source cell is still dry it takes short steps from
+  up to `initial_tstep` before the inflow starts. A peak shorter than its step can still be missed
+  (the run warns). On steep ground its later
   steps can still be coarse: on a 20 % slope under 40 and 80 m cells (r = 4 and 8) peaks well below
-  the source were 0.9 and 1.6 m off; `cfl` 0.2 or `initial_tstep` 1 brought both within 0.4 m.
+  the source were 0.8 and 1.6 m off; `cfl` 0.2 or `initial_tstep` 1 brought both within 0.4 m.
   FREE edges let water out only, and
   (14.0.0) the ground and the water go on past them: the edge face is solved like an interior face
   against a ghost one cell out whose bed keeps the bed's fall to the edge and whose surface falls

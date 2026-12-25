@@ -886,8 +886,8 @@ kernel void k_begin_subfv(MF_ARGS_SUBFV) {
     }
     // the inflow's own wave speed counts in the CFL (mf_src_dt_sub); sources sharing a cell are
     // summed first. The step takes the rate at its end, which a shorter step moves, so the cut is
-    // made for the largest rate in the step: once, not again for each new end, and a peak that falls
-    // at once is not jumped. (A loop that cleared and summed src for every new end was miscompiled by
+    // made for the largest rate in the step: once, not again for each new end. A peak that falls at
+    // once is then jumped only where it falls within the cut step (coarse cells). (A loop that cleared and summed src for every new end was miscompiled by
     // an OpenCL driver, PoCL 7.2: each source's water went in twice.)
     float ts = p.t0 + sf[S_T];
     for (uint i = 0; i < p.n_src; ++i) src[s_cell[i]] = 0.0f;
