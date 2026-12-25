@@ -24,6 +24,13 @@ is a wall. (FV1, FV2, DG2, the quadtree FV1 and sub-grid FV opened a whole side 
 to 16.0.1.) The quadtree keeps the cells at the ends of an opening fine; sub-grid FV closes the
 others' share of a coarse edge face; NIT goes by the centres of its coarse cells.
 
+A pool that stands level at a FREE edge drains on some solvers and stands on others, where the ground
+falls toward the edge. FV1, DG2, the quadtree FV1 and sub-grid FV take the water past the edge to fall
+as the ground does, so the pool runs out; FV2, ACC, the quadtree ACC and NIT go by the slope of the water
+surface, which is 0. With 32,000 m3 standing on a 0.5 % slope, 20 m3/s let in and the E and S sides
+FREE, 400 s let out 29,099 m3 on FV1 and the quadtree FV1, 29,059 on DG2 and 30,848 on sub-grid FV, but
+56 on FV2 and none on ACC, the quadtree ACC and NIT.
+
 On a Mac with a Metal GPU it runs there. On Windows with an Intel Arc, ACC, FV1, FV2, DG2 and
 sub-grid FV run on the Arc through OpenCL (Boann 14.19.0). Everything else runs on the CPU build of
 the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU runs when asked for.
