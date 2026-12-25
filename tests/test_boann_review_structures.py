@@ -266,6 +266,184 @@ def test_boann_review_unread_crest_warnings_reach_run_json():
             assert sum(word in m for m in said) == 1, (word, said)
 
 
+def _road_deck(d, engine, clip):
+    """Volume (m3) that crosses a road at grade running east from a levee, drawn from its breaklinedem
+    (1 m), whose ground falls from 1.5 m at the levee (x = 50) to 0 at x = 80; 1 m of water north
+    of the road on the low plain. clip: the breaklinedem holds 12 m on each side of the levee."""
+    ny, nx = 12, 40
+
+    def ground(x):
+        return np.clip(1.5 * (80.0 - x) / 30.0, 0.0, 1.5)
+
+    z = np.tile(ground((np.arange(nx) + 0.5) * DX), (ny, 1))
+    h = np.zeros((ny, nx))
+    h[:6, 17:] = 1.0
+    xf = np.arange(nx * 5) + 0.5
+    a = np.tile(ground(xf), (ny * 5, 1))
+    if clip:
+        a[:, np.abs(xf - 50.0) > 12.0] = -9999.0
+    _asc(os.path.join(d, "fine.asc"), a, 1.0)
+    _lines(os.path.join(d, "st.geojson"), [({"type": "road", "name": "county road"},
+                                            [(50.0, 30.0), (200.0, 30.0)])])
+    s = RUN[engine](_deck(d, z, h, DX, 600.0, ["structurefile st.geojson", "breaklinedem fine.asc"]
+                          + (["subgrid 2"] if engine in COARSE else [])))
+    return float(_depth(d)[6:].sum()) * DX * DX, s.get("structure_warnings") or []
+
+
+def test_boann_review_road_past_a_clipped_crest_dem_stays_at_grade():
+    """A road that runs on past a breaklinedem clipped to the levee it leaves follows the model ground
+    there, and the run says so with the count and place (before: the crest read at the levee, 1.5 m,
+    ran on as a wall that held nine tenths of the water back)."""
+    need_cpu_build()
+    for engine in ("acc", "fv1", "nit", "subfv"):
+        with _Dir() as d:
+            full, said = _road_deck(d, engine, False)
+            assert full > 1000.0 and not said, (engine, full, said)
+        with _Dir() as d:
+            v, said = _road_deck(d, engine, True)
+            assert abs(v - full) < 0.02 * full, "{}: {:.1f} m3 across, {:.1f} with lidar all along"\
+                .format(engine, v, full)
+            assert len(said) == 1, said
+            for w in ("road county road", "fine.asc", "past the last crest read", "model ground",
+                      "crest_z", "y 30"):
+                assert w in said[0], (w, said)
+
+
+def test_boann_review_gap_in_a_sloping_crest_is_linear_between_the_crests_read():
+    """Between two crests read the gap follows the line from one to the other; past them both it is
+    the model ground, on either side and whichever way the line is drawn."""
+    g = bc9.Grid(NX, NY, DX, 0.0, 0.0)
+    f = bl.FineDEM.__new__(bl.FineDEM)
+    f.dx, f.xll, f.ytop, f.nx, f.ny = 1.0, 0.0, 60.0, 100, 60
+    y = 60.0 - (np.arange(60) + 0.5)
+    f.z = np.tile((5.0 + 0.1 * y)[:, None], (1, 100))
+    f.z[(y > 19.0) & (y < 41.0)] = np.nan
+    f.z[(y < 11.0) | (y > 49.0)] = np.nan
+    for xy in ([(50.0, 60.0), (50.0, 0.0)], [(50.0, 0.0), (50.0, 60.0)]):
+        w = stc.place([stc.Structure("w", "weir", xy)], g, np.zeros((NY, NX)), f, dem_name="f.asc")
+        crest = [w.faces[(0, r * (NX + 1) + 10)][0] for r in range(NY)]
+        # read at y 41 to 49 and 11 to 19, on two faces each, the next face takes theirs
+        assert crest[0] == stc.NO_SILL and crest[-1] == stc.NO_SILL, crest
+        got = np.asarray(crest[1:-1])
+        assert np.all(np.diff(got) <= 1e-9) and got[0] > 9.0 and got[-1] < 6.2, crest
+        assert np.all(np.abs(np.diff(got[3:7])) < 1.2), crest
+        assert len(w.warnings) == 1 and "in a gap" in w.warnings[0] and \
+            "2 past the last" in w.warnings[0], w.warnings
+
+
+def test_boann_review_unused_crest_that_is_not_a_number_does_not_stop():
+    """crest_z NaN, as an attribute table with blanks is written, on a weir with its own vertex z, a
+    pump and a gate, none of which needs it: placed as with the property absent (before: a stop)."""
+    nan = float("nan")
+    g = bc9.Grid(NX, NY, DX, 0.0, 0.0)
+    xy = [(50.0, 60.0), (50.0, 0.0)]
+    for kind, z, props in (("weir", [1.5, 1.5], {}), ("road", [1.5, 1.5], {}),
+                           ("gate", None, {"opening": 0.5}), ("gate", None, {"opening": 1, "sill": 0.2}),
+                           ("pump", None, {"on": 1.0, "q": 1.0})):
+        a, b = (stc.place([stc.Structure("s", kind, xy, z, p)], g, np.zeros((NY, NX)))
+                for p in (props, dict(props, crest_z=nan)))
+        assert a.faces == b.faces and len(a.pumps) == len(b.pumps), kind
+        assert b.warnings == [], kind
+    need_cpu_build()
+    with _Dir() as d:
+        h = np.zeros((NY, NX))
+        h[:, :10] = 1.0
+        _lines(os.path.join(d, "st.geojson"),
+               [({"type": "weir", "name": "w", "crest_z": nan}, [(50, 65, 1.5), (50, -5, 1.5)]),
+                ({"type": "pump", "name": "p", "crest_z": nan, "on": 5.0, "q": 1.0},
+                 [(20, 30), (80, 30)])])
+        RUN["acc"](_deck(d, np.zeros((NY, NX)), h, DX, 60.0, ["structurefile st.geojson"]))
+        assert _depth(d)[:, 10:].max() < 1e-4
+
+
+def _gapped(d, engine, north, hole, word="breaklinefile"):
+    """(volume east of the ridge, warnings) for a line along it whose breaklinedem has a hole."""
+    h = np.zeros((NY, NX))
+    h[:, :10] = 1.0
+    _fine(d, hole)
+    cs = [(50.0, 60.0), (50.0, 0.0)]
+    _lines(os.path.join(d, "l.geojson"), [({"name": "dike"}, cs if north else cs[::-1])])
+    s = RUN[engine](_deck(d, np.zeros((NY, NX)), h, DX, 600.0,
+                          [word + " l.geojson", "breaklinedem fine.asc"]))
+    return float(_depth(d)[:, 10:].sum()) * DX * DX, (s["breaklines"].get("warnings") or [])
+
+
+def test_boann_review_breakline_with_part_of_its_crest_unread_warns():
+    """NoData under one end of a breakline: open at ground level there when the line is drawn from that
+    end, on the last crest read when drawn toward it. Either way the run says how many faces, where
+    and what to do (before: nothing). With the whole crest read there is no warning."""
+    need_cpu_build()
+    for engine in ("acc", "fv1", "accq"):
+        for north, word in ((False, "3 faces open at ground level, the first at x 50, y 2"),
+                            (True, "3 faces on the crest read before them, the first at x 50, y 12")):
+            with _Dir() as d:
+                v, said = _gapped(d, engine, north, lambda y: y < 20.0)
+                assert (v < 0.01) == north, (engine, north, v)
+                assert len(said) == 1, (engine, said)
+                for w in ("dike", word, "fine.asc", "crest_z"):
+                    assert w in said[0], (w, said)
+    with _Dir() as d:
+        assert _gapped(d, "acc", True, None) == (0.0, [])
+
+
+# -- the second round: padding of the coarse grid, and a line along the border ----------------------
+
+def test_boann_review_line_past_a_padded_edge_holds_the_water():
+    """`subgrid 4` on a DEM of 9 or 10 rows, or 18 columns, which the coarse grid pads: the crest of a
+    line beyond the DEM stays off the last coarse face, as on ACC (before: 1080 to 1206 m3 went
+    through the levee's last coarse face)."""
+    need_cpu_build()
+    for ny, nx, cs in ((10, 20, [(40, 50, 1.5), (40, 0, 1.5), (40, -10, 0)]),
+                       (9, 20, [(40, -10, 0), (40, 0, 1.5), (40, 45, 1.5)]),
+                       (12, 18, [(0, 40, 1.5), (90, 40, 1.5), (100, 40, 0)])):
+        for engine, word in (("acc", "breaklinefile"), ("subfv", "breaklinefile"),
+                             ("subfv", "structurefile"), ("nit", "structurefile")):
+            h = np.zeros((ny, nx))
+            dry = np.s_[:, 8:] if cs[0][0] == cs[1][0] else np.s_[4:, :]
+            h[:] = 1.0
+            h[dry] = 0.0
+            with _Dir() as d:
+                _lines(os.path.join(d, "l.geojson"), [({"name": "levee", "type": "weir"}, cs)])
+                RUN[engine](_deck(d, np.zeros((ny, nx)), h, DX, 600.0, [word + " l.geojson"]
+                                  + (["subgrid 4"] if engine in COARSE else [])))
+                v = float(_depth(d)[dry].sum()) * DX * DX
+                assert v < 0.01, "{} {} {} rows, {} columns: {:.1f} m3 through".format(
+                    engine, word, ny, nx, v)
+
+
+def test_boann_review_line_along_the_border_keeps_its_crest_where_it_turns_in():
+    """A line inside the grid that runs low along its border and then turns in as a levee holds the
+    water at the turn, whether it runs on the border or a little to either side (before: the crest
+    of the border's stretch went to the first face inside, and 1500 m3 went through)."""
+    need_cpu_build()
+    h = np.zeros((NY, NX))
+    h[:, :10] = 1.0
+    for y in (0.0, 1.0, -1.0):
+        cs = [(0, y, 0), (48, y, 0), (50, y, 1.5), (50, 30, 1.5), (50, 60, 1.5)]
+        for engine, word in (("acc", "breaklinefile"), ("fv1", "structurefile")):
+            with _Dir() as d:
+                _lines(os.path.join(d, "l.geojson"), [({"name": "levee", "type": "weir"}, cs)])
+                RUN[engine](_deck(d, np.zeros((NY, NX)), h, DX, 600.0, [word + " l.geojson"]))
+                v = float(_depth(d)[:, 10:].sum()) * DX * DX
+                assert v < 0.01, "{} y {}: {:.1f} m3 through the levee".format(engine, y, v)
+
+
+def test_boann_review_lines_near_the_border_get_the_larger_grids_crest():
+    """Random lines inside the grid, many along its border: each face on the grid has the crest a
+    larger grid gives it."""
+    p, rng = 6, np.random.default_rng(7)
+    g = bc9.Grid(NX, NY, DX, 0.0, 0.0)
+    big = bc9.Grid(NX + 2 * p, NY + 2 * p, DX, -p * DX, -p * DX)
+    z, zb = np.full((NY, NX), -100.0), np.full((big.ny, big.nx), -100.0)
+    for k in range(300):
+        x = np.sort(rng.uniform(0.0, 100.0, 3))
+        y = [rng.uniform(0.0, 2.5), rng.uniform(0.0, 2.5), rng.uniform(5.0, 60.0)]
+        ln = bl.Line("a", list(zip(x, y)), rng.uniform(0.0, 9.0, 3))
+        b = bl.place([ln], big, zb)
+        for key, v in bl.place([ln], g, z).items():
+            assert v == b[_pad_key(key, NX, p)], (k, key, v, b[_pad_key(key, NX, p)])
+
+
 # -- 8: a culvert whose inlet alone reads its level from its patch ----------------------------------
 
 def _ditch(flip=False):

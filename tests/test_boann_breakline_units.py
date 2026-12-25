@@ -318,7 +318,10 @@ def test_boann_breaklinedem_in_decimetres_or_centimetres_under_the_line_stops():
         fine = bl.FineDEM(fine_path, deckio._read_asc)
         assert len(bl._fine_pairs(fine, _grid(), _terrain())[0]) < bl.MIN_PAIRS
         crest, said = _quiet(lambda: _with_dem(d, s))
-        assert len(crest) == 10 and said == [], (len(crest), said)       # metres: runs
+        # metres: runs; the 26 faces before the strip have no crest, and the one next to it takes
+        # the strip's
+        assert len(crest) == 10 and len(said) == 1, (len(crest), said)
+        assert "line1 (26 faces open at ground level" in said[0], said
         cm = np.where(s > -9000.0, s * 100.0, s)
         _stops(lambda: _with_dem(d, cm), ["line1", "lidar.asc", "more than 350 m", "up to 30"])
         # a no-data value the header does not declare, under part of the line
