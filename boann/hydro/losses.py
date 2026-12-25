@@ -285,7 +285,7 @@ def from_par(par, wd, shape, valid, has_rain=True):
     elif any(_given(par, k) for k in ("snow_ddf", "snow_tbase", "swe", "swefile")):
         raise EngineError("the snow words need snowmelt (a melt-rate series) or snow_tempfile")
     runon = _given(par, "runon") and str(par.get("runon")).strip().lower() not in (
-        "0", "off", "no", "false")
+        "0", "0.0", "off", "no", "false")       # 0.0: a TOML case's 0 up to 16.0.1 (engine_nit._flag)
     if m == "none" and fz is None and melt is None:
         if runon:
             raise EngineError("'runon' needs losses greenampt")

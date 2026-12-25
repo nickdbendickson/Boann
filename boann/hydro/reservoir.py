@@ -602,14 +602,30 @@ class Reservoir:
         if self.below_table_s is None:
             return []
         z, v = self.storage.level(self.storage.v[0]), float(self.storage.v[0])
-        return ["the reservoir's storage table stops at level {:g} m ({:g} m3), and the breach (bottom {:g} m) or "
-                "the spillway still flows there. The pool came down to that level at {:.2f} h{}. Boann "
+        low, br = float(self.storage.z[0]), self.breach
+        breached = br.t0 is not None and z > br.bottom
+        opening = "the breach (bottom {:g} m)".format(br.bottom) if breached else "the spillway"
+        came = "The pool came down to that level at {:.2f} h{}. ".format(
+            self.below_table_s / 3600.0, "" if self.empty_s is None else
+            " and held no more water at {:.2f} h".format(self.empty_s / 3600.0))
+        if low < z and v <= 0.0:                # the table says so itself: there is nothing to add to it
+            return ["the reservoir's storage table holds no water from level {:g} m down to {:g} m, and {} still "
+                    "flows at {:g} m. {}From then on the outflow is no more than the inflow. The volume let out is "
+                    "the table's; only if the pool does hold water below {:g} m is the end of the outflow "
+                    "wrong".format(z, low, opening, z, came, z)]
+        if low < z:
+            return ["the reservoir's storage table gives the same {:g} m3 at every level from {:g} m up to {:g} m, "
+                    "and {} still flows at {:g} m. {}Boann holds the pool at that level until those {:g} m3 have "
+                    "run out too, and an empty pool lets out only its inflow, so the end of the outflow is "
+                    "approximate. Give the volumes below {:g} m as they fall, to 0 m3 at the pool's floor".format(
+                        v, low, z, opening, z, came, v, z)]
+        return ["the reservoir's storage table stops at level {:g} m ({:g} m3), and {} still flows there. {}Boann "
                 "holds the pool at that level{}, and an empty pool lets out only its inflow, so the end of "
-                "the outflow is approximate. Give the table down to the breach bottom".format(
-                    z, v, self.breach.bottom, self.below_table_s / 3600.0,
-                    "" if self.empty_s is None else " and held no more water at {:.2f} h".format(
-                        self.empty_s / 3600.0),
-                    " until the {:g} m3 below it have run out too".format(v) if v > 0.0 else "")]
+                "the outflow is approximate. Give the table down to {}".format(
+                    z, v, opening, came,
+                    " until the {:g} m3 below it have run out too".format(v) if v > 0.0 else "",
+                    "the level where the spillway stops" if not breached else "the breach bottom" if v > 0.0 else
+                    "the breach bottom, with 0 m3 there if the pool holds no water below {:g} m".format(z))]
 
 
 def load(path):

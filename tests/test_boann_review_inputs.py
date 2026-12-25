@@ -5,6 +5,8 @@
 - a TOML integer became 0.0 or 4.0 in the deck, and 0.0 is no "off" to a NIT flag; a false did not
   turn off a word that is on by default (tomldeck.py);
 - a curve number, moisture deficit, Ks or suction head outside its range was clipped (losses.py);
+- `boann ensemble` ran its members up to the first whose drawn value no run takes, then stopped with
+  no maps (ensemble.py);
 - `boann ensemble` with nscale turned a Manning grid's no-data cells into an n unless the grid's
   no-data value was -9999 (ensemble.py)."""
 import filecmp
@@ -15,11 +17,11 @@ import tempfile
 
 import numpy as np
 
-from boann.hydro import cli, engine as mfe, engine_nit, ensemble, tomldeck
+from boann.hydro import cli, deckwords, engine as mfe, engine_nit, ensemble, fvdeck, losses, tomldeck
 from boann.hydro.cases import valley_deck, write_asc
 from boann.hydro.deckio import read_par
 from common import need_cpu_build
-from test_boann_rain import _deck
+from test_boann_rain import _deck, _slope
 from test_boann_reservoir import _case, _res
 
 
@@ -115,6 +117,29 @@ def test_boann_review_an_empty_pool_in_a_run():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_review_the_storage_table_warning_says_what_the_table_holds():
+    def said(storage, **kw):
+        r = _res(storage=storage, **kw)
+        r.route(2 * 3600.0)
+        assert len(r.warnings()) == 1, r.warnings()
+        return r.warnings()[0]
+    # tables that reach the breach bottom (100 m) and hold no water below 102 m: nothing to ask for
+    for low in ([[100, 0]], [[90, 0], [99, 0]], [[101, 0]]):
+        w = said(low + [[102, 0], [110, 1e6]])
+        assert "holds no water from level 102 m down to {} m".format(low[0][0]) in w, w
+        assert "stops at" not in w and "Give the table" not in w, w
+    w = said([[90, 5e4], [102, 5e4], [110, 1e6]])
+    assert "the same 50000 m3 at every level from 90 m up to 102 m" in w and "stops at" not in w, w
+    # tables that do stop above it
+    w = said([[102, 0], [110, 1e6]])
+    assert "stops at level 102 m (0 m3)" in w and "down to the breach bottom, with 0 m3 there if" in w, w
+    w = said([[102, 5e4], [110, 1e6]])
+    assert "stops at level 102 m (50000 m3)" in w and w.endswith("Give the table down to the breach bottom"), w
+    # the table reaches the breach bottom, and it is the spillway that flows on
+    w = said([[100, 0], [110, 1e6]], spillway=[[90, 0], [98, 20], [110, 50]])
+    assert "the spillway still flows there" in w and "breach" not in w, w
+
+
 TOML = """[domain]
 dem = "run.dem.asc"
 roughness_file = "run.n.asc"
@@ -191,6 +216,46 @@ def test_boann_review_toml_nit_flags_at_zero_run_as_no_flags():
         for ext in ("max", "mass"):
             assert filecmp.cmp(os.path.join(tmp, "plain", "run." + ext),
                                os.path.join(tmp, "zero", "run." + ext), shallow=False), ext
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_toml_false_turns_off_what_is_on_by_default():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+
+        def deck(name, words):
+            toml = os.path.join(tmp, name + ".toml")
+            with open(toml, "w") as f:
+                f.write(TOML.format(name, words).replace('"nit"', '"dg2"'))
+            return tomldeck.par_for_run(toml)[0]
+
+        def run(name, words):
+            par = deck(name, words)
+            cli.run(par, solver="dg2", backend="cpu", quiet=True)
+            with open(os.path.join(tmp, name, "run.max"), "rb") as f:
+                return f.read()
+        raw, held = run("raw", "nolimitslopes = true"), run("held", "")
+        assert raw != held
+        assert run("off", "limitslopes = false") == raw, "limitslopes = false left the limiter on"
+        assert run("on", "limitslopes = true") == held
+        for off in ("false", "0", "0.0", '"0"', '"off"'):
+            assert fvdeck.Deck(deck("w", "limitslopes = " + off)).dg2_limiter is False, off
+            assert fvdeck.Deck(deck("w", "nolimitslopes = " + off)).dg2_limiter is True, off
+        for on in ("true", "1", '"on"'):
+            assert fvdeck.Deck(deck("w", "limitslopes = " + on)).dg2_limiter is True, on
+        with open(deck("w", "culvert_relax = false\nculvert_sense = false\nqt_dryskip = false\n"
+                            "nitcrests = false")) as f:
+            lines = f.read().split("\n")
+        for line in ("culvert_relax 0", "culvert_sense 0", "qt_dryskip 0", "nitcrests 0"):
+            assert line in lines, (line, lines)
+        # a .par's limitslopes is another program's word, whose value Boann does not read
+        for v, n in (("0", 1), ("off", 1), (True, 0), ("1", 0)):
+            for solver in ("dg2", "fv"):
+                w = [x for x in deckwords.unread({"limitslopes": v}, solver) if "nolimitslopes" in x]
+                assert len(w) == (n if solver == "dg2" else 0), (v, solver, w)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -275,6 +340,93 @@ def test_boann_review_soil_values_in_range_run_as_before():
         assert _soil(tmp, "ga gap", "greenampt", GA, {"ga_dtheta": (gap, -9999.0)}) == one
         full = _soil(tmp, "full", "greenampt", dict(GA, ga_dtheta=1))
         assert _soil(tmp, "full32", "greenampt", dict(GA, ga_dtheta=1.0000001)) == full
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_runon_at_zero_is_off():
+    valid = np.ones((3, 3), bool)
+    for v in ("0", "0.0", "off", "no", "false", True, "1"):
+        par = dict({k: str(x) for k, x in GA.items()}, losses="greenampt", runon=v)
+        on = losses.from_par(par, ".", valid.shape, valid).runon
+        assert on is (v in (True, "1")), "runon {} gave {}".format(v, on)
+
+
+def _ensemble(case, **kw):
+    """What boann ensemble of this case says when it stops, and the names of the members it ran."""
+    real, ran = cli.run, []
+
+    def run(p, **k):
+        ran.append(os.path.basename(os.path.dirname(p)))
+        return real(p, **k)
+    cli.run = run
+    try:
+        js = ensemble.run(case, backend="cpu", quiet=True, **kw)
+        return js, ran
+    except (RuntimeError, ValueError) as e:
+        return "{}: {}".format(type(e).__name__, e), ran
+    finally:
+        cli.run = real
+
+
+def test_boann_review_an_ensemble_stops_before_its_first_run_on_a_value_no_run_takes():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        out = os.path.join(tmp, "ens")
+        si = ["z_units metres", "xy_units metres"]
+        scs = _deck(os.path.join(tmp, "scs"), _slope(16, 24), rain=RAIN, sim=600, free="E",
+                    extra=["losses scs", "cn 90"] + si)
+
+        def stops(case, *says, **kw):
+            got, ran = _ensemble(case, out_dir=out, **kw)
+            assert not ran, "{} member(s) ran before it stopped: {}".format(len(ran), got)
+            assert isinstance(got, str) and got.startswith("EnsembleError"), got
+            assert all(s in got for s in says), (says, got)
+
+        def runs(case, **kw):
+            got, ran = _ensemble(case, out_dir=out, **kw)
+            assert not isinstance(got, str), got
+            assert len(ran) == len(got["members"]) == got["members_used"], got
+            return got
+        # the draws of seed 1: 97.4 and 103.2 are the largest
+        stops(scs, "s020", "cn 103.223", "1 to 100", "tri:min,mode,max",
+              dists=["cn=lognormal:90,0.06"], sample=20)
+        stops(scs, "m002_cn103", "2 of 3 members", "m003_cn0.75 (cn 0.75)", vary=["cn=80,103,0.75"])
+        for solver in ("fv", "fv2", "dg2", "fvq", "accq", "nit"):
+            stops(scs, "m002_cn103", "1 to 100", vary=["cn=80,103"], solver=solver)
+        for key, bad, solver in (("nscale", "-1", "acc"), ("qscale", "-2", "acc"), ("fpfric", "-0.05", "fv"),
+                                 ("nscale", "nan", "acc"), ("cn", "nan", "acc"), ("fpfric", "low", "acc"),
+                                 ("theta", "1.2", "acc"), ("cfl", "1.2", "fv"), ("subgrid", "99", "nit"),
+                                 ("lossint", "-5", "acc")):
+            stops(scs, "m002", "{} {}".format(key, bad), vary=["{}=1,{}".format(key, bad)], solver=solver)
+        # a value the run has no use for stops nothing, and one held to a bound is named
+        js = runs(scs, vary=["ga_dtheta=0.3,30"])
+        js = runs(scs, vary=["cfl=0.5,0.9"])
+        assert any("cfl above 0.7 as 0.7" in w and "m002_cfl0.9 0.9" in w for w in js["warnings"]), js["warnings"]
+        js = runs(scs, vary=["subgrid=2,2.6"], solver="nit")
+        assert any("subgrid as the whole number below it: m002_subgrid2.6 2.6" in w for w in js["warnings"]), js
+        # a value laid on a grid's no-data cells counts where there are any on the DEM
+        ga = _deck(os.path.join(tmp, "ga"), _slope(16, 24), rain=RAIN, sim=600, free="E",
+                   extra=["losses greenampt", "ga_ks 5", "ga_psi 100", "ga_dthetafile d.asc"] + si)
+        share = np.full((16, 24), 0.3)
+        write_asc(os.path.join(tmp, "ga", "d.asc"), share, 0.0, 0.0, 10.0, fmt="%.3f")
+        runs(ga, vary=["ga_dtheta=0.2,1.5"])
+        share[3, 4] = -9999.0
+        write_asc(os.path.join(tmp, "ga", "d.asc"), share, 0.0, 0.0, 10.0, fmt="%.3f")
+        stops(ga, "m002_ga_dtheta1.5", "no-data cells take ga_dtheta 1.5", "0 to 1", vary=["ga_dtheta=0.2,1.5"])
+        # the reservoir file's entries
+        dam = _case(tmp, {"width": 30.0, "hours": 0.5})
+        stops(dam, "m002_res_weir_c1.7", "res_weir_c 1.7", "0.3-1.5", vary=["res_weir_c=1,1.7"])
+        stops(dam, "res_bottom 311.5", "not below the crest", vary=["res_bottom=304,311.5"])
+        with open(os.path.join(tmp, "case", "area.csv"), "w") as f:
+            f.write("level,volume\n305,50000\n312,2000000\n")
+        with open(os.path.join(tmp, "case", "dam.reservoir.json")) as f:
+            spec = json.load(f)
+        spec["storage"] = spec.pop("area")
+        with open(os.path.join(tmp, "case", "dam.reservoir.json"), "w") as f:
+            json.dump(spec, f)
+        stops(dam, "res_start_level 304", "305 or more", "50000 m3", vary=["res_start_level=310,304"])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

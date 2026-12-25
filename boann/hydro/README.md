@@ -213,7 +213,8 @@ programs' output, logging and GPU switches pass in silence. To keep a line the c
 `#` before it. Not covered: a word Boann reads that the chosen solver has no use for (`qt_tol`
 without a quadtree), a word given twice (the last line counts), and a deck run with
 `--solver external`. `boann ensemble` stops on a `--vary` or `--dist` key Boann does not read and on
-a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, `qscale` or a `res_` key, and `ensemble.json`'s `warnings` name the deck's unused words, the
+a misspelt `--members` column, and on a blank cell under a deck word, `nscale`, `qscale` or a `res_` key, on any member that could not run
+(below), and `ensemble.json`'s `warnings` name the deck's unused words, the
 members file's other columns, an ensemble whose members all came out the same, and what the members' own
 `run.json` files warn of: one line for each kind, with the members and the words of the worst; each
 member's own list is under `members`.
@@ -379,6 +380,12 @@ hypercube (`--seed`, default 1), one independent draw per key, with SPEC one of
     boann ensemble dam.toml --sample 50 --dist res_width=tri:20,35,60 \
         --dist res_hours=lognormal:1.0,0.5 --dist res_mode=choice:overtopping,piping
 
+Before the first member runs, every member's deck and files are read as its run would read them. A value
+outside the range a run takes (a curve number of 103 drawn from `cn=lognormal:90,0.06`, a soil value that a
+grid's no-data cells take, a reservoir start level below its storage table) stops the ensemble there, with
+the members, the key, the value and the range. Nothing is clipped to its range: draw such a key from
+`tri` or `uniform`. A `cfl` above 0.7 on ACC, `accq` or NIT, which run it as 0.7, is named in a warning.
+
 Every ensemble now also writes `ensemble_hazard_ge_H3 / H4 / H5 / H6.tif`, the share of members
 whose ARR 2019 hazard class reaches that class, and `ensemble_hazard_max.tif`, the highest class
 of any member; `ensemble.json` lists each member's breach peak and its time. A single run writes
@@ -438,7 +445,7 @@ mode has no headcut or slope failure, so its timing rests on kd, which varies by
 magnitude between soils: sweep it with `boann ensemble --dist res_kd=...`. The full equations
 are in `reservoir.py`'s notes.
 
-Give the storage table down to the breach bottom. The level of a pool below the table's lowest row is
+Give the storage table down to the breach bottom, with 0 m3 from the pool's floor down. The level of a pool below the table's lowest row is
 not known: Boann holds it at that row until the row's volume has run out too, an empty pool lets out only
 its inflow, and `run.json` warns that the end of the outflow is approximate.
 

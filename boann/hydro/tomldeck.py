@@ -61,9 +61,11 @@ writes that .par so it can be read or kept.
     name = "acc"                 # acc, fv, fv2, dg2, subfv, nit (the command line's --solver wins)
     limitslopes = true           # any other key is a .par word: true writes the bare word,
     facerule = "slope"           # false leaves it out, a value writes "word value" (whole
-                                 # numbers as they stand). false writes "word 0" for nitcrests
-                                 # and qt_dryskip, on by default; 0 leaves out a word that is on
-                                 # wherever it stands (depthoff, nolimitslopes, padaptive ...)
+                                 # numbers as they stand). false turns off what is on by default:
+                                 # limitslopes = false (or 0) writes nolimitslopes, nitcrests and
+                                 # qt_dryskip "word 0", culvert_relax and culvert_sense 0, outputs
+                                 # none. 0 or "off" leaves out a word that is on wherever it
+                                 # stands (depthoff, nolimitslopes, padaptive ...)
     ndepth = "0.2 0.06 2.0 0.025"  # one depth-varying n curve everywhere (ACC, FV1, DG2; 14.6.0)
     visc = "wu"                  # DG2 Wu eddy viscosity ("wu C3D C2D"; 14.6.0)
 
@@ -163,10 +165,13 @@ FLAGS = {("sources", "physicalinflow"): "physicalinflow", ("losses", "runon"): "
 # the DEM unit contract (deckio.resolve_units): written as the .par words of the same name
 UNITS = {("domain", "z_units"): "z_units", ("domain", "xy_units"): "xy_units"}
 OFF_FLAGS = {("mesh", "dry_skip"): "qt_dryskip"}    # on by default; false writes '<word> 0'
-# [solver] words: on by default (left out, false did nothing), and on wherever they stand, so that
-# 'word 0' turned them on
-ON_WORDS = ("nitcrests", "qt_dryskip")
+# [solver] words that act without standing in the deck (false, left out, did nothing), with the line
+# that turns each off; and words that are on wherever they stand, so that 'word 0' turned them on
+ON_WORDS = {"nitcrests": ("nitcrests", "0"), "qt_dryskip": ("qt_dryskip", "0"),
+            "limitslopes": ("nolimitslopes", None), "culvert_relax": ("culvert_relax", "0"),
+            "culvert_sense": ("culvert_sense", "0"), "outputs": ("outputs", "none")}
 BARE_WORDS = ("depthoff", "nolimitslopes", "padaptive", "padaptive_all")
+OFF = ("0", "0.0", "off", "no", "false")
 KEPT = {("domain", "crs"), ("domain", "dx_fine"), ("output", "arrival_depths"),
         ("output", "outputs"), ("output", "extent_depths"), ("output", "arrival_bands")}
 SPECIAL = {("domain", "dem_fine"), ("domain", "r"), ("solver", "name"), ("solver", "backend"),
@@ -425,9 +430,11 @@ def read_case(path):
                     if v:
                         lines.append((k, None))
                     elif k.lower() in ON_WORDS:
-                        lines.append((k, "0"))
-                elif k.lower() in BARE_WORDS and v in (0, "0"):
+                        lines.append(ON_WORDS[k.lower()])
+                elif k.lower() in BARE_WORDS and str(v).strip().lower() in OFF:
                     continue
+                elif k.lower() == "limitslopes" and str(v).strip().lower() in OFF:
+                    lines.append(ON_WORDS["limitslopes"])
                 else:
                     lines.append((k, _plain(v, t, k)))
             else:
