@@ -132,7 +132,7 @@ def test_boann_qtbuild_block_map_round_trip():
             raise AssertionError("geojson levels")
         d2 = _deck_obj(z, par={"qt_levels": paths[0]})
         _t, lv2, notes = qtbuild.levels_for_deck(d2)
-        if not np.array_equal(lv, lv2) or "block_map" not in notes:
+        if not np.array_equal(lv, lv2) or notes.get("qt_levels") != "blocks.asc":
             raise AssertionError("the block map did not read back")
     finally:
         shutil.rmtree(d0, ignore_errors=True)
@@ -160,6 +160,57 @@ def test_boann_qtbuild_block_map_keeps_the_inflow_cell_fine():
             raise AssertionError("a far tile changed: {} -> {}".format(lv[0, 0], lv2[0, 0]))
     finally:
         shutil.rmtree(d0, ignore_errors=True)
+
+
+def test_boann_qtbuild_run_on_a_given_block_map():
+    """`boann mesh`, then `boann run` on the block map it wrote, edited (levels = ...), with both
+    quadtree solvers: the run finishes and run.json is written. It stopped after its last step
+    with a TypeError, before the products and run.json: the map's own name came under the
+    block_map of the files the run writes (review #78). block_map in the stats stays the list of
+    files written; qt_levels names the map given."""
+    _need_cpu_build()
+    for solver in ("fvq", "accq"):
+        d = tempfile.mkdtemp(prefix="qtlv_")
+        try:
+            acc = "acc" if solver == "accq" else None
+            p = _toml_case(d, ['kind = "quadtree"', 'coarsest = 20.0', 'tol = 0.3',
+                               'block_map = "mine"'], acc)
+            if cli.main(["boann", "mesh", p]) != 0:
+                raise AssertionError("boann mesh failed")
+            mine = os.path.join(d, "mine.asc")
+            with open(mine) as f:
+                head, rows = [f.readline() for _ in range(6)], np.loadtxt(f, ndmin=2)
+            if rows[1, -1] <= 5.0:
+                raise AssertionError("the far tile is not coarse: {}".format(rows))
+            rows[1, -1] = 5.0                              # the edit: a fine tile far downstream
+            with open(mine, "w") as f:
+                f.writelines(head + [" ".join("{:g}".format(v) for v in r) + "\n" for r in rows])
+            p = _toml_case(d, ['kind = "quadtree"', 'coarsest = 20.0', 'levels = "mine.asc"',
+                               'block_map = "results/blocks"'], acc)
+            sj = os.path.join(d, "stats.json")
+            if cli.main(["boann", "run", p, "--quiet", "--backend", "cpu",
+                         "--stats-json", sj]) != 0:
+                raise AssertionError("{}: boann run failed".format(solver))
+            res = os.path.join(d, "results")
+            runs = [n for n in os.listdir(res) if n.endswith("_run.json")]
+            if len(runs) != 1:
+                raise AssertionError("{}: run.json is not there: {}".format(solver, runs))
+            with open(os.path.join(res, runs[0])) as f:
+                run = json.load(f)
+            with open(sj) as f:
+                qt = json.load(f)["quadtree"]
+            if run["solver"] != solver or run["steps"] < 1 or \
+                    "mine.asc" not in [os.path.basename(e["path"]) for e in run["inputs"]]:
+                raise AssertionError("{}: run.json: {}".format(solver, run))
+            if [os.path.basename(q) for q in qt["block_map"]] != [
+                    "blocks.asc", "blocks.tif", "blocks.geojson"] or qt["qt_levels"] != "mine.asc":
+                raise AssertionError("{}: {}".format(solver, qt))
+            with open(os.path.join(res, "blocks.asc")) as f:
+                ran = np.loadtxt(f, skiprows=6, ndmin=2)
+            if ran[1, -1] != 5.0 or ran.max() <= 5.0 or len(qt["cells_by_size"]) < 2:
+                raise AssertionError("{}: the run is not on the map given: {}".format(solver, ran))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def _toml_case(d, mesh, solver=None):

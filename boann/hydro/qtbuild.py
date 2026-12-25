@@ -241,7 +241,8 @@ def levels_for_deck(d, log=None):
     notes = {}
     if o["levels"]:
         lv = read_levels(o["levels"], d, tile, kmax)
-        notes["block_map"] = os.path.basename(o["levels"])
+        # by the deck word's name: block_map in a run's or a mesh's stats is the files written
+        notes["qt_levels"] = os.path.basename(o["levels"])
     else:
         lv = qtmesh.levels_by_relief(d.z, d.valid, o["tol"], kmax, tile, plane=o["plane"])
         notes["relief_tol_m"] = o["tol"]
@@ -368,7 +369,7 @@ def mesh_command(par_path, log=print):
             st["leaf_cells"], st["fine_cells"], st["reduction"], st["faces"]))
         log("  cells by side: " + ", ".join("{:g} m: {:,}".format(s * d.dx, n)
                                             for s, n in sorted(st["cells_by_size"].items())))
-        for k in ("relief_tol_m", "channel_cells", "areas", "inflow_points", "block_map"):
+        for k in ("relief_tol_m", "channel_cells", "areas", "inflow_points", "qt_levels"):
             if k in notes:
                 log("  {}: {}".format(k, notes[k]))
         for p in paths:

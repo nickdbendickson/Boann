@@ -366,6 +366,25 @@ def test_boann_opencl_copy_modes_agree_with_a_breach():
         print("  {:<4} breach, copy modes identical: {}".format(solver, ", ".join(used)))
 
 
+def test_boann_opencl_copy_modes_agree_with_a_quadtree_breach():
+    """The same on the quadtree (fvq, accq), whose breach reads and writes the leaves: the same
+    result files, byte for byte, in every way the grids reach the GPU, and the CPU build's answer
+    with copies on demand (review #64: with copies the fvq notch never opened on the GPU)."""
+    _need_opencl_device()
+    import test_boann_qt_breach as tb
+    from boann.hydro import engine_accq, engine_fvq, qtmesh
+    case = tb._valley()
+    lv = np.ones(qtmesh.tiles_of(*case[0].shape), int)
+    for solver, eng in (("fvq", engine_fvq), ("accq", engine_accq)):
+        used = _modes_agree(lambda f: tb._deck(f, *case),
+                            lambda par, e=eng: e.run_par(par, backend="opencl", levels=lv),
+                            solver + "+breach")
+        print("  {:<4} breach, copy modes identical: {}".format(solver, ", ".join(used)))
+    tb._need_cpu_build()
+    print("  copies on demand vs CPU: {}".format(_with_env(
+        dict(_COPY_MODES)["on_demand"], lambda: tb.qt_breach_gpu_vs_cpu("opencl"))))
+
+
 def test_boann_opencl_fast_mode_within_tolerance():
     """The opt-in fast mode (DAMSAFETY_MF_CL_FAST=1: the driver's own divide and square root):
     ACC and FV1 still match the CPU build within the Metal GPU's tolerances, the device line says
