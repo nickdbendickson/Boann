@@ -196,3 +196,202 @@ def test_boann_breached_bed_samples_send_no_grid_to_the_gpu():
     finally:
         ab.make, tk.Tracker.sample = real_make, real_sample
     assert "z" in seen and seen.count("h") > 5
+
+
+# --- #11 and #12: the terrain conditioner -------------------------------------------------------
+
+NY, NX, DX = 41, 80, 10.0                       # metres
+X0, Y0 = 600000.0, 5200000.0                    # UTM 14N
+FX0, FY0 = 2000000.0, 400000.0                  # North Dakota South, feet
+ROAD = 60
+
+
+def _valley(fill=4.0):
+    """A V valley falling 0.5 % east with a road fill `fill` m high over its channel at column 60: the
+    channel ponds behind it, long and thin, and the conditioner carves the fill."""
+    r, c = np.mgrid[0:NY, 0:NX].astype(float)
+    z = 300.0 - 0.005 * DX * c + 0.1 * DX * np.abs(r - NY // 2)
+    bank = 300.0 - 0.005 * DX * ROAD + fill
+    z[:, ROAD] = np.maximum(z[:, ROAD], bank)
+    return z
+
+
+def _tif(path, a, gt, epsg, unit=None):
+    from osgeo import gdal, osr
+    t = gdal.GetDriverByName("GTiff").Create(path, a.shape[1], a.shape[0], 1, gdal.GDT_Float32)
+    t.SetGeoTransform(gt)
+    if epsg:
+        s = osr.SpatialReference()
+        s.SetFromUserInput(epsg if isinstance(epsg, str) else "EPSG:{}".format(epsg))
+        t.SetProjection(s.ExportToWkt())
+    b = t.GetRasterBand(1)
+    b.SetNoDataValue(-9999.0)
+    if unit:
+        b.SetUnitType(unit)
+    b.WriteArray(a.astype(np.float32))
+    b = t = None
+    return path
+
+
+def _read(path):
+    from osgeo import gdal
+    t = gdal.Open(path)
+    return t.GetRasterBand(1).ReadAsArray()
+
+
+def _points(path, xy, epsg):
+    with open(path, "w") as f:
+        json.dump({"type": "FeatureCollection", "crs": {"type": "name", "properties": {
+            "name": "urn:ogc:def:crs:EPSG::{}".format(epsg)}}, "features": [
+                {"type": "Feature", "properties": {},
+                 "geometry": {"type": "Point", "coordinates": list(xy)}}]}, f)
+    return path
+
+
+@contextlib.contextmanager
+def _folder():
+    need_osgeo()
+    d = tempfile.mkdtemp(prefix="boann_cond_")
+    try:
+        yield lambda n: os.path.join(d, n)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _refused(what, fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except ValueError as e:
+        for w in what:
+            assert w in str(e), (w, str(e))
+        return str(e)
+    raise AssertionError("not refused: {}".format(what))
+
+
+GT = (X0, DX, 0.0, Y0, 0.0, -DX)
+
+
+def test_boann_condition_refuses_a_freeze_raster_off_the_dem_grid():
+    """The mask is read by row and column: shifted, it froze other ground, and the crest was cut."""
+    from boann.grid import condition as C
+    with _folder() as p:
+        z = _valley()
+        dem = _tif(p("dem.tif"), z, GT, 26914)
+        crest = np.zeros((NY, NX))
+        crest[:, ROAD] = 1.0
+        run = lambda f, **k: C.condition_file(dem, p("out.tif"), freeze_path=f,    # noqa: E731
+                                              backend="cpu", **k)
+        assert C.condition_file(dem, p("free.tif"), backend="cpu")["carved"] == 1
+        bad = {"shifted": (crest, (X0 + 5 * DX, DX, 0.0, Y0, 0.0, -DX), 26914, "cells"),
+               "half_a_cell": (crest, (X0, DX, 0.0, Y0 + DX / 2, 0.0, -DX), 26914, "cells"),
+               "coarser": (crest, (X0, 2 * DX, 0.0, Y0, 0.0, -2 * DX), 26914, "cells"),
+               "upside_down": (crest, (X0, DX, 0.0, Y0 - NY * DX, 0.0, DX), 26914, "cells"),
+               "no_place": (crest, (0.0, 1.0, 0.0, 0.0, 0.0, 1.0), None, "cells"),
+               "zone_13": (crest, GT, 26913, "another coordinate system"),
+               "feet": (crest, GT, 2265, "another coordinate system"),
+               "nad27": (crest, GT, 26714, "another coordinate system"),
+               "smaller": (crest[:-1], GT, 26914, "is (40, 80) cells")}
+        for name, (a, gt, epsg, why) in bad.items():
+            _refused((name + ".tif", why), run, _tif(p(name + ".tif"), a, gt, epsg),
+                     acknowledge="a test")
+            assert not os.path.exists(p("out.tif")), name
+        ok = {"same": (crest, GT, 26914),
+              "rounded": (crest, (X0 + 0.4, DX + 1e-6, 0.0, Y0 - 0.4, 0.0, -DX), 26914),
+              "nocrs": (crest, GT, None),
+              "wgs84": (crest, GT, 32614)}                # NAD83 to GDAL, a hair apart
+        for name, (a, gt, epsg) in ok.items():
+            lines = []
+            info = run(_tif(p(name + ".tif"), a, gt, epsg), acknowledge="a test", log=lines.append)
+            assert info["refused_freeze"] == 1 and info["carved"] == 0, (name, info)
+            assert np.array_equal(_read(p("out.tif")), z.astype(np.float32)), name
+            assert any("no coordinate system" in s for s in lines) == (name == "nocrs"), (name, lines)
+
+
+def test_boann_condition_limits_are_metres_on_a_dem_in_feet():
+    """The same ground in metres and in feet (State Plane), with a fill 4 m high (13 ft, under the
+    6 m cap) and with one 8 m high (over it), and with a house 15 m from the carve (49 ft, inside
+    the 25 m margin): the same carves, refusals and counts. In feet the cap was 6 ft and the margin
+    25 ft, so a sound carve was refused and one through a house lot was not."""
+    from boann.grid import condition as C
+    fgt = (FX0, DX / FT, 0.0, FY0, 0.0, -DX / FT)
+    house = ((ROAD + 0.5) * DX, (NY // 2 + 0.5) * DX + 15.0)         # m east and south of the corner
+    with _folder() as p:
+        layers = (_points(p("e911_m.geojson"), (X0 + house[0], Y0 - house[1]), 26914),
+                  _points(p("e911_ft.geojson"), (FX0 + house[0] / FT, FY0 - house[1] / FT), 2265))
+        for fill, keep, want in ((4.0, False, "carved"), (8.0, False, "refused_max_cut"),
+                                 (4.0, True, "refused_keepout")):
+            z = _valley(fill)
+            m = _tif(p("m.tif"), z, GT, 26914)
+            f = _tif(p("f.tif"), z / FT, fgt, 2265)
+            got, lines = [], []
+            for dem, out, lay in ((m, "mo.tif", layers[0]), (f, "fo.tif", layers[1])):
+                got.append(C.condition_file(dem, p(out), keepout_layers=[lay] if keep else (),
+                                            backend="cpu", log=lines.append))
+            a, b = got
+            for k in ("carved", "refused_max_cut", "refused_keepout", "cells_lowered",
+                      "keepout_cells", "depressions", "classes", "max_accum_cells"):
+                assert a[k] == b[k], (want, k, a[k], b[k])
+            assert a[want] == 1 and a["carved"] == (want == "carved"), (want, a)
+            assert abs(a["max_cut_m"] - b["max_cut_m"]) < 1e-3, (want, a["max_cut_m"], b["max_cut_m"])
+            assert b["dem_xy_unit_m"] == b["dem_z_unit_m"] == FT and "dem_z_unit_m" not in a, b
+            assert sum("converted for the limits" in s for s in lines) == 1, lines
+            zf, of, om = _read(f), _read(p("fo.tif")), _read(p("mo.tif"))
+            cut = om < _read(m)
+            assert np.array_equal(of < zf, cut) and np.array_equal(of[~cut], zf[~cut]), want
+            assert np.abs(of * FT - om).max() < 1e-3, want                 # written in feet
+            assert cut.any() == (want == "carved")
+
+
+def test_boann_condition_takes_the_elevation_unit_apart_from_the_horizontal_one():
+    from boann.grid import condition as C
+    with _folder() as p:
+        z = _valley()
+        fgt = (FX0, DX / FT, 0.0, FY0, 0.0, -DX / FT)
+        base = C.condition_file(_tif(p("m.tif"), z, GT, 26914), p("mo.tif"), backend="cpu")
+        assert base["carved"] == 1 and 3.0 < base["max_cut_m"] < 6.0, base
+        for name, a, gt, epsg, unit, flag, zu in (
+                ("metre heights, foot grid, by the band", z, fgt, 2265, "metre", None, 1.0),
+                ("metre heights, foot grid, by --z-unit", z, fgt, 2265, None, "m", 1.0),
+                ("foot heights, metre grid, by the band", z / FT, GT, 26914, "US survey foot", None,
+                 FT),
+                ("foot heights, metre grid, by --z-unit", z / FT, GT, 26914, None, "ft", FT),
+                ("foot heights, no coordinate system", z / FT, GT, None, None, "ft", FT),
+                ("survey feet", z / FT, fgt, "ESRI:102720", None, None, 1200.0 / 3937.0),
+                ("a vertical system in feet", z / FT, GT, "EPSG:26914+6360", None, None,
+                 1200.0 / 3937.0)):
+            info = C.condition_file(_tif(p("x.tif"), a, gt, epsg, unit), p("xo.tif"), backend="cpu",
+                                    z_unit=flag)
+            assert info["carved"] == 1 and abs(info["max_cut_m"] - base["max_cut_m"]) < 1e-3, (
+                name, info["carved"], info["max_cut_m"])
+            assert abs(info.get("dem_z_unit_m", 1.0) - zu) < 1e-9, (name, info.get("dem_z_unit_m"))
+        _refused(("x.tif", "fathom", "--z-unit"), C.condition_file,
+                 _tif(p("x.tif"), z, GT, 26914, "fathom"), p("no.tif"), backend="cpu")
+        _refused(("x.tif", "metre", "foot", "--z-unit"), C.condition_file,
+                 _tif(p("x.tif"), z, GT, "EPSG:26914+6360", "metre"), p("no.tif"), backend="cpu")
+
+
+def test_boann_condition_refuses_a_dem_in_degrees():
+    from boann.grid import condition as C
+    with _folder() as p:
+        gt = (-97.0, 1.0e-4, 0.0, 47.0, 0.0, -1.0e-4)
+        dem = _tif(p("deg.tif"), _valley(), gt, 4326)
+        _refused(("deg.tif", "WGS 84", "degrees", "gdalwarp"), C.condition_file, dem, p("no.tif"),
+                 backend="cpu")
+        assert not os.path.exists(p("no.tif"))
+        lay = _points(p("e911.geojson"), (-96.995, 46.998), 4326)
+        a, g, wkt = C._read_raster(dem)
+        _refused(("degrees",), C.keepout_mask, a.shape, g, wkt, [lay])
+        assert C.keepout_mask(a.shape, g, wkt, [lay], buffer_m=0.0)[0].sum() == 1
+
+
+def test_boann_condition_takes_a_dem_with_no_coordinate_system_as_metres_and_says_so():
+    from boann.grid import condition as C
+    with _folder() as p:
+        z = _valley()
+        a = C.condition_file(_tif(p("m.tif"), z, GT, 26914), p("mo.tif"), backend="cpu")
+        lines = []
+        b = C.condition_file(_tif(p("n.tif"), z, GT, None), p("no.tif"), backend="cpu",
+                             log=lines.append)
+        assert a["carved"] == b["carved"] == 1 and a["max_cut_m"] == b["max_cut_m"]
+        assert np.array_equal(_read(p("mo.tif")), _read(p("no.tif")))
+        assert sum("no coordinate system" in s for s in lines) == 1, lines

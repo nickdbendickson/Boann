@@ -22,6 +22,13 @@ around a footprint or an address point) and burned onto the DEM grid with ALL_TO
 the lot touches is protected. `find_keepout_layers(folder)` picks them up from a dam folder by
 name: the Microsoft footprints Hazard downloads into outputs/_downloads, OpenStreetMap buildings,
 E911 / address points, and city / town / municipal limits.
+
+Units: every limit is in metres (the 25 m margin, the 6 m cut, the census' depths and areas), and so
+are the records, the delta log and the counts. A DEM in feet is converted for them and written back in
+its own unit: distances by its coordinate system's linear unit, elevations by the DEM's own height unit
+(its band's or its vertical CRS'), else feet in a foot CRS and metres in any other, unless `z_unit`
+(--z-unit) says otherwise. A DEM in degrees is refused: a cell there has no one size in metres. One
+with no coordinate system is taken to be in metres.
 """
 import json
 import os
@@ -35,6 +42,7 @@ from . import burn as B
 from . import delta_log as DL
 from . import fill as F
 from . import flow as FL
+from .crossings import FT
 
 DEFAULT_BUFFER_M = 25.0
 VECTOR_EXT = (".geojson", ".json", ".gpkg", ".shp", ".kml", ".fgb", ".geojsonl", ".geojsons")
@@ -94,10 +102,135 @@ def _linear(g, ogr):
     return g
 
 
+def _crs_unit_m(wkt, what):
+    """Metres per unit of the horizontal coordinates of `wkt`; 1.0 with no coordinate system.
+    ValueError for one in degrees (or geocentric), naming `what`."""
+    if not wkt:
+        return 1.0
+    from . import gdalsafe as GS
+    _g, _o, osr = _gdal()
+    s = osr.SpatialReference()
+    GS.call("reading the coordinate system of {}".format(what), s.ImportFromWkt, wkt)
+    if s.IsGeographic() or s.IsGeocentric():
+        raise ValueError(
+            "{} is in {}, whose coordinates are {}: the limits here are in metres (the keep-out "
+            "margin, the size of a cell) and a degree has no one length. Reproject it to a projected "
+            "coordinate system first, for example gdalwarp -t_srs EPSG:26914 -r bilinear".format(
+                what, s.GetName() or "a geographic coordinate system",
+                "geocentric" if s.IsGeocentric() else "degrees"))
+    return float(s.GetLinearUnits() or 1.0)
+
+
+_METRE_RE = re.compile(r"(?:m|met(?:re|er)s?)$")
+_FOOT_RE = re.compile(r"(?:(?:international|intl|us|u s) ?)?(?:survey )?(?:ft|foot|feet)"
+                      r"(?: ?(?:us|u s|intl))?$")
+
+
+def _z_unit_m(path, wkt, flag=None):
+    """Metres per unit of the DEM's elevations: `flag` ("ft" or "m") when given, else what the DEM
+    says of them (its band's unit, its vertical CRS'), else as `boann prep` takes them: feet in a
+    foot CRS, metres in any other. ValueError when the DEM names a unit that is neither, or two."""
+    if flag is not None:
+        if flag not in ("ft", "m"):
+            raise ValueError("z_unit must be 'ft' or 'm', not {!r}".format(flag))
+        return FT if flag == "ft" else 1.0
+    from . import gdalsafe as GS
+    _g, _o, osr = _gdal()
+    ask = "; say which its elevations are in with z_unit (--z-unit ft or --z-unit m)"
+    said = []
+    ds = GS.open_raster(path)
+    name = (GS.band(ds, path).GetUnitType() or "").strip()
+    if name:
+        word = re.sub(r"[^a-z]+", " ", name.lower()).strip()
+        metre = bool(_METRE_RE.match(word))
+        if not metre and not _FOOT_RE.match(word):
+            raise ValueError("{}: its elevation unit is {!r}, which is neither metres nor feet{}"
+                             .format(path, name, ask))
+        said.append((1.0 if metre else FT, "its band says {}".format(name)))
+    h = 1.0
+    if wkt:
+        s = osr.SpatialReference()
+        GS.call("reading the coordinate system of {}".format(path), s.ImportFromWkt, wkt)
+        h = float(s.GetLinearUnits() or 1.0)
+        if s.GetAttrValue("VERT_CS"):
+            v = float(s.GetTargetLinearUnits("VERT_CS") or 1.0)
+            unit = s.GetAttrValue("VERT_CS|UNIT") or "an unnamed unit"
+            if abs(v - 1.0) > 1e-5 and abs(v - FT) > 1e-5:
+                raise ValueError("{}: its vertical coordinate system is in {}, which is neither "
+                                 "metres nor feet{}".format(path, unit, ask))
+            said.append((v, "its vertical coordinate system says {}".format(unit)))
+    if len(said) > 1 and abs(said[0][0] - said[1][0]) > 1e-5:
+        raise ValueError("{}: {} but {}{}".format(path, said[0][1], said[1][1], ask))
+    if said:
+        return said[-1][0]
+    return h if abs(h - FT) < 1e-5 else 1.0
+
+
+# the most a freeze raster may lie off the DEM's grid, in cells: rounded header numbers, not a shift
+FREEZE_OFF_CELLS = 0.1
+
+
+def _same_place(a, b, points, near):
+    """Whether the coordinates `points` of the CRS `a` (WKT) are the same places in `b`, to `near`
+    units: one system under two names, or two a hair apart (NAD83 and its realisations). False when
+    GDAL knows no transformation between them better than a guess."""
+    from . import gdalsafe as GS
+    _g, _o, osr = _gdal()
+    sa, sb = osr.SpatialReference(), osr.SpatialReference()
+    for s, wkt in ((sa, a), (sb, b)):
+        GS.call("reading a coordinate system", s.ImportFromWkt, wkt)
+        s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    if sa.IsSame(sb):
+        return True
+    try:
+        opts = osr.CoordinateTransformationOptions()
+        opts.SetBallparkAllowed(False)
+        tr = GS.call("comparing", osr.CreateCoordinateTransformation, sa, sb, opts)
+        for x, y in points:
+            u, v = GS.call("comparing", tr.TransformPoint, float(x), float(y))[:2]
+            if not (abs(u - x) <= near and abs(v - y) <= near):         # False for inf and NaN
+                return False
+    except RuntimeError:
+        return False
+    return True
+
+
+def _check_freeze_grid(path, shape, gt, wkt, dem_path, dem_shape, dem_gt, dem_wkt, say):
+    """ValueError unless the freeze raster lies on the DEM's grid, cell on cell: its mask is read by
+    row and column, so one that is offset leaves the real crest open to a carve."""
+    if shape != dem_shape:
+        raise ValueError("freeze raster {} is {} cells, the DEM {}".format(path, shape, dem_shape))
+    fix = "Put it on the DEM's grid first (gdalwarp -t_srs, -te and -ts, with -r near or -r max)"
+    ny, nx = shape
+    corners = lambda g: [(g[0] + c * g[1] + r * g[2], g[3] + c * g[4] + r * g[5])    # noqa: E731
+                         for r in (0, ny) for c in (0, nx)]
+    own, dem = corners(gt), corners(dem_gt)
+    cell = max(min(abs(dem_gt[1]) or abs(dem_gt[2]), abs(dem_gt[5]) or abs(dem_gt[4])), 1e-300)
+    off = max(max(abs(p[0] - q[0]), abs(p[1] - q[1])) for p, q in zip(own, dem)) / cell
+    if not off <= FREEZE_OFF_CELLS:
+        raise ValueError(
+            "freeze raster {} is not on the grid of the DEM {}: its corners lie up to {:.4g} cells "
+            "off (top left at {:.10g}, {:.10g} with cells of {:.10g} x {:.10g}; the DEM's at {:.10g}, "
+            "{:.10g} with {:.10g} x {:.10g}), so the crest it marks would stay unprotected. {}".format(
+                path, dem_path, off, gt[0], gt[3], gt[1], gt[5], dem_gt[0], dem_gt[3], dem_gt[1],
+                dem_gt[5], fix))
+    if bool(wkt) != bool(dem_wkt):
+        say("[boanngrid] {} has no coordinate system: the freeze raster {} is taken to be in the "
+            "DEM's, as its corners match".format(dem_path if wkt else path, path))
+    elif wkt and not _same_place(wkt, dem_wkt, own, FREEZE_OFF_CELLS * cell):
+        _g, _o, osr = _gdal()
+        raise ValueError(
+            "freeze raster {} is in another coordinate system ({}) than the DEM {} ({}), so the crest "
+            "it marks is somewhere else on the DEM. {}, or give it the DEM's coordinate system if its "
+            "own is wrong".format(path, osr.SpatialReference(wkt).GetName(), dem_path,
+                                  osr.SpatialReference(dem_wkt).GetName(), fix))
+
+
 def keepout_mask(shape, geotransform, wkt, layers, buffer_m=DEFAULT_BUFFER_M):
     """Burn the features of `layers` (vector paths) onto a grid of `shape` / `geotransform` /
-    `wkt`, each grown by `buffer_m` metres (in the grid's CRS, so the grid must be projected in
-    metres). Returns (mask bool array, n_features, per-layer counts dict). A layer with no CRS is
+    `wkt`, each grown by `buffer_m` metres (in the grid's CRS, by its linear unit; a grid in degrees
+    is refused, ValueError, unless `buffer_m` is 0). Returns (mask bool array, n_features, per-layer
+    counts dict). A layer with no CRS is
     taken to be in the grid's. Curved and triangulated geometries are burned as polygons and
     lines. A layer that cannot be opened raises IOError. One that cannot be read to its end (a
     cut-short shapefile), whose feature cannot be moved onto the grid's CRS (a point outside that
@@ -109,6 +242,8 @@ def keepout_mask(shape, geotransform, wkt, layers, buffer_m=DEFAULT_BUFFER_M):
     gdal, ogr, osr = _gdal()
     ny, nx = shape
     from . import gdalsafe as GS
+    if buffer_m > 0:                    # from here on in the grid's own unit
+        buffer_m = buffer_m / _crs_unit_m(wkt, "the DEM")
     what = "building the keep-out mask"
     mem = GS.call(what, gdal.GetDriverByName("MEM").Create, "", int(nx), int(ny), 1, gdal.GDT_Byte)
     GS.call(what, mem.SetGeoTransform, tuple(geotransform))
@@ -179,8 +314,8 @@ def keepout_mask(shape, geotransform, wkt, layers, buffer_m=DEFAULT_BUFFER_M):
 def condition(dem, cell_m, keepout=None, freeze_mask=None, min_accum_cells=20,
               classes=B.DEFAULT_CLASSES, max_cut_m=B.DEFAULT_MAX_CUT_M, eps=1e-5,
               backend="auto", log=None, refuse_freeze="record", method="auto"):
-    """Condition `dem` (2-D, NaN / -9999 = NoData) for crossings, 4-connected throughout from one
-    fill. `keepout` is the protect mask (True = never lower), `freeze_mask` the dam-safety freeze
+    """Condition `dem` (2-D, metres, NaN / -9999 = NoData) for crossings, 4-connected throughout
+    from one fill. `keepout` is the protect mask (True = never lower), `freeze_mask` the dam-safety freeze
     (embankments / dam crests). `method` is fill.fill_dem's method ('auto' = priority-flood).
     Returns (conditioned, records, info); records are burn.reconnect_crossings records, info has
     the step counts and which fill ran ("fill_method", and "fill_backend": 'cpu' is the C++ build,
@@ -279,17 +414,27 @@ def _write_geotiff(path, a, gt, wkt, nodata=-9999.0):
 def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
                    buffer_m=DEFAULT_BUFFER_M, freeze_path=None, min_accum_cells=20,
                    classes=B.DEFAULT_CLASSES, max_cut_m=B.DEFAULT_MAX_CUT_M, backend="auto",
-                   acknowledge=None, log=None, method="auto"):
+                   acknowledge=None, log=None, method="auto", z_unit=None):
     """Condition the GeoTIFF `dem_path` and write `out_path` (GeoTIFF), plus beside it
     <out>.deltalog.sqlite (every carve and refusal) and <out>.json (the counts, the keep-out
     layers used). Keep-out layers are `keepout_layers` plus, when `dam_folder` is given, what
     find_keepout_layers finds there. `freeze_path` is an optional raster (non-zero = frozen
-    embankment / dam crest) on the same grid. Writing the DEM goes through the delta-log export
+    embankment / dam crest) on the same grid; one that is offset, or in another coordinate system, is
+    refused (ValueError). `z_unit` ("ft" or "m") is the DEM's elevation unit, by default what the DEM
+    says (the module's note on units). Writing the DEM goes through the delta-log export
     gate: it is refused while a freeze refusal is unresolved, unless `acknowledge` says why it is
     acceptable. Returns the info dict."""
     say = log or (lambda _m: None)
     z, gt, wkt = _read_raster(dem_path)
-    cell = abs(gt[1])
+    h_m = _crs_unit_m(wkt, "the DEM {}".format(dem_path))
+    z_m = _z_unit_m(dem_path, wkt, z_unit)
+    cell = abs(gt[1]) * h_m
+    if not wkt:
+        say("[boanngrid] the DEM has no coordinate system: its cells are taken to be in metres")
+    if h_m != 1.0 or z_m != 1.0:
+        say("[boanngrid] converted for the limits, counts and delta log, which are in metres: a unit "
+            "of the DEM's coordinates is {:.7g} m, one of its elevations {:.7g} m (z_unit / --z-unit "
+            "sets the second). The DEM is written in its own unit".format(h_m, z_m))
     layers = list(keepout_layers or ())
     if dam_folder:
         auto = [p for p in find_keepout_layers(dam_folder) if p not in layers]
@@ -306,14 +451,17 @@ def condition_file(dem_path, out_path, keepout_layers=(), dam_folder=None,
             "town limits); a carve can cross a house lot")
     freeze = None
     if freeze_path:
-        fz, _g, _w = _read_raster(freeze_path)
-        if fz.shape != z.shape:
-            raise ValueError("freeze raster {} is {} cells, the DEM {}".format(
-                freeze_path, fz.shape, z.shape))
+        fz, fgt, fwkt = _read_raster(freeze_path)
+        _check_freeze_grid(freeze_path, fz.shape, fgt, fwkt, dem_path, z.shape, gt, wkt, say)
         freeze = np.isfinite(fz) & (fz != 0)
-    out, records, info = condition(z, cell, keepout=keep, freeze_mask=freeze,
+    zm = z if z_m == 1.0 else z * z_m
+    out, records, info = condition(zm, cell, keepout=keep, freeze_mask=freeze,
                                    min_accum_cells=min_accum_cells, classes=classes,
                                    max_cut_m=max_cut_m, backend=backend, log=log, method=method)
+    if z_m != 1.0:
+        out = np.where(out < zm, out / z_m, z)  # a cell not carved keeps its own number
+    if h_m != 1.0 or z_m != 1.0:
+        info.update({"dem_xy_unit_m": h_m, "dem_z_unit_m": z_m})
     run_id = "boanngrid:" + os.path.basename(dem_path)
     db = out_path + ".deltalog.sqlite"
     if os.path.exists(db):
