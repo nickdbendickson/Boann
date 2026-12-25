@@ -911,6 +911,26 @@ for s in (a, b):
 u, v = osr.CoordinateTransformation(a, b).TransformPoint(500100, 5199900)[:2]
 crest("FEET3D", dem, tif("ft3.tif", np.full((100, 100), (302.0 - 25.0) / 0.3048), (u - 500, 10, 0, v + 500, 0, -10),
                          "EPSG:2265 3D"), 1.0, "--fine-z-unit", "ft")
+# ... unless its height axis says metre, or a vertical system in metres that has no name
+def named(name, wkt):
+    t = gdal.GetDriverByName("GTiff").Create(os.path.join(d, name), 100, 100, 1, gdal.GDT_Float32)
+    t.SetGeoTransform((u - 500, 10, 0, v + 500, 0, -10))
+    t.SetProjection(wkt)
+    t.GetRasterBand(1).WriteArray(np.full((100, 100), 302.0 - 25.0))
+    return os.path.join(d, name)
+b.PromoteTo3D()
+w = b.ExportToWkt(["FORMAT=WKT2_2019"])
+i = w.rindex("AXIS[")
+w = (w[:i] + 'AXIS["ellipsoidal height (h)",up,ORDER[3],LENGTHUNIT["metre",1]],' + w[w.index("USAGE", i):]
+     if "USAGE" in w[i:] else w[:i] + 'AXIS["ellipsoidal height (h)",up,ORDER[3],LENGTHUNIT["metre",1]]]')
+crest("METRE3D", dem, named("mix.tif", w), 1.0, "--fine-z-unit", "m")
+b.ImportFromEPSG(2265)
+w = 'COMPD_CS["both",{},VERT_CS["",VERT_DATUM["Ellipsoid",2002],UNIT["metre",1],AXIS["Up",UP]]]'
+from boann.grid import crest as C
+a.ImportFromWkt(w.format(b.ExportToWkt()))
+print("UNNAMED", C._height_unit(a), C._height_unit(b))
+del osr.CoordinateTransformation.GetInverse                         # some GDAL has none
+crest("NOINVERSE", dem, fine, 1.0)
 """
 
 
@@ -920,7 +940,8 @@ def test_boann_prep_crest_takes_ellipsoidal_lidar_to_the_dems_datum():
     found on a search path that GDAL keeps."""
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for how, want in (("grid", ("RAISE 2.0 False", "BAND 2.0 False", "FEET 2.0 False", "FEET3D 2.0 False")),
+    for how, want in (("grid", ("RAISE 2.0 False", "BAND 2.0 False", "FEET 2.0 False", "FEET3D 2.0 False",
+                                "METRE3D 2.0 False", "UNNAMED 1.0 0.3048", "NOINVERSE 2.0 False")),
                       ("part", ("True", "CELLS")),
                       ("none", ("RAISE 0.0 True", "BAND 0.0 True", "FEET 0.0 True", "FRAME 2.0 True",
                                 "FRAMES 2.0 False", "SAME 2.0 False", "FEET3D 0.0 True"))):

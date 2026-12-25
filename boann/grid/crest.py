@@ -198,12 +198,18 @@ def _datum(srs):
 
 
 def _height_unit(srs):
-    """Metres per unit of the heights the vertical part of `srs` states; an ellipsoidal height's is that
-    of its third axis: the metre in a system in degrees, and in a projected one that of the other two (GDAL
-    takes no mixture)."""
-    if srs.GetAttrValue("VERT_CS"):
-        return float(srs.GetTargetLinearUnits("VERT_CS") or 1.0)
-    return 1.0 if srs.IsGeographic() or srs.IsGeocentric() else float(srs.GetLinearUnits() or 1.0)
+    """Metres per unit of the heights in the osr.SpatialReference `srs`: that of its height axis, whatever
+    the other two are in and whether or not its vertical system has a name."""
+    try:
+        crs = json.loads(srs.ExportToPROJJSON())
+        crs = crs.get("source_crs", crs)            # one bound to another by its shift
+        crs = (crs.get("components") or [crs])[-1]
+        u = crs.get("source_crs", crs)["coordinate_system"]["axis"][-1]["unit"]
+        return float(u["conversion_factor"]) if isinstance(u, dict) else 1.0        # "metre"
+    except (AttributeError, RuntimeError, LookupError, TypeError, ValueError):      # a GDAL without it
+        if srs.GetAttrValue("VERT_CS") is not None:
+            return float(srs.GetTargetLinearUnits("VERT_CS") or 1.0)
+        return 1.0 if srs.IsGeographic() or srs.IsGeocentric() else float(srs.GetLinearUnits() or 1.0)
 
 
 def _points(ct, pts):
