@@ -483,7 +483,8 @@ def _on_grid(edge, nx, ny):
 
 def _edge_lows(line, grid, spacing, fine, width, ext=None):
     """(edges, lo): the line's snapped edges in order along it (snap) and the lowest crest of the
-    points nearest to each, inf where none is. ([], None) when no edge is a face of the grid.
+    points nearest to each, inf where none is and NaN where none of them has a height (NoData in the
+    crest's DEM, or outside it). ([], None) when no edge is a face of the grid.
 
     A line keeps its edges on the grid's border and for PAST cells beyond it (_on_grid tells them
     apart), so each point out there goes to the edge it lies on. Left to the faces of the grid,
@@ -505,9 +506,9 @@ def _edge_lows(line, grid, spacing, fine, width, ext=None):
     near = ((pts[:, 0] >= x0 - far) & (pts[:, 0] <= x1 + far) &
             (pts[:, 1] >= y0 - far) & (pts[:, 1] <= y1 + far))
     pts, zc = pts[near], zc[near]
-    lo, _hit = _lows(pts, zc, edges)
+    lo, hit = _lows(pts, zc, edges)
     if ext is None:
-        return edges, lo
+        return edges, _retraced(edges, lo, hit, pts, zc, nx, ny)
     eps = 1e-6 * dx
     pad = np.zeros(len(pts), bool)
     if ext[2] < x1 - eps:
@@ -522,7 +523,25 @@ def _edge_lows(line, grid, spacing, fine, width, ext=None):
                 v = min((dem[m] for m in (k - 1, k + 1) if 0 <= m < len(edges)), default=np.inf)
             if np.isfinite(v):
                 lo[k] = v
-    return edges, lo
+        if not pad.all():
+            pts, zc = pts[~pad], zc[~pad]
+    return edges, _retraced(edges, lo, hit, pts, zc, nx, ny)
+
+
+def _retraced(edges, lo, hit, pts, zc, nx, ny):
+    """lo where the line runs back along or beside itself (out along a stem, round a ring and back; a
+    ring whose end laps its start). _lows gives each point to one edge, the first of equal ones, so the
+    edges of the other pass have none, and they would take a crest from elsewhere along the line, as
+    across a gap in the heights. Every copy of an edge has the first one's crest, and an edge with no
+    point on it or on the edges next to it has that of the point nearest to it."""
+    first = {}
+    for k, e in enumerate(edges):
+        j = first.setdefault(e[:3], k)
+        lo[k], hit[k] = lo[j], hit[j]
+    for k, e in enumerate(edges):
+        if not hit[max(k - 1, 0):k + 2].any() and _on_grid(e, nx, ny):
+            lo[k] = zc[np.argmin((pts[:, 0] - e[3]) ** 2 + (pts[:, 1] - e[4]) ** 2)]
+    return np.where(hit & ~np.isfinite(lo), np.nan, lo)
 
 
 def _lows(pts, zc, edges):
@@ -571,8 +590,8 @@ def place(lines, grid, z, fine=None, width=WIDTH_DEFAULT, weir_c=None, ext=None)
             else:
                 L, R = (r - 1) * nx + c, r * nx + c
                 f = r * nx + c
-            if not (valid.flat[L] and valid.flat[R]):
-                continue
+            if not (valid.flat[L] and valid.flat[R]) or (ax, f) in own:
+                continue                 # own: another copy of this edge has given the face its crest
             if not np.isfinite(lo[k]):
                 gone.append((ax, f))
                 continue
@@ -583,6 +602,7 @@ def place(lines, grid, z, fine=None, width=WIDTH_DEFAULT, weir_c=None, ext=None)
                 continue
             key = (ax, f)
             crest.put(key, float(lo[k]), weir_c if ln.weir_c is None else ln.weir_c)
+        gone = list(dict.fromkeys(gone))
         if own:
             crest.open += [k for k in gone if k not in own]
             crest.carried += carried
