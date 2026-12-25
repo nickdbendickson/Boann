@@ -336,6 +336,82 @@ def test_boann_breach_second_line_check_leaves_the_cut_line_alone():
             raise AssertionError(("no warning", lines))
 
 
+def _slanted(deg, listed, ny=60, nx=80, gap=20.0):
+    """(two lines gap m apart at an angle to the grid, the breach cells within 8 m of the first `listed` of
+    them along 100 m, the distance of each cell past the first line)."""
+    t = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))])
+    n = np.array([-t[1], t[0]])
+    r, c = np.mgrid[0:ny, 0:nx]
+    x, y = (c + 0.5) * DX - 400.0, (ny - r - 0.5) * DX - 300.0
+    s, d = x * t[0] + y * t[1], x * n[0] + y * n[1]
+    lines = [[[400.0 + e * t[0] + o * n[0], 300.0 + e * t[1] + o * n[1], 15.0] for e in (-700.0, 700.0)]
+             for o in (0.0, gap)]
+    cells = [[int(j), int(i), float(s[j, i])] for j, i in np.argwhere(
+        (abs(s) <= 50.0) & np.any([abs(d - o) <= 8.0 for o in (0.0, gap)[:listed]], axis=0))]
+    return lines, cells, d
+
+
+def test_boann_breach_through_both_shoulders_at_an_angle_does_not_warn():
+    """The two shoulders of a road at an angle to the grid step past each other, so a few faces of one
+    stand beside the opening in the other. With the cells along both listed the breach is open and
+    nothing warns; with those along one the other holds the water, and the run says so (before: a
+    warning in both at 20, 30 and 60 degrees)."""
+    _need_cpu_build()
+    ny, nx = 60, 80
+    g = bc9.Grid(nx, ny, DX, 0.0, 0.0)
+    z = np.full((ny, nx), 10.0)
+    for deg in range(0, 180, 10):
+        for listed in (1, 2):
+            lines, cells, _d = _slanted(deg, listed)
+            crest = bl.place([bl.Line("l", [p[:2] for p in c], None, 15.0) for c in lines], g, z)
+            notes = []
+            bl.notch_faces(crest, _FakeBreach([c[:2] for c in cells], (ny, nx)), nx, None, notes)
+            if len(notes) != 2 - listed:
+                raise AssertionError((deg, listed, notes))
+    # the breach cuts the first of three lines and the second: the third still holds the water
+    lines, cells, _d = _slanted(30, 2)
+    third = [[p[0] - 0.5 * 40.0, p[1] + 0.75 ** 0.5 * 40.0] for p in lines[0]]
+    crest = bl.place([bl.Line("l", [p[:2] for p in c], None, 15.0) for c in lines + [third]], g, z)
+    notes = []
+    bl.notch_faces(crest, _FakeBreach([c[:2] for c in cells], (ny, nx)), nx, None, notes)
+    if len(notes) != 1:
+        raise AssertionError(notes)
+    # and in runs
+    for listed in (1, 2):
+        lines, cells, d = _slanted(20, listed)
+        for kind in ("acc", "fv1"):
+            q, said = _slanted_run(kind, z, lines, cells, d)
+            if (q > 20000.0, len(said)) != ((False, 1) if listed == 1 else (True, 0)) or \
+                    (listed == 1 and q > 100.0):
+                raise AssertionError((kind, listed, q, said))
+
+
+def _slanted_run(kind, z, lines, cells, d):
+    """(m3 past the first line, the notes) with 4 m of water behind the second."""
+    z = z.copy()
+    z[0] = z[-1] = z[:, 0] = z[:, -1] = 20.0
+    h = np.where((d > 25.0) & (z < 15.0), 4.0, 0.0)
+    t = tempfile.mkdtemp(prefix="brsl_")
+    try:
+        for name, a in (("dem.asc", z), ("start.asc", h), ("pool.asc", (h > 0) * 1.0)):
+            write_asc(os.path.join(t, name), a, 0.0, 0.0, DX, fmt="%.4f")
+        _geojson(os.path.join(t, "l.geojson"), None, {"name": "shoulder"}, lines)
+        with open(os.path.join(t, "b.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(version=1, start_s=0.0, formation_s=20.0, invert_start_m=15.0,
+                           invert_final_m=10.0, bottom_width_final_m=60.0, side_slope_h=0.5,
+                           update_s=5.0, pool_mask="pool.asc", cells=cells), f)
+        par = os.path.join(t, "run.par")
+        with open(par, "w", encoding="utf-8") as f:
+            f.write("\n".join(["DEMfile dem.asc", "resroot r", "dirroot out", "sim_time 100",
+                               "initial_tstep 1.0", "massint 50", "saveint 100", "fpfric 0.04",
+                               "startfile start.asc", "z_units metres", "xy_units metres",
+                               "breaklinefile l.geojson", "breachfile b.json"]) + "\n")
+        s = RUN[kind](par, "cpu")
+        return float(read_asc(os.path.join(t, "out", "r-0001.wd"))[d < -5.0].sum()) * DX * DX, _notes(s)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def test_boann_breach_where_a_low_road_took_the_breakline_does_not_warn():
     """A road on the breakline's faces, its crest the ground, whether along the whole line or only at
     the notch: the breach is open and nothing warns that a line may hold the water (before: 'no

@@ -1380,7 +1380,10 @@ def _second_line(crest, taken, at, on, nx, valid):
     {face: the notch's level there}), straight on to either side, the first uncut crest above that
     level up to NEAR_NOTCH cells past the breach cells (at). The cut line itself, carrying on past the
     ends of the notch, lies beside that way; where it bends back across it, or closes a ring, the
-    ground behind it is joined to where the way began, and it is left out."""
+    ground behind it is joined to where the way began, and it is left out. So are the faces beside the
+    opening of a second line that the breach cuts too (lines drawn at an angle to the grid step past each
+    other there): the notch then leads to the ground behind them by more than half as many separate ways
+    as it opens faces where the way began."""
     ny = len(valid)
 
     def step(cell, ax, side):
@@ -1435,7 +1438,42 @@ def _second_line(crest, taken, at, on, nx, valid):
                         todo.append(go[1])
         return part[start]
 
-    return {key for a, key, b in hits if label(a) != label(b)}
+    shut = [(label(a), key, label(b)) for a, key, b in hits if label(a) != label(b)]
+    # the faces the notch opens, as links between those parts of the ground: those it brings at least
+    # half-way down to its floor (from a wall of 9999, half-way up its own sides)
+    high = min(crest[key] for _a, key, _b in hits)
+    half = 0.5 * (floor + (high if high < WALL[0] else max(on.values())))
+    links = [tuple(label(c) for c in face_cells(key, nx)) for key, low in on.items()
+             if min(low, taken[key][0] if key in taken else crest[key]) <= half and
+             all(r0 <= c // nx <= r1 and c0 <= c % nx <= c1 for c in face_cells(key, nx))]
+    links = [q for q in links if q[0] != q[1]]
+    clear = {(a, b): 2 * _ways(links, a, b) > sum(a in q for q in links)
+             for a, _key, b in shut}
+    return {key for a, key, b in shut if not clear[a, b]}
+
+
+def _ways(links, a, b):
+    """How many ways lead from a to b over links (pairs) with no link in two of them."""
+    used, n = {}, 0                      # link: the end its way leaves it from
+    while True:
+        came, todo = {a: None}, [a]
+        for p in todo:
+            for k, q in enumerate(links):
+                if p in q and used.get(k) != p:
+                    to = q[1] if q[0] == p else q[0]
+                    if to not in came:
+                        came[to] = k, p
+                        todo.append(to)
+        if b not in came:
+            return n
+        n, p = n + 1, b
+        while came[p]:
+            k, frm = came[p]
+            if used.get(k) == p:
+                del used[k]              # the two ways swap ends there
+            else:
+                used[k] = frm
+            p = frm
 
 
 def crest_words(block, faces, nz):

@@ -1452,9 +1452,10 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   notch stays above the crest, the line holds. Only faces on an edge of a listed cell are cut, so list
   the cells beside the line; `run.json` warns when the breach touches no line and one within 3 cells
   of it stands above the finished notch, and when a second line (the other shoulder of a road) stands
-  above it within 3 cells in front of the faces it opens. A line that ends close to the notch, or
-  high ground there, is not weighed, nor is a second line of the `structurefile`. Faces of a weir, road or gate (`structurefile`) are never cut,
-  and `run.json` warns when they stand in the notch. The run record's `breaklines.breach` holds the
+  above it within 3 cells in front of the faces it opens, unless the breach cuts that line too and
+  more than half as many separate ways lead through both lines as faces open in the first. A line that
+  ends close to the notch, or high ground there, is not weighed, nor is a second line of the
+  `structurefile`. Faces of a weir, road or gate (`structurefile`) are never cut, and `run.json` warns when they stand in the notch. The run record's `breaklines.breach` holds the
   number of faces cut and the lowest crest. Before, the bed fell and the crest stayed, so the breach
   stayed shut (tests/test_boann_breach_breakline.py).
 - **Other engines.** NIT stops with a message on a breakline deck.
