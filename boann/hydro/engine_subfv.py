@@ -139,7 +139,8 @@ class Engine:
         n_src = len(d.src_cells)
         cpack = None
         if self.culverts:
-            cpack = cv.kernel_pack(self.culverts, self.cgrid, self.culvert_settings, n_src + 1)
+            cpack = cv.kernel_pack(self.culverts, self.cgrid, self.culvert_settings, n_src + 1,
+                                   points=list(d.src_cells))
         bblock, bbits = np.zeros(0), []
         if self.bridges:
             bblock, bbits = brg.kernel_pack(self.bridges, self.bridge_settings)
@@ -155,7 +156,8 @@ class Engine:
         layout = sb.subfv_buffer_layout(nyc, nxc, n_src, len(self.series), n_values, r,
                                         n_culv_src=len(cpack[0]) if cpack is not None else 0,
                                         n_cblock=cblock.size + bblock.size + zblock.size,
-                                        side=side)
+                                        side=side,
+                                        n_share=cv.share_words(cblock, len(self.culverts)))
         a = self.a = backend.allocate(layout)
         a["s"][:] = t.s.reshape(-1).astype(np.float32)
         a["nc2"][:] = (t.ncell ** 2).reshape(-1).astype(np.float32)
@@ -178,7 +180,7 @@ class Engine:
             a["ser_q"][off:off + len(ts)] = qs
             off += len(ts)
         a["ser_off"][len(self.series)] = off
-        self.c_state = []
+        self.c_state, self.c_block = [], cblock
         if cpack is not None:
             cells, _kinds, _ci, block = cpack
             cb = n_src + 1
@@ -214,6 +216,7 @@ class Engine:
         p.dry, p.arr_depth = DRY_M, d.arr_depth
         p.wsub = dxf
         p.n_culv = len(self.culverts)
+        p.shared_cells = cv.shared_cells(cblock, p.n_culv)      # backends.draw_plan
         if bbits:
             p.n_bface, p.bbase = len(bbits), b0
         if zblock.size:
@@ -287,6 +290,10 @@ class Engine:
         step left them."""
         src = self.a["src"]
         return [tuple(float(x) for x in src[w:w + cv.N_STATE]) for w in self.c_state]
+
+    def culvert_cuts(self):
+        """culvert.cuts: [(m3 asked for, m3 cut)] per culvert, on cells links share"""
+        return cv.cuts(self.a["src"], self.c_state, self.c_block, len(self.culverts))
 
     def face_q(self):
         """The coarse faces' discharges per metre, (ny, nx + 1) and (ny + 1, nx)."""
@@ -499,7 +506,9 @@ def _run(d, bk, progress, cancel, say):
         stats["notes"] = list(eng.notes)
     if eng.culverts:
         cv.write_series(root, eng.culverts, culvert_rows)
-        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say)
+        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say,
+                                       eng.culvert_cuts())
+        stats.update(cv.cut_warnings(stats["culverts"]))       # run.json
     if eng.bridges:
         stats["bridges"] = brg.summary(eng.bridges, eng.bridge_settings, say)
     if struct_on:

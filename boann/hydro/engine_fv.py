@@ -98,7 +98,9 @@ class Engine:
         cpack = None
         if self.culverts:
             cpack = cv.kernel_pack(self.culverts, d.grid, d.culvert_settings,
-                                   len(d.src_cells) + n_wl + 1, zshift=self.zref)
+                                   len(d.src_cells) + n_wl + 1, zshift=self.zref,
+                                   points=list(d.src_cells),
+                                   every=d.culvert_settings.drawcap > cv.DRAWCAP)
         # bridges (FV1, FV2, DG2): their block after the culverts' in ser_q, levels on the zref datum
         self.bridges = list(getattr(d, "bridges", []) or [])
         bblock, bbits = np.zeros(0), []
@@ -136,7 +138,8 @@ class Engine:
             kw["ndep"] = True
         if cpack is not None:
             layout = lay(ny, nx, len(d.src_cells), len(self.series), n_values, n_wl=n_wl,
-                         n_culv_src=len(cpack[0]), n_cblock=n_cb + bblock.size, **kw)
+                         n_culv_src=len(cpack[0]), n_cblock=n_cb + bblock.size,
+                         n_share=cv.share_words(cpack[3], len(self.culverts)), **kw)
         elif bblock.size:
             layout = lay(ny, nx, len(d.src_cells), len(self.series), n_values, n_wl=n_wl,
                          n_cblock=bblock.size, **kw)
@@ -210,6 +213,8 @@ class Engine:
         p.n_src, p.n_series = len(d.src_cells), len(d.series)
         p.n_wl = len(mfe.wl_faces(d))
         p.n_culv = len(self.culverts)
+        self.c_block = cpack[3] if cpack is not None else np.zeros(0)
+        p.shared_cells = cv.shared_cells(self.c_block, p.n_culv)      # backends.draw_plan
         p.ndep = ndep
         n_bf = len(bbits)
         if n_bf:
@@ -272,6 +277,10 @@ class Engine:
                 v[k] += self.zref
             out.append(tuple(v))
         return out
+
+    def culvert_cuts(self):
+        """culvert.cuts: [(m3 asked for, m3 cut)] per culvert, on cells links share"""
+        return cv.cuts(self.a["src"], self.c_state, self.c_block, len(self.culverts))
 
     def set_rain_factor(self, f):
         """Each cell's share of the rain from now on (losses.py), the second grid of n2. The rain
@@ -819,7 +828,9 @@ def _run(d, bk, progress, cancel, say, limiter=False):
         stats["depth_n"] = dn.summary(dx)
     if eng.culverts:
         cv.write_series(root, eng.culverts, culvert_rows)
-        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say)
+        stats["culverts"] = cv.summary(eng.culverts, eng.culvert_state(), say,
+                                       eng.culvert_cuts())
+        stats.update(cv.cut_warnings(stats["culverts"]))       # run.json
     if eng.bridges:
         stats["bridges"] = brg.summary(eng.bridges, eng.d.bridge_settings, say)
     if struct_on:

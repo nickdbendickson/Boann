@@ -354,7 +354,7 @@ def _kernel_tables(d):
     if d.culverts:
         kind_code = {"in": ab.CULV, "out": ab.CULV, "sense": ab.CSTATE, "state": ab.CSTATE}
         cells, kinds, cidx, cblock = cv.kernel_pack(d.culverts, d.grid, d.culvert_settings,
-                                                    len(s_cell))
+                                                    len(s_cell), points=list(s_cell), twice=True)
         s_cell += cells
         s_kind += [kind_code[k] for k in kinds]
         s_ser += cidx
@@ -438,7 +438,8 @@ class Engine:
         lay = ab.layout(d.ny, d.nx, len(s_cell), len(series), self.real,
                         n_cblock=cblock.size + bblock.size + zblock.size + self.level_rows.size,
                         loss=self.loss,
-                        ndep=d.depth_n is not None)
+                        ndep=d.depth_n is not None,
+                        n_share=cv.share_words(cblock, len(d.culverts)))
         a = backend.allocate(lay)
         self.a = a
         cells = d.ny * d.nx
@@ -472,7 +473,7 @@ class Engine:
         a["ekind"][:] = ekind
         a["eser"][:] = eser
         self.n_culv = len(d.culverts)
-        self.c_state = []
+        self.c_state, self.c_block = [], cblock
         if self.n_culv:
             base = 2 * len(series)
             a["ser_ab"][base:base + cblock.size] = cblock
@@ -514,6 +515,7 @@ class Engine:
         p.nx, p.ny = d.nx, d.ny
         p.n_src, p.n_series = len(s_cell), len(series)
         p.n_culv = self.n_culv
+        p.shared_cells = cv.shared_cells(cblock, self.n_culv)      # backends.draw_plan
         p.n_bface, p.bbase = self.n_bface, self.bbase
         p.n_zface, p.zbase = self.n_zface, self.zbase
         p.fric2d = 1 if d.fric2d else 0
@@ -542,6 +544,10 @@ class Engine:
         them (the last step's)."""
         sdh = self.bk.arrays["sdh"]
         return [tuple(float(v) for v in sdh[s0:s0 + cv.N_STATE]) for s0 in self.c_state]
+
+    def culvert_cuts(self):
+        """culvert.cuts: [(m3 asked for, m3 cut)] per culvert, on cells links share"""
+        return cv.cuts(self.bk.arrays["sdh"], self.c_state, self.c_block, self.n_culv)
 
     def set_rain_factor(self, f):
         """Each cell's share of the rain from now on (losses.py), the second grid of nm."""
@@ -1010,7 +1016,7 @@ def _run(d, bk, progress, cancel, say):
             for r in culvert_rows:
                 f.write("{:.3f} ".format(r[0]) + " ".join("{:.4f}".format(v) for v in r[1:])
                         + "\n")
-        culverts_out = cv.summary(d.culverts, eng.culvert_state(), say)
+        culverts_out = cv.summary(d.culverts, eng.culvert_state(), say, eng.culvert_cuts())
     if d.breach is not None:
         d.breach.write_bed(root + ".bed", np.asarray(eng.grid("z"), np.float64))
         if pool is not None:
@@ -1050,6 +1056,7 @@ def _run(d, bk, progress, cancel, say):
         stats["depth_n"] = dn.summary(d.dx)
     if culverts_out:
         stats["culverts"] = culverts_out
+        stats.update(cv.cut_warnings(culverts_out))       # run.json
     if d.bridges:
         stats["bridges"] = br.summary(d.bridges, d.bridge_settings, say)
     if struct_on:

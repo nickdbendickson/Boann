@@ -699,6 +699,11 @@ inline nreal nit_ctab(device const nreal* tb, nreal hw, nreal dh, nreal hwmax, n
     return scale * sqrt((q2 > 0) ? q2 : (nreal)0);
 }
 
+// where a link that shares a cell keeps what it asks for (culvert.share_table; nit_share)
+inline uint nit_share_off(device const nreal* blk, constant Params& p) {
+    return (uint)(blk[p.n_culv * NIT_CBLK + 1u] + (nreal)0.5);
+}
+
 // a pump (structure.py): on at hd[2], off at hd[3] (inlet level), Q from the lift table
 inline nreal nit_pump(device const nreal* tb, uint nt, nreal e_in, nreal e_out, nreal on,
                       nreal off, device nreal* stw) {
@@ -737,74 +742,203 @@ inline nreal nit_patch_water(device const nreal* V, device const uint* pcell, ui
     return w;
 }
 
-// links whose patches share a cell they may draw from (culvert.kernel_pack marks them: hd[15], the
-// draw cap, is negative). Each is capped on its own, so together they can ask a cell for more than
-// it holds: water would be delivered that nothing gave. Where they do, every draw on that cell is
-// scaled by the one factor that takes just what it holds, and a link so cut gives, and reports,
-// what it draws. Runs once every link is planned; -1 in a link's first receiving word marks it cut.
-inline void nit_share(device const nreal* V, device const uint* pcell, device const nreal* blk,
-                      device nreal* pval, nreal dt, constant Params& p) {
+inline nreal nit_max(nreal a, nreal b) { return a > b ? a : b; }
+
+// Links that share a cell they may draw from (culvert.kernel_pack marks them: hd[15], the draw
+// cap, is negative). Each is capped on its own, so together they can ask a cell for more than it
+// has: water would be delivered that nothing gave. Only where they do, the draws on that cell are
+// all scaled by the one factor that takes just what it has, and a link so cut gives, and reports,
+// what it draws. Who shares what is worked out once (culvert.share_table): its table follows the
+// links' heads and lists the entries on each shared cell, so a step costs one look at each of
+// them. A source has a second word off words on: a patch entry's holds the draw asked for; a
+// link's state words' hold the Q asked for, whether it was cut, the volumes asked for and cut so
+// far, and room for one more. The cells have a word each after those, what they can give without
+// the links (m3 this step), which the kernels write before they call nit_share, and one more to
+// keep a value in.
+#define NIT_CPASS 8u       // the most passes of nit_share
+
+inline bool nit_shared(device const nreal* blk, constant Params& p) {
+    for (uint k = 0u; k < p.n_culv; ++k) {
+        if (blk[k * NIT_CBLK + 15u] < (nreal)0.0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// a marked link's plan, kept as what it asks for
+inline void nit_share_ask(device nreal* cw, device const nreal* blk, uint k, constant Params& p) {
+    device const nreal* hd = blk + k * NIT_CBLK;
+    const uint off = (uint)(blk[p.n_culv * NIT_CBLK + 1u] + (nreal)0.5),
+               s_st = (uint)(hd[13] + (nreal)0.5);
+    for (uint w = 9u; w < 12u; w += 2u) {
+        const uint s0 = (uint)(hd[w] + (nreal)0.5), n = (uint)(hd[w + 1u] + (nreal)0.5);
+        for (uint s = s0; s < s0 + n; ++s) {
+            cw[s + off] = cw[s];
+        }
+    }
+    cw[s_st + off] = cw[s_st];
+    cw[s_st + off + 1u] = (nreal)0.0;
+}
+
+// whether the last nit_share cut a link
+inline bool nit_share_was_cut(device const nreal* cw, device const nreal* blk,
+                              constant Params& p) {
+    const uint off = (uint)(blk[p.n_culv * NIT_CBLK + 1u] + (nreal)0.5);
     for (uint k = 0u; k < p.n_culv; ++k) {
         device const nreal* hd = blk + k * NIT_CBLK;
-        if (hd[15] >= (nreal)0.0) {
+        if (hd[15] < (nreal)0.0 && cw[(uint)(hd[13] + (nreal)0.5) + off + 1u] != (nreal)0.0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// whether the plans in cw ask shared cell i for more than it has
+inline bool nit_share_lacks(device const nreal* cw, device const nreal* sh, uint i) {
+    const uint e1 = (uint)(sh[6u + i] + (nreal)0.5);
+    nreal ask = (nreal)0.0, got = (nreal)0.0;
+    for (uint e = (uint)(sh[5u + i] + (nreal)0.5); e < e1; e += 2u) {
+        if (sh[e + 1u] > (nreal)0.5) {                       // not a point source
+            const nreal v = cw[(uint)(sh[e] + (nreal)0.5)];
+            ask -= v < (nreal)0.0 ? v : (nreal)0.0;
+            got += v > (nreal)0.0 ? v : (nreal)0.0;
+        }
+    }
+    return ask > nit_max(cw[(uint)(sh[3] + (nreal)0.5) + i] + got, (nreal)0.0);
+}
+
+inline bool nit_share_short(device const nreal* cw, device const nreal* sh) {
+    const uint nc = (uint)(sh[0] + (nreal)0.5);
+    for (uint i = 0u; i < nc; ++i) {
+        if (nit_share_lacks(cw, sh, i)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Holds the marked links' draws to what the shared cells have. unit: the step, a link's volume
+// over its Q. What a cell gets from other links counts as its own once they are sure to deliver
+// it: the draws are built up from none, each pass counting what the pass before it moved, so no
+// cell gives water it has not, whichever pass is the last.
+inline void nit_share(device nreal* cw, device const nreal* blk, nreal unit, constant Params& p) {
+    device const nreal* sh = blk + p.n_culv * NIT_CBLK;
+    const uint nc = (uint)(sh[0] + (nreal)0.5), off = (uint)(sh[1] + (nreal)0.5),
+               room = (uint)(sh[3] + (nreal)0.5);
+    for (uint k = 0u; k < p.n_culv; ++k) {       // the plans as asked for, if they were cut
+        device const nreal* hd = blk + k * NIT_CBLK;
+        const uint s_st = (uint)(hd[13] + (nreal)0.5);
+        if (hd[15] >= (nreal)0.0 || cw[s_st + off + 1u] == (nreal)0.0) {
             continue;
         }
-        const uint w = pval[(uint)(hd[13] + (nreal)0.5)] > (nreal)0.0 ? 9u : 11u;
-        const uint g0 = (uint)(hd[w] + (nreal)0.5), gn = (uint)(hd[w + 1u] + (nreal)0.5);
-        for (uint s = g0; s < g0 + gn; ++s) {
-            const uint C = pcell[s];
-            const nreal held = (V[C] > 0) ? V[C] : (nreal)0;
-            nreal sum = (nreal)0.0, f = (nreal)1.0;
-            bool first = true;                           // this cell's first draw settles them all
-            for (uint pass = 0u; pass < 2u && first; ++pass) {
-                for (uint j = 0u; j < p.n_culv && first; ++j) {
-                    device const nreal* hj = blk + j * NIT_CBLK;
-                    if (hj[15] >= (nreal)0.0) {
-                        continue;
+        for (uint w = 9u; w < 12u; w += 2u) {
+            const uint s0 = (uint)(hd[w] + (nreal)0.5), n = (uint)(hd[w + 1u] + (nreal)0.5);
+            for (uint s = s0; s < s0 + n; ++s) {
+                cw[s] = cw[s + off];
+            }
+        }
+        cw[s_st] = cw[s_st + off];
+        cw[s_st + off + 1u] = (nreal)0.0;
+    }
+    if (!nit_share_short(cw, sh)) {
+        return;
+    }
+    bool more = true;
+    for (uint pass = 0u; pass <= NIT_CPASS && more; ++pass) {
+        for (uint k = 0u; k < p.n_culv && pass != 0u; ++k) {
+            if (blk[k * NIT_CBLK + 15u] < (nreal)0.0) {
+                cw[(uint)(blk[k * NIT_CBLK + 13u] + (nreal)0.5) + off + 1u] = (nreal)0.0;
+            }
+        }
+        // the cells: pass 0 leaves them out, so that nothing is delivered yet
+        for (uint i = 0u; i < nc && pass != 0u; ++i) {
+            const uint e0 = (uint)(sh[5u + i] + (nreal)0.5), e1 = (uint)(sh[6u + i] + (nreal)0.5);
+            nreal ask = (nreal)0.0, got = (nreal)0.0, f = (nreal)1.0;
+            for (uint turn = 0u; turn < 2u; ++turn) {      // adds up, then sets
+                for (uint e = e0; e < e1; e += 2u) {
+                    const uint s = (uint)(sh[e] + (nreal)0.5), l = (uint)(sh[e + 1u] + (nreal)0.5);
+                    if (l == 0u) {
+                        continue;                          // a point source
                     }
-                    const bool fw = pval[(uint)(hj[13] + (nreal)0.5)] > (nreal)0.0;
-                    const uint t0 = (uint)(hj[fw ? 9 : 11] + (nreal)0.5);
-                    const uint tn = (uint)(hj[fw ? 10 : 12] + (nreal)0.5);
-                    for (uint t = t0; t < t0 + tn; ++t) {
-                        if (pcell[t] != C) {
-                            continue;
-                        }
-                        if (t < s) {
-                            first = false;
-                            break;
-                        }
-                        if (pass == 0u) {
-                            sum -= pval[t];
-                        } else {
-                            pval[t] *= f;
-                            pval[(uint)(hj[fw ? 11 : 9] + (nreal)0.5)] = (nreal)-1.0;
-                        }
+                    device const nreal* hd = blk + (l - 1u) * NIT_CBLK;
+                    const uint s_st = (uint)(hd[13] + (nreal)0.5);
+                    const nreal q = hd[15] < (nreal)0.0 ? cw[s_st + off] : (nreal)0.0;
+                    if (q == (nreal)0.0 || (s < (uint)(hd[11] + (nreal)0.5)) != (q > (nreal)0.0)) {
+                        got += turn == 0u ? cw[s] : (nreal)0.0;
+                    } else if (turn == 0u) {
+                        ask -= cw[s + off];
+                    } else if (f < (nreal)1.0) {
+                        cw[s] = cw[s + off] * f;
+                        cw[s_st + off + 1u] = (nreal)1.0;
+                    } else {
+                        cw[s] = cw[s + off];
                     }
                 }
-                if (!(sum > held)) {
-                    break;                               // the cell holds what they ask for
+                if (turn == 0u) {
+                    const nreal has = nit_max(cw[room + i] + got, (nreal)0.0);
+                    f = ask > has ? has / ask : (nreal)1.0;
                 }
-                f = held / sum;
+            }
+        }
+        // the links: what each one draws in all is what it delivers
+        more = pass == 0u;
+        for (uint k = 0u; k < p.n_culv; ++k) {
+            device const nreal* hd = blk + k * NIT_CBLK;
+            const uint s_st = (uint)(hd[13] + (nreal)0.5);
+            if (hd[15] >= (nreal)0.0 || cw[s_st + off] == (nreal)0.0) {
+                continue;
+            }
+            const bool fw = cw[s_st + off] > (nreal)0.0;
+            const uint g0 = (uint)(hd[fw ? 9 : 11] + (nreal)0.5),
+                       gn = (uint)(hd[fw ? 10 : 12] + (nreal)0.5);
+            const uint r0 = (uint)(hd[fw ? 11 : 9] + (nreal)0.5),
+                       rn = (uint)(hd[fw ? 12 : 10] + (nreal)0.5);
+            nreal give = pass == 0u ? (nreal)0.0 : cw[r0 + off];
+            cw[s_st] = cw[s_st + off];
+            if (cw[s_st + off + 1u] != (nreal)0.0) {
+                nreal v = (nreal)0.0;
+                for (uint s = g0; s < g0 + gn; ++s) {
+                    v -= cw[s];
+                }
+                cw[s_st] = (fw ? v : (nreal)0.0 - v) / unit;
+                give = v / (nreal)rn;
+            }
+            more = more || give > cw[r0];
+            for (uint s = r0; s < r0 + rn; ++s) {
+                cw[s] = give;
             }
         }
     }
-    for (uint k = 0u; k < p.n_culv; ++k) {
+}
+
+// what marked link k moved this step of dt, and what it asked for, once it is settled
+inline void nit_share_book(device nreal* cw, device const nreal* blk, uint k, nreal dt,
+                           constant Params& p) {
+    const uint off = (uint)(blk[p.n_culv * NIT_CBLK + 1u] + (nreal)0.5);
+    const uint s_st = (uint)(blk[k * NIT_CBLK + 13u] + (nreal)0.5);
+    const nreal q = fabs(cw[s_st]), ask = fabs(cw[s_st + off]);
+    cw[s_st + 3u] = nit_max(cw[s_st + 3u], q);
+    if (ask > (nreal)0.0) {
+        cw[s_st + off + 2u] += ask * dt;
+        cw[s_st + off + 3u] += (ask - q) * dt;
+    }
+}
+
+// the links' planned volumes into the cells' sums (red) and what the limiter counts on (src)
+inline void nit_book(device nreal* src, device const uint* pcell, device const nreal* pval,
+                     device nreal* red, device const nreal* blk, constant Params& p) {
+    for (uint k = 0; k < p.n_culv; ++k) {                // giving, then receiving
         device const nreal* hd = blk + k * NIT_CBLK;
-        const uint s_st = (uint)(hd[13] + (nreal)0.5);
-        const bool fw = pval[s_st] > (nreal)0.0;
-        const uint g0 = (uint)(hd[fw ? 9 : 11] + (nreal)0.5), gn = (uint)(hd[fw ? 10 : 12] + (nreal)0.5);
-        const uint r0 = (uint)(hd[fw ? 11 : 9] + (nreal)0.5), rn = (uint)(hd[fw ? 12 : 10] + (nreal)0.5);
-        if (pval[r0] < (nreal)0.0) {
-            nreal v = (nreal)0.0;
-            for (uint s = g0; s < g0 + gn; ++s) {
-                v -= pval[s];
-            }
-            pval[s_st] = (fw ? v : -v) / dt;
-            for (uint s = r0; s < r0 + rn; ++s) {
-                pval[s] = v / (nreal)rn;
+        bool fw = pval[(uint)(hd[13] + (nreal)0.5)] > 0;
+        for (uint e = 0; e < 2u; ++e) {
+            uint w = (fw == (e == 0u)) ? 9u : 11u;
+            uint s0 = (uint)(hd[w] + (nreal)0.5), n = (uint)(hd[w + 1u] + (nreal)0.5);
+            for (uint s = s0; s < s0 + n; ++s) {
+                src[pcell[s]] += pval[s];
+                red[(size_t)pcell[s] * NIT_NR + R_LVL] += pval[s];
             }
         }
-        if (fabs(pval[s_st]) > pval[s_st + 3u]) pval[s_st + 3u] = fabs(pval[s_st]);
     }
 }
 
@@ -814,8 +948,7 @@ inline void nit_culverts(device const nreal* zb, device const nreal* V, device c
                          nreal dt, nreal dx, constant Params& p) {
     device const nreal* blk = ser_v + p.cblk;
     for (uint i = 0; i < p.n_p; ++i) if (pkind[i] == P_CULV) red[(size_t)pcell[i] * NIT_NR + R_LVL] = 0;
-    bool shared = false;                 // links that share a cell: plan all, then book (nit_share)
-    for (uint k = 0; k < p.n_culv && !shared; ++k) shared = blk[k * NIT_CBLK + 15u] < 0;
+    const bool shared = nit_shared(blk, p);      // links that share a cell: plan all, then book
     for (uint k = 0; k < p.n_culv; ++k) {
         device const nreal* hd = blk + k * NIT_CBLK;
         uint nh = (uint)(hd[5] + (nreal)0.5), nt = (uint)(hd[6] + (nreal)0.5);
@@ -854,7 +987,7 @@ inline void nit_culverts(device const nreal* zb, device const nreal* V, device c
         if (fabs(q) > qeq) q = (q > 0) ? qeq : -qeq;
         nreal tau = hd[14];
         if (tau > 0) {
-            nreal qp = pval[s_st];
+            nreal qp = (hd[15] < 0) ? pval[s_st + nit_share_off(blk, p)] : pval[s_st];
             nreal f = dt / tau;
             q = qp + (q - qp) * ((f < (nreal)1) ? f : (nreal)1);
             if (fabs(q) > qeq) q = (q > 0) ? qeq : -qeq;
@@ -865,7 +998,8 @@ inline void nit_culverts(device const nreal* zb, device const nreal* V, device c
         pval[s_st] = q;
         pval[s_st + 1u] = e_in;
         pval[s_st + 2u] = e_out;
-        if (!shared && fabs(q) > pval[s_st + 3u]) pval[s_st + 3u] = fabs(q);
+        // the peak; a marked link's is booked once its draw is settled
+        if (hd[15] >= 0 && fabs(q) > pval[s_st + 3u]) pval[s_st + 3u] = fabs(q);
         if (e_in > pval[s_st + 4u]) pval[s_st + 4u] = e_in;
         if (e_out > pval[s_st + 5u]) pval[s_st + 5u] = e_out;
         nreal v = fabs(q) * dt;
@@ -887,21 +1021,17 @@ inline void nit_culverts(device const nreal* zb, device const nreal* V, device c
             src[pcell[s]] += give;
             red[(size_t)pcell[s] * NIT_NR + R_LVL] += give;
         }
+        if (hd[15] < 0) nit_share_ask(pval, blk, k, p);
     }
     if (!shared) return;
-    nit_share(V, pcell, blk, pval, dt, p);
-    for (uint k = 0; k < p.n_culv; ++k) {                // as above: giving, then receiving
-        device const nreal* hd = blk + k * NIT_CBLK;
-        bool fw = pval[(uint)(hd[13] + (nreal)0.5)] > 0;
-        for (uint e = 0; e < 2u; ++e) {
-            uint w = (fw == (e == 0u)) ? 9u : 11u;
-            uint s0 = (uint)(hd[w] + (nreal)0.5), n = (uint)(hd[w + 1u] + (nreal)0.5);
-            for (uint s = s0; s < s0 + n; ++s) {
-                src[pcell[s]] += pval[s];
-                red[(size_t)pcell[s] * NIT_NR + R_LVL] += pval[s];
-            }
-        }
+    device const nreal* sh = blk + p.n_culv * NIT_CBLK;
+    const uint nc = (uint)(sh[0] + (nreal)0.5), room = (uint)(sh[3] + (nreal)0.5);
+    for (uint i = 0; i < nc; ++i) {              // the water in the cell of the first entry on it
+        const uint C = pcell[(uint)(sh[(uint)(sh[5u + i] + (nreal)0.5)] + (nreal)0.5)];
+        pval[room + i] = nit_max(V[C], (nreal)0);
     }
+    nit_share(pval, blk, dt, p);
+    nit_book(src, pcell, pval, red, blk, p);
 }
 
 // -- kernels -------------------------------------------------------------------------------------
@@ -1212,6 +1342,45 @@ kernel void k_scale_nit(MF_ARGS_NIT) {
         const uint o = ny * (nx + 1u) + fi;
         qo[o] = nit_keep(qo[o], qy[fi], f, cst[C_W]);
         if (cst[C_PART] > 0) qo[raw + o] = f;
+    }
+}
+
+// one thread, on a deck whose links share cells only: the draws on them again (nit_share), now that
+// the discharges are settled (kernels_acc9.metal's k_draw). k_point_nit's inflows count, and the
+// rain; an outflow there takes what the links leave.
+kernel void k_draw_nit(MF_ARGS_NIT) {
+    nreal dt = cst[C_DT];
+    if (dt <= 0 || p.n_culv == 0u || gid.x != 0u || gid.y != 0u) return;
+    device const nreal* blk = ser_v + p.cblk;
+    if (!nit_shared(blk, p)) return;
+    if (nit_share_was_cut(pval, blk, p)) {
+        device const nreal* sh = blk + p.n_culv * NIT_CBLK;
+        const uint nc = (uint)(sh[0] + (nreal)0.5), room = (uint)(sh[3] + (nreal)0.5);
+        const nreal dx = cst[C_DX];
+        for (uint i = 0; i < nc; ++i) {
+            const uint e0 = (uint)(sh[5u + i] + (nreal)0.5), e1 = (uint)(sh[6u + i] + (nreal)0.5);
+            const uint c = pcell[(uint)(sh[e0] + (nreal)0.5)];
+            const uint fx = (c / p.nx) * (p.nx + 1u) + c % p.nx;
+            const nreal dV = dt * dx * ((qx[fx] - qx[fx + 1u]) + (qy[c] - qy[c + p.nx]));
+            nreal w = V[c] + dV;
+            for (uint e = e0; e < e1; e += 2u) {
+                const uint s = (uint)(sh[e] + (nreal)0.5);
+                if (sh[e + 1u] < (nreal)0.5 && pkind[s] == P_QVAR)
+                    w += nit_max(ssamp[pser[s]], (nreal)0) * dx * dt;
+            }
+            w += cst[C_RAIN] * dt * dx * dx * ((p.loss != 0u) ? nf[p.nx * p.ny + c] : (nreal)1.0);
+            if (sizeof(nreal) == 4u) w -= (nreal)3.0e-7 * (V[c] + fabs(dV));   // rounding
+            pval[room + i] = w;
+        }
+        nit_share(pval, blk, dt, p);
+        for (uint i = 0; i < p.n_p; ++i)
+            if (pkind[i] == P_CULV) red[(size_t)pcell[i] * NIT_NR + R_LVL] = 0;
+        nit_book(src, pcell, pval, red, blk, p);         // src: the limiter is done with it
+    }
+    for (uint k = 0u; k < p.n_culv; ++k) {
+        if (blk[k * NIT_CBLK + 15u] < (nreal)0) {
+            nit_share_book(pval, blk, k, dt, p);
+        }
     }
 }
 
