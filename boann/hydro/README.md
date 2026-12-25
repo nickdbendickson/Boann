@@ -1335,8 +1335,8 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   spacing (a bridge opening, a low spot) stays open. Where two lines share a face the higher crest
   wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
   past the grid's edge: its crest out there does not touch the faces on the grid. Where the
-  `breaklinedem` has no height (NoData) the crest read before the gap carries on along the line;
-  with none read before it the line gives no crest there, and warns.
+  `breaklinedem` has no height (NoData) the crest read before the gap carries on along the line,
+  and with none read before it the line gives no crest there; a line with none at all warns.
 - **ACC.** The face's flow depth is measured from the crest (`a9_zface`), and a crest face passes
   at most critical flow over a broad crest, q = 1.705 H^1.5 with H the upstream level over the
   crest, drowned past a downstream head of 0.67 H (the bridge deck's weir form; `a9_crest_cap`).

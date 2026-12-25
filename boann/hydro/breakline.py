@@ -121,12 +121,12 @@ breaklinedem's in the median): no unit check reads a grid's values, and this is 
 declared metres can show. And it warns when a line's crest lies more than 15 m below the ground
 under it in the median, whatever the crest's source (its own heights or the breaklinedem) and
 whether or not the line gives faces; the warning names the source, and vertex z that are all 0
-(placeholders, which come before crest_z). And it warns when a line gives no crest on some of its
-faces, or on any, as the breaklinedem has no height there (NoData, or outside it) nor before it
-along the line; past a later gap the crest read before it carries on. Every engine that runs the
-deck puts the warnings in the run's stats (breaklines.warnings): ACC, FV1, DG2 and sub-grid FV, ACC
-and FV1 on the quadtree, and the quadtree's ACC and FV1. outputs.post_run puts them in run.json's
-warnings, and `boann mesh` prints them.
+(placeholders, which come before crest_z). And it warns when a line gives no crest at all, as the
+breaklinedem has no height (NoData, or outside it) anywhere along it on the grid; one that covers
+part of a line (a strip) runs quietly. Every engine that runs the deck puts the warnings in the
+run's stats (breaklines.warnings): ACC, FV1, DG2 and sub-grid FV, ACC and FV1 on the quadtree,
+and the quadtree's ACC and FV1. outputs.post_run puts them in
+run.json's warnings, and `boann mesh` prints them.
 
 Not caught: a line in decimetres on ground below about 11 m (less under a high fill): a crest in
 decimetres stands 9 times the ground plus 10 times its own height above it, short of the 100 m the
@@ -218,7 +218,7 @@ class Line:
 class CrestFaces(dict):
     """{(axis, f): crest}, with weir_c {(axis, f): C} for the faces whose line (or the deck's
     breakline_weir_c) sets its own weir coefficient; every other face has WEIR_C. unread: the
-    faces place() read no crest for (the breaklinedem has no height there), which it leaves out."""
+    faces of the lines place() read no crest for anywhere (the breaklinedem has no height there)."""
 
     def __init__(self, other=()):
         dict.__init__(self, other)
@@ -518,7 +518,7 @@ def place(lines, grid, z, fine=None, width=WIDTH_DEFAULT, weir_c=None):
         if len(ln.xy) < 2:
             continue
         edges, lo = _edge_lows(ln, grid, spacing, fine, width)
-        seen, gone = set(), []
+        read, gone = False, []
         for k, (ax, r, c, _x, _y) in enumerate(edges):
             if not np.isfinite(lo[k]):
                 # no crest point fell on this edge: take the lower of its neighbours' along the line
@@ -537,12 +537,12 @@ def place(lines, grid, z, fine=None, width=WIDTH_DEFAULT, weir_c=None):
             if not np.isfinite(lo[k]):
                 gone.append((ax, f))
                 continue
-            seen.add((ax, f))
+            read = True
             if lo[k] <= max(z.flat[L], z.flat[R]):
                 continue
             key = (ax, f)
             crest.put(key, float(lo[k]), weir_c if ln.weir_c is None else ln.weir_c)
-        crest.unread += [k for k in gone if k not in seen]
+        crest.unread += [] if read else gone
     return crest
 
 
@@ -1146,9 +1146,9 @@ def load(path, grid, z, par, wd, notes=None):
             crest.put(key, v, one.weir_c.get(key))
     if unread:
         said.append(
-            "{} breakline(s) have no crest on part or all of their length, where the breaklinedem {} "
-            "has no height (NoData, or outside it): {}{}. They hold no water back there. Give z on "
-            "their vertices or a crest_z property, or a breaklinedem that covers them.".format(
+            "{} breakline(s) give no crest, as the breaklinedem {} has no height along them on the "
+            "grid (NoData, or outside it): {}{}. They hold no water back. Give z on their vertices "
+            "or a crest_z property, or a breaklinedem that covers them.".format(
                 len(unread), dem, ", ".join(unread[:5]), ", ..." if len(unread) > 5 else ""))
     if low:
         said.append(
