@@ -582,6 +582,54 @@ def test_boann_review_an_ensemble_member_starts_from_an_earlier_ones_result():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_review_an_ensemble_member_that_resumes_an_earlier_one_is_checked():
+    """A bad cn beside a restart file that an earlier member writes was found only after that member's run."""
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _deck(os.path.join(tmp, "case"), _slope(16, 24), rain=RAIN, sim=1000,
+                     extra=["losses scs", "cn 90", "restartint 300"])
+        out, mem = os.path.join(tmp, "ens"), os.path.join(tmp, "m.csv")
+        rst = os.path.join(out, "spin", "results", "run.restart.npz")
+        with open(mem, "w") as f:
+            f.write("name,cn\nspin,90\n")
+        for solver in ("acc", "fv"):
+            kw = dict(members_csv=mem, solver=solver)
+            _stopped(case, out, "(cn 103)", "Give cn only", vary=["restartfile=" + rst, "cn=103"], **kw)
+            js, ran = _ensemble(case, out_dir=out, vary=["restartfile=" + rst, "cn=90"], **kw)
+            assert ran[0] == "spin" and len(ran) == 2 and not isinstance(js, str), (ran, js)
+            shutil.rmtree(out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_an_ensemble_names_the_members_own_files_and_the_bci_line():
+    """A fault in the members' files is not the case's, when the case leaves that file to them; and a
+    malformed inflow line is shown, not only that qscale has nothing to scale."""
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _deck(os.path.join(tmp, "case"), _slope(16, 24), sim=600, extra=["bcifile run.bci"])
+        out, cd = os.path.join(tmp, "ens"), os.path.join(tmp, "case")
+
+        def bci(line):
+            with open(os.path.join(cd, "run.bci"), "w") as f:
+                f.write(line + "\n")
+        for n in ("q100", "q500"):
+            with open(os.path.join(cd, n + ".bdy"), "w") as f:
+                f.write("series\nflow\n2 seconds\n1 0\n1 600\n")
+        bci("P 25 85 QVAR in")
+        for solver in ("acc", "fv", "nit"):
+            got = _stopped(case, out, "bdyfile", "Give bdyfile only", vary=["bdyfile=q100.bdy,q500.bdy"],
+                           solver=solver)
+            assert "the case itself" not in got, got
+        for line in ("W 0 160 QVAR in", "P,25,85,QVAR,in", "P 25 85 QFIX 0.5"):
+            bci(line)
+            _stopped(case, out, "scales nothing", "'{}'".format(line), vary=["qscale=0.5,2", "bdyfile=q100.bdy"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_boann_review_an_ensemble_says_that_it_checks_the_decks():
     need_cpu_build()
     tmp = tempfile.mkdtemp(prefix="boann_rev_")

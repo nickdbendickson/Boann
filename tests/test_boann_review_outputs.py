@@ -810,6 +810,60 @@ def test_boann_prep_crest_reads_the_height_unit_the_dem_names():
             assert sum("WARNING" in t for t in said) == 2 * warned, (name, said)
 
 
+def test_boann_prep_crest_converts_the_lidars_heights_once():
+    """gdal.Warp converts heights too, between two vertical systems in different units: a 2 m embankment
+    in lidar on NAVD88 feet over a DEM in metres was raised 0.00 m, and lidar in metres over a DEM on
+    NAVD88 feet stood 3.28 times too high. Two vertical datums are compared as they are, with a warning."""
+    with _folder() as p:
+        flat = _valley(0.25)
+        flat[:, ROAD] = _valley(-99.0)[:, ROAD]
+        fine = np.repeat(np.repeat(np.maximum(flat, _valley(2.0)), 5, 0), 5, 1)
+        for gt, dems, lidars in (
+                (GT, ((26914, 1.0), ("EPSG:26914+5703", 1.0), ("EPSG:26914+6360", FT)),
+                 ((26914, 1.0), ("EPSG:26914+5703", 1.0), ("EPSG:26914+6360", FT), ("EPSG:26914+8228", FT),
+                  ("EPSG:26914+5702", FT))),
+                (FGT, (("EPSG:2265+6360", FT), ("EPSG:2265+5703", 1.0)),
+                 (("EPSG:2265+6360", FT), ("EPSG:2265+5703", 1.0)))):
+            fgt = (gt[0], gt[1] / 5, 0.0, gt[3], 0.0, gt[5] / 5)
+            road, _chan = _road_and_channel(p, gt)
+            for epsg, k in dems:
+                dem = _tif(p("dem.tif"), flat / k, gt, epsg)
+                for lidar, fk in lidars:
+                    src = _tif(p("fine.tif"), fine / fk, fgt, lidar)
+                    for more in ((), ("--fine-z-unit", "m" if fk == 1.0 else "ft")):
+                        rc, said = _prep("crest", dem, p("up.tif"), "--lines", road, "--fine", src, *more)
+                        assert rc == 0, (epsg, lidar, said)
+                        mid = (_read(p("up.tif")) * k)[NY // 2, ROAD] - flat[NY // 2, ROAD]
+                        assert abs(mid - 2.0) < 1e-2, "DEM {}, lidar {}: raised {:.2f} m, and it is 2".format(
+                            epsg, lidar, mid)
+                        assert any("no shift between the two" in t for t in said) == (
+                            lidar == "EPSG:26914+5702" and epsg != 26914), (epsg, lidar, said)
+
+
+def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():
+    """What GDAL writes of a foot system with no EPSG codes: its heights are feet, and prep read them as
+    metres (inverts 3.28 times too high, which check passed)."""
+    from osgeo import osr
+    from boann.grid import condition as C
+    s = osr.SpatialReference()
+    s.SetFromUserInput("EPSG:26914")
+    v = 'VERT_CS["NAVD88 height (ftUS)",VERT_DATUM["North American Vertical Datum 1988",2005],' \
+        'UNIT["metre",1],AXIS["Gravity-related height",UP]]'
+    wkt = 'COMPD_CS["both",{},{}]'.format(s.ExportToWkt(), v)
+    with _folder() as p:
+        road, chan = _road_and_channel(p, GT)
+        dem = _tif(p("dem.tif"), _valley(0.25) / FT, GT, wkt)
+        for run in (lambda: C.condition_file(dem, p("o.tif"), backend="cpu"),
+                    lambda: C._z_unit(dem, wkt)):
+            try:
+                run()
+            except ValueError as e:
+                assert "NAVD88 height (ftUS)" in str(e) and "--z-unit" in str(e), e
+            else:
+                raise AssertionError("read in metres")
+        assert abs(C._z_unit(dem, wkt, "ft")[0] - FT) < 1e-9
+
+
 def test_boann_prep_crest_output_names_its_height_unit():
     """The output lost the band's unit, so conditioning it read feet as metres and carved a 0.25 m fill
     (0.82 ft) that it leaves on the DEM itself."""

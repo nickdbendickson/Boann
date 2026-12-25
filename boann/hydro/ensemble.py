@@ -420,7 +420,7 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
     """Stop before the first run when a member cannot run (its deck in cases; None before the decks are
     written, for what no solver would refuse). A solver stops on such a value too, but only when that
     member's turn comes: a curve number of 103 drawn for the last of 20 members threw 19 runs away.
-    A start file that an earlier member is still to write is left out of the check."""
+    A start or restart file that an earlier member is still to write is left out of the check."""
     bad, judged, told, earlier = [], 0, time.monotonic(), set()
     for i, m in enumerate(members):
         if cases is None:
@@ -434,7 +434,7 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
         path = cases[i]
         later = _from_earlier(path, os.path.dirname(os.path.dirname(path)), earlier)
         earlier.add(os.path.normcase(m["name"]))
-        if set(later) - {"startfile"}:
+        if set(later) - {"startfile", "restartfile"}:
             continue                                        # nothing to judge the rest by
         judged += 1
         try:
@@ -442,7 +442,7 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
                 warnings.simplefilter("ignore")             # the run gives them
                 if later:
                     with open(path, "rb") as f:
-                        keep = [ln for ln in f if ln.split()[0].lower() != b"startfile"]
+                        keep = [ln for ln in f if ln.split()[0].lower().decode() not in later]
                     path = os.path.join(tmp, "member.par")
                     with open(path, "wb") as f:
                         f.writelines(keep)
@@ -459,10 +459,12 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             own = _case_stop(case, base, solver, precision)
-        if own and (not any(named for _m, named, _w, _p in bad) or all(b[3] == own[1] for b in bad) or
-                    any(b[3] == own[1] and not b[1] for b in bad)):
+        par = read_par(case)                # a case that leaves a file to its members cannot run alone
+        left = any(k in FILE_KEYS and k not in par for m in members for k in m)
+        same = [b for b in bad if own and not left and b[3] == own[1]]      # stopped by what stops the case
+        if same and (len(same) == len(bad) or not all(b[1] for b in same)):
             raise EnsembleError("the case itself cannot run: {}. No member has been run".format(
-                (own[0] if any(b[3] == own[1] for b in bad) else bad[0][2]).rstrip(". ")))
+                own[0].rstrip(". ")))
     bad = [(m, named or [k for k in m if k != "name" and k not in leave], w) for m, named, w, _p in bad]
 
     def has(m, keys):
@@ -554,16 +556,19 @@ def write_member(case, member, folder, leave=(), base=None):
         bdy = now.get("bdyfile")
         if not bci or not bdy:
             raise EnsembleError("qscale needs a bcifile with QVAR points and a bdyfile")
-        qvar = set()
+        qvar, first = set(), ""
         with open(_abs(folder, bci), encoding="utf-8-sig") as f:       # -sig: NIT drops the mark too
             for line in f:
                 p = line.split()
                 if len(p) >= 5 and p[0].upper() == "P" and p[3].upper() == "QVAR":
                     qvar.add(p[4])
+                elif not first and not line.lstrip().startswith("#") and re.search("QVAR|QFIX", line, re.I):
+                    first = ". Its first inflow line reads '{}'".format(line.strip())
         if not qvar:
             raise EnsembleError("member {}: qscale {:g} scales nothing: {} has no point inflow "
-                                "('P <x> <y> QVAR <series>'). Leave qscale out".format(
-                                    member.get("name"), qs, _abs(folder, bci)))
+                                "('P <x> <y> QVAR <series>'){}. Correct the file's inflow lines, or leave "
+                                "qscale out if it has none".format(
+                                    member.get("name"), qs, _abs(folder, bci), first))
         series = read_bdy(_abs(folder, bdy))
         out = os.path.join(folder, "member.bdy")
         with open(out, "w", encoding="utf-8") as f:

@@ -198,6 +198,15 @@ def _z_unit(path, wkt, flag=None, opt="--z-unit", out="The conditioned DEM"):
             if flag is None and not _near(vert, 1.0) and not _near(vert, FT):
                 raise ValueError("{}: its vertical coordinate system is in {}, which is neither "
                                  "metres nor feet{}".format(path, unit, ask))
+            title = s.GetAttrValue("VERT_CS")
+            try:
+                named = _unit_in(title)
+            except ValueError:
+                named = None
+            if flag is None and named is not None and not _near(named, vert):
+                # GDAL writes a foot system without EPSG codes so
+                raise ValueError("{}: its vertical coordinate system is named {!r}, but its unit there is "
+                                 "the {}{}".format(path, title, unit, ask))
             said.append((vert, "its vertical coordinate system says {}".format(unit)))
     if flag is not None:
         z_m = FT if flag == "ft" else 1.0

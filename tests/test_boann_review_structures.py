@@ -401,8 +401,75 @@ def test_boann_review_gap_in_a_crest_keeps_its_height_above_the_ground():
             assert len(p.faces) == nx // r and len(p.warnings) == 1, (r, p.warnings)
             for (_ax, f), (v, _row) in p.faces.items():
                 k = f % (nx // r)
-                sill = z[0, k * r:(k + 1) * r].min()
-                assert abs(v - sill - rise) < 0.07, (r, rise, k, v, sill)
+                sills = z[0, k * r:(k + 1) * r]
+                # on a coarse face the ground may be taken anywhere along it
+                assert sills.min() + rise - 0.07 < v < sills.max() + rise + 0.07, (r, rise, k, v, sills)
+
+
+def _levee(n, dx, deg, sub=1):
+    """A level levee, crest 13 m (4 m top, sides 1 to 3) on a plain at 10 m, through the middle of n x n
+    cells at an angle: (cell means of the model DEM, 1 m heights, distance along it per 1 m cell, line)."""
+    m = int(n * dx)
+    c = np.arange(m) + 0.5
+    x, y = np.meshgrid(c - m / 2.0, m / 2.0 - c)
+    a = np.radians(deg)
+    fine = 10.0 + np.clip(3.0 - (abs(y * np.cos(a) - x * np.sin(a)) - 2.0) / 3.0, 0.0, 3.0)
+    k = int(dx)
+    r = 0.75 * m
+    xy = [(m / 2.0 + s * r * np.cos(a), m / 2.0 + s * r * np.sin(a)) for s in (-1, 1)]
+    return fine.reshape(n, k, n, k).mean((1, 3)), fine, x * np.cos(a) + y * np.sin(a), xy
+
+
+def test_boann_review_gap_in_a_level_levee_keeps_its_crest():
+    """A level levee that the model DEM shows as well, its lidar cut short: the crest in the gap is the
+    crest on either side, neither the ground at the levee's foot nor above the levee (with its height
+    above the ground alone: 11.86 to 13.77 m, and 2.8 times the water over it on NIT)."""
+    n, dx = 40, 10.0
+    for deg in (0.0, 10.0, 25.0, 40.0):
+        z, fine, along, xy = _levee(n, dx, deg)
+        a = np.where(abs(along) < 100.0, np.nan, fine)
+        g = bc9.Grid(n, n, dx, 0.0, 0.0)
+        for r in (1, 2):
+            cg = bc9.Grid(n // r, n // r, dx * r, 0.0, 0.0)
+            cz, own = (z, None) if r == 1 else (z.reshape(n // r, r, n // r, r).mean((1, 3)), (g, z))
+            full, gap = (stc.place([stc.Structure("r", "road", xy)], cg, cz, _fine_dem(f), dem_name="f.asc",
+                                   own=own) for f in (fine, a))
+            assert set(full.faces) == set(gap.faces) and len(gap.warnings) == 1, (deg, r, gap.warnings)
+            off = [gap.faces[k][0] - full.faces[k][0] for k in full.faces]
+            assert min(off) > -0.35 and max(off) < 0.06, (deg, r, min(off), max(off))
+    need_cpu_build()
+    z, fine, along, xy = _levee(n, dx, 25.0)
+    h = np.zeros((n, n))
+    c = (np.arange(n) + 0.5) * dx - n * dx / 2.0
+    x, y = np.meshgrid(c, -c)
+    up = y * np.cos(np.radians(25.0)) - x * np.sin(np.radians(25.0)) > 0.0
+    h[up] = np.maximum(0.0, 13.15 - z[up])
+    for engine in ("acc", "fv1", "nit", "subfv"):
+        got = []
+        for f in (fine, np.where(abs(along) < 100.0, -9999.0, fine)):
+            with _Dir() as d:
+                _asc(os.path.join(d, "fine.asc"), f, 1.0)
+                _lines(os.path.join(d, "st.geojson"), [({"type": "road", "name": "levee"}, xy)])
+                RUN[engine](_deck(d, z, h, dx, 300.0, ["structurefile st.geojson", "breaklinedem fine.asc"]
+                                  + (["subgrid 2"] if engine in COARSE else [])))
+                got.append(float(_depth(d)[~up].sum()) * dx * dx)
+        assert got[0] > 500.0 and abs(got[1] - got[0]) < 0.05 * got[0], \
+            "{}: {:.0f} m3 over the levee, {:.0f} with lidar all along".format(engine, got[1], got[0])
+
+
+def test_boann_review_gap_in_a_crest_beside_nodata_is_placed():
+    """No sub-edge of the road lies between two valid cells of the deck's own DEM (before: numpy's
+    'array of sample points is empty')."""
+    z = np.zeros((24, 40))
+    z[11] = np.nan
+    g = bc9.Grid(40, 24, DX, 0.0, 0.0)
+    g.valid = np.isfinite(z)
+    fine = np.full((120, 200), 2.0)
+    fine[:, 60:140] = np.nan
+    p = stc.place([stc.Structure("r", "road", [(20.0, 60.0), (180.0, 60.0)])], bc9.Grid(20, 12, 2 * DX, 0.0, 0.0),
+                  np.zeros((12, 20)), _fine_dem(fine), dem_name="f.asc", own=(g, z))
+    assert len(p.warnings) == 1 and "inf" not in p.warnings[0], p.warnings
+    assert all(abs(v - 2.0) < 1e-9 for v, _row in p.faces.values()), p.faces
 
 
 def test_boann_review_unused_crest_that_is_not_a_number_does_not_stop():

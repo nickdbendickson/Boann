@@ -407,7 +407,9 @@ grid's no-data cells take, a reservoir start level below its storage table) stop
 the members, the key, the value and the range. Nothing is clipped to its range: draw such a key from
 `tri` or `uniform`. When the case cannot run whatever the members change, the ensemble says only why. The
 members run in order, so a later one may start from an earlier one's result (`startfile` with the full path
-of `<out>/<name>/results/run.max`): that file is read when its turn comes. A `cfl` above 0.7 on ACC, `accq`
+of `<out>/<name>/results/run.max`, or `restartfile`): that file is read when its turn comes. A member that
+takes any other input from an earlier one's results is not checked before the first run, and NIT finds an
+inflow point off the grid, or a culvert, structure or bridge it cannot place, only at that member's turn. A `cfl` above 0.7 on ACC, `accq`
 or NIT, which run it as 0.7, is named in a warning.
 
 Every ensemble now also writes `ensemble_hazard_ge_H3 / H4 / H5 / H6.tif`, the share of members
@@ -773,7 +775,8 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   nothing. Optional .par keys: `culvert_coupling patch|cell`
   (default patch; cell = one cell each end, for comparison only), `culvert_sense` (m from each
   patch to the cells the levels are read on; default the rise, at least one cell; 0 = the
-  patches themselves), `culvert_relax` (s, default 10), `culvert_drawcap` (default 0.5),
+  patches themselves; an end with none below its soffit there reads its own patch, the other end stays
+  on its cells), `culvert_relax` (s, default 10), `culvert_drawcap` (default 0.5),
   `culvert_patch_depth` (m, default one layer), `culvert_eqcap` (default 0, off).
 - **Tables.** At load `culvert.py` solves Q for 96 headwater x 48 head-difference nodes (both
   square-root spaced) by bisection on HDS-5, both directions; the kernel interpolates Q^2. The
@@ -1620,10 +1623,10 @@ structurefile works.geojson
 - **Crest of a weir or road.** As for breaklines; with neither z, `crest_z` nor a `breaklinedem`, the
   model DEM's own ground. A `breaklinedem` the crest comes from is checked as for breaklines (one
   that misses the grid, or reads as feet, stops). Where it has no height between two places where it
-  has, the faces there stand above the model ground as the crest does on either side, that height linear
-  along the line: a road at grade between two levees the lidar was clipped to stays at grade, a wall of
-  even height on flat ground stays a wall, and a level crest over a low spot needs heights of its own.
-  Where the line runs on past the last crest read they are at the model ground. Both warn when a face
+  has, the crest runs straight from the one to the other, but stands no higher above the model ground than
+  it does at the two: a level levee stays level, a wall of even height on flat ground stays a wall, a road
+  at grade between two levees the lidar was clipped to stays at grade, and a level crest over a low spot
+  needs heights of its own. Where the line runs on past the last crest read it is at the model ground. Both warn when a face
   is more than one face from a crest read (`structure_warnings` in the run's stats, and run.json). A
   line with no readable crest at all stops, and so does a `crest_z` or `sill` that is used and is not
   a finite number (in a gate a `crest_z` of NaN counts as not given).

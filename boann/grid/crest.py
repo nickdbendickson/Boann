@@ -175,30 +175,44 @@ def pixel_size(path):
     return float(px * (srs.GetLinearUnits() or 1.0))
 
 
+def _horizontal(srs):
+    """The WKT of the osr.SpatialReference `srs` without its vertical part, or None when it has none."""
+    from .condition import _strip_vertical
+    if not (srs.IsCompound() or srs.GetAxesCount() > 2):
+        return None
+    _strip_vertical(srs)
+    return srs.ExportToWkt()
+
+
 def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
     """Per-cell maximum of the fine DEM `path` on the grid `bounds` (xmin, ymin, xmax, ymax)
     x `shape` (ny, nx) in `dst_srs` (WKT or 'EPSG:n'), in metres (x z_to_m); NaN where the
-    fine DEM has no data."""
+    fine DEM has no data. Only z_to_m converts the heights: gdal.Warp would too, between two vertical
+    systems in different units (it takes a DEM without one as metres), so it is given neither."""
     gdal, osr = _gdal()
     what = "reading the fine DEM {}".format(path)
     if not dst_srs:
         raise RuntimeError("{} failed: the model DEM has no coordinate system to warp it to"
                            .format(what))
-    GS.call("{} (the model DEM's coordinate system)".format(what),
-            osr.SpatialReference().SetFromUserInput, dst_srs)
+    dst = osr.SpatialReference()
+    GS.call("{} (the model DEM's coordinate system)".format(what), dst.SetFromUserInput, dst_srs)
+    dst_srs = _horizontal(dst) or dst_srs
+    src = GS.open_raster(path)      # given a path it cannot open, gdal.Warp raises TypeError
+    wkt = src.GetProjection()
+    own = _horizontal(_srs(osr, wkt, path)) if wkt else None
     ny, nx = shape
     gdal.ErrorReset()
     try:
         opts = _warp_options(gdal, format="MEM", dstSRS=dst_srs, outputBounds=bounds,
                              width=nx, height=ny, resampleAlg="max", dstNodata=NODATA,
-                             srcNodata=nodata, outputType=gdal.GDT_Float32, multithread=True)
+                             srcNodata=nodata, outputType=gdal.GDT_Float32, multithread=True,
+                             **({"srcSRS": own} if own else {}))
     except RuntimeError as e:
         raise RuntimeError("{} failed: {}".format(what, e)) from None
     # with exceptions off a bad option gives an options object holding nothing, and gdal.Warp
     # then raises TypeError: check it here
     if getattr(opts[0] if isinstance(opts, tuple) else opts, "this", True) is None:
         raise RuntimeError("{} failed: {}".format(what, GS.last_error(gdal) or "warp options"))
-    src = GS.open_raster(path)      # given a path it cannot open, gdal.Warp raises TypeError
     out = GS.call(what, gdal.Warp, "", src, options=opts)
     a = GS.call(what, GS.band(out, path).ReadAsArray).astype(np.float64)
     a[a == NODATA] = np.nan
@@ -268,7 +282,7 @@ def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0
         unit_m = 1.0 if srs.IsGeographic() else (srs.GetLinearUnits() or 1.0)
     cell_m = dx * unit_m
     zm = np.where(bad, np.nan, z * z_to_m)
-    stats = {"cell_m": cell_m}
+    stats, warn = {"cell_m": cell_m}, []
     if cell_m < min_cell_m:
         stats["skipped"] = "cells are {:.2f} m, finer than {:g} m".format(cell_m, min_cell_m)
         out = zm
@@ -279,6 +293,12 @@ def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0
         if (mask & ~keep).any():
             fm = fine_max(fine_path, (x0, y0 - ny * dx, x0 + nx * dx, y0), z.shape, wkt,
                           fine_z_to_m)
+            vert = [_srs(osr, w, f).GetAttrValue("VERT_CS|VERT_DATUM") if w else None for w, f in
+                    ((wkt, dem_in), (GS.open_raster(fine_path).GetProjection(), fine_path))]
+            if None not in vert and vert[0] != vert[1]:
+                warn.append("the heights of {} are above {}, those of {} above {}: they are compared as "
+                            "they are, with no shift between the two".format(
+                                dem_in, vert[0], fine_path, vert[1]))
         out, st = burn(zm, fm, mask, keep, max_raise_m)
         st["fine_missing"] = int((mask & ~keep & ~np.isfinite(fm)).sum())
         stats.update(st)
@@ -290,8 +310,8 @@ def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0
             z_m = z_m if stated else None
         except ValueError:                  # it names another unit, or two: its own words, as they are
             z_m = None
-    warn = CD._write_dem(dem_out, out / z_to_m, gt, out_wkt or wkt, z_m, unit,
-                         nodata=NODATA if nd is None else nd)
+    warn += CD._write_dem(dem_out, out / z_to_m, gt, out_wkt or wkt, z_m, unit,
+                          nodata=NODATA if nd is None else nd) or []
     if warn:
         stats["warnings"] = warn
     return stats
