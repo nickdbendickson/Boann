@@ -114,7 +114,7 @@ def read_lines(path):
 
 class Tracker(object):
     """Samples one run. grid: (ny, nx) cells of dx from (xll, yll), row 0 north; z: the bed
-    (for the water surface); valid: cells in the domain."""
+    the run starts from (for the water surface; sample() takes a breached one); valid: cells in the domain."""
 
     def __init__(self, par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, products,
                  frames=()):
@@ -255,11 +255,13 @@ class Tracker(object):
     def due(self, t):
         return t >= self.next_t - 1e-9 * max(1.0, t)
 
-    def sample(self, t, h, u, v, faces=None):
+    def sample(self, t, h, u, v, faces=None, z=None):
         """h: depth (m); u, v: velocity east / north (m/s), all (ny, nx) on this grid. faces:
         (qx, qy) unit discharges (m2/s) on the face grid's faces, qx (ny, nx + 1) positive
         east, qy (ny + 1, nx) positive south: the engine's own fluxes, which the flow lines
-        sum so their discharge is the water the engine moves."""
+        sum so their discharge is the water the engine moves. z: the bed h stands on now (m, the
+        DEM's datum), from a run whose bed a breach lowers; without it the start's."""
+        z = self.z if z is None else np.asarray(z, np.float64)
         h = np.where(self.valid, np.asarray(h, np.float64), 0.0)
         u = np.where(h > VEL_DEPTH, np.asarray(u, np.float64), 0.0)
         v = np.where(h > VEL_DEPTH, np.asarray(v, np.float64), 0.0)
@@ -279,7 +281,7 @@ class Tracker(object):
         self.samples += 1
         if self.nc is not None and t >= self.next_frame - 1e-9 * max(1.0, t):
             self.nc.add(t, {"depth": np.where(self.valid, h, np.nan),
-                            "wse": np.where(self.valid & (h > outputs.DRY), self.z + h, np.nan),
+                            "wse": np.where(self.valid & (h > outputs.DRY), z + h, np.nan),
                             "u": np.where(self.valid, u, np.nan),
                             "v": np.where(self.valid, v, np.nan)})
             self.next_frame = past(self.next_frame, self.ncint, t)
@@ -287,7 +289,7 @@ class Tracker(object):
             row = [t]
             for _name, r, c in self.points:
                 hh = h[r, c]
-                row += [hh, self.z[r, c] + hh if hh > outputs.DRY else np.nan, u[r, c], v[r, c],
+                row += [hh, z[r, c] + hh if hh > outputs.DRY else np.nan, u[r, c], v[r, c],
                         math.hypot(u[r, c], v[r, c])]
             self.point_rows.append(row)
         if self.lines:

@@ -831,6 +831,7 @@ class TerrainBreach:
             self._pool_f = None
 
     def final_bed(self):
+        """The bed with the notch as cut so far (m, datum): the last one once the run is over."""
         bed = self.grid_z.copy()
         flat = bed.ravel()
         flat[self.idx] = self.zcur

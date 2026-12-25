@@ -22,6 +22,8 @@ What it does, in [B24]'s order, on the fine grid:
      reaches the "dry-partial" fringe [B24] is after, the fine ground in a dry coarse cell next to
      the flood that stands below the neighbouring level, without running a flat level down a
      whole dry valley ahead of a dam-break front, which [B24]'s steady river floods never meet.
+     Neither step gives a level to a pixel outside the coarse grid: the coarse run says nothing of
+     the ground there, so it is no data (it is not dry ground either).
   3. High-and-dry: depth = WSE - fine ground; pixels at or above the level are dry.
   4. Isolated pixels: a pixel the coarse model did not wet itself is kept only when it connects
      (8 neighbours, through wet pixels) to one it did. [B24] keeps the largest wet clump instead;
@@ -47,7 +49,7 @@ Pure NumPy; no SciPy.
 Command line (any coarse result on any fine DEM, the grids need not line up):
   boann downscale COARSE.asc FINE_DEM.asc OUT_DEPTH.asc [--coarse-dem DEM.asc] [--method bilinear]
 COARSE.asc is a water-surface grid (no-data = dry), or a depth grid when --coarse-dem gives the
-coarse ground it stands on.
+coarse ground it stands on. Pixels of the fine DEM outside the coarse grid are written as no data.
 """
 import argparse
 import os
@@ -91,9 +93,18 @@ def _dilate(m, out):
     return out
 
 
+def cells_under(shape_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf):
+    """(row, column) of the coarse cell under each fine row and column (by the pixel's centre), and
+    whether the coarse grid has that row and column: (j, i, row inside, column inside)."""
+    i = np.floor((xll_f + (np.arange(shape_f[1]) + 0.5) * dxf - xll_c) / dxc).astype(np.int64)
+    j = np.floor((ytop_c - (ytop_f - (np.arange(shape_f[0]) + 0.5) * dxf)) / dxc).astype(np.int64)
+    return j, i, (j >= 0) & (j < shape_c[0]), (i >= 0) & (i < shape_c[1])
+
+
 def bilinear(wse_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf, rows=512):
     """Step 1: the wet coarse levels (NaN = dry) interpolated to the centre of each fine pixel.
-    Returns the fine level, NaN where none of the four nearest coarse centres is wet."""
+    Returns the fine level, NaN where none of the four nearest coarse centres is wet and outside the
+    coarse grid. The outer half of an edge cell, past the outermost centres, has the edge's level."""
     w = np.asarray(wse_c, np.float64)
     nyc, nxc = w.shape
     nyf, nxf = shape_f
@@ -122,6 +133,9 @@ def bilinear(wse_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf, rows=512):
         # a pixel in a wet coarse cell always has weight on its own centre (>= 1/4)
         good = den > 1e-12
         out[r0:r1] = np.where(good, num / np.where(good, den, 1.0), np.nan)
+    _j, _i, okj, oki = cells_under(w.shape, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf)
+    out[~okj, :] = np.nan
+    out[:, ~oki] = np.nan
     return out
 
 
@@ -129,10 +143,7 @@ def nearest(wse_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf):
     """Each fine pixel takes its own coarse cell's level (NaN = dry)."""
     w = np.asarray(wse_c, np.float64)
     nyc, nxc = w.shape
-    nyf, nxf = shape_f
-    i = np.floor((xll_f + (np.arange(nxf) + 0.5) * dxf - xll_c) / dxc).astype(np.int64)
-    j = np.floor((ytop_c - (ytop_f - (np.arange(nyf) + 0.5) * dxf)) / dxc).astype(np.int64)
-    oki, okj = (i >= 0) & (i < nxc), (j >= 0) & (j < nyc)
+    j, i, okj, oki = cells_under(w.shape, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf)
     out = w[np.clip(j, 0, nyc - 1)[:, None], np.clip(i, 0, nxc - 1)[None, :]]
     return np.where(okj[:, None] & oki[None, :], out, np.nan)
 
@@ -187,7 +198,8 @@ def downscale(wse_c, dem_f, *, xll_c, ytop_c, dxc, xll_f, ytop_f, dxf, method="b
     grow_cells  how far costgrow grows past the wet cells, in coarse cells
     native_wet  (nyf, nxf) bool, the pixels the coarse model wet itself (step 4's seeds); by
                 default the nearest-cell map's wet pixels
-    Depth is 0 where dry; wse NaN where dry."""
+    Depth is 0 where dry and outside the coarse grid (cells_under tells the two apart); wse NaN
+    in both."""
     if method not in METHODS:
         raise ValueError("downscale method must be one of {} (got {!r})".format(METHODS, method))
     t0 = time.perf_counter()
@@ -200,10 +212,13 @@ def downscale(wse_c, dem_f, *, xll_c, ytop_c, dxc, xll_f, ytop_f, dxf, method="b
     if method == "nearest":
         w = wn
     else:
+        _j, _i, okj, oki = cells_under(np.shape(wse_c), *geo)
         w = bilinear(wse_c, *geo)
         if method == "costgrow" and grow_cells > 0:
             # measured from the wet cell's edge; the bilinear level already reaches half a cell
             w = grow(w, int(np.ceil(max(grow_cells - 0.5, 0.0) * dxc / dxf - 1e-9)))
+            w[~okj, :] = np.nan              # nor does it grow off the coarse grid
+            w[:, ~oki] = np.nan
     with np.errstate(invalid="ignore"):
         h = np.where(ok & np.isfinite(w), w - z, 0.0)
     cand = h > h_dry
@@ -259,6 +274,15 @@ def main(argv=None):
                     zc.shape, c.shape))
             c = np.where(np.isfinite(c) & (c > ns.h_dry), zc + c, np.nan)
         z, xllf, ytopf, dxf = _read(ns.dem, "fine DEM")
+        _j, _i, okj, oki = cells_under(c.shape, xllc, ytopc, dxc, z.shape, xllf, ytopf, dxf)
+        under = okj[:, None] & oki[None, :]
+        if not under.any():
+            raise EngineError(
+                "the fine DEM does not lie on the coarse grid: {} spans x {:.10g} to {:.10g}, y "
+                "{:.10g} to {:.10g}, and {} x {:.10g} to {:.10g}, y {:.10g} to {:.10g}. Bring both "
+                "into one coordinate system".format(
+                    ns.dem, xllf, xllf + z.shape[1] * dxf, ytopf - z.shape[0] * dxf, ytopf,
+                    ns.coarse, xllc, xllc + c.shape[1] * dxc, ytopc - c.shape[0] * dxc, ytopc))
         depth, wse, info = downscale(c, z, xll_c=xllc, ytop_c=ytopc, dxc=dxc, xll_f=xllf,
                                      ytop_f=ytopf, dxf=dxf, method=ns.method,
                                      grow_cells=ns.grow, h_dry=ns.h_dry)
@@ -266,7 +290,8 @@ def main(argv=None):
         print("ERROR: {}".format(e), file=sys.stderr)
         return 1
     yll = ytopf - z.shape[0] * dxf
-    ok = np.isfinite(z)
+    off = np.isfinite(z) & ~under               # ground the coarse run says nothing of
+    ok = np.isfinite(z) & under
     _write_asc(ns.out, np.where(ok, depth, NODATA), xllf, yll, dxf)
     if ns.wse_out:
         _write_asc(ns.wse_out, np.where(ok & np.isfinite(wse), wse, NODATA), xllf, yll, dxf)
@@ -275,6 +300,9 @@ def main(argv=None):
                                    round(info["wet_area_m2"] / 1e4, 2),
                                    round(info["native_wet_area_m2"] / 1e4, 2), info["volume_m3"],
                                    ns.out))
+    if off.any():
+        print("warning: {:,} pixels of the fine DEM ({:.4g} ha) lie outside the coarse grid: no data "
+              "in {}".format(int(off.sum()), off.sum() * dxf * dxf / 1e4, ns.out))
     return 0
 
 
