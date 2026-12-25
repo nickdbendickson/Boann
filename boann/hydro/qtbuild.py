@@ -27,7 +27,9 @@ start stay at the finest level.
 
 The block map (qt_blockmap STEM, default <resroot>_blocks in the results folder): STEM.asc (cell
 size in metres per tile; edit it and give it back as qt_levels), STEM.tif (the same as a GeoTIFF
-in the case's coordinate system) and STEM.geojson (one polygon per cell size).
+in the case's coordinate system) and STEM.geojson (one polygon per cell size). Where one of them
+is a file the deck itself names (the edited map given back under its own name), the three are
+written as STEM_run instead: a run does not write over its own input.
 
 Pure numpy; the channel rule uses BoannGrid's fill and flow accumulation (grid/flow.py)."""
 import importlib
@@ -38,6 +40,7 @@ import os
 import numpy as np
 
 from . import deckio as bl
+from . import deckwords
 from . import qtmesh
 
 TOL_DEFAULT = 0.10
@@ -332,11 +335,33 @@ def write_block_map(stem, lv, d, tile, crs=None):
     return out
 
 
-def blockmap_stem(d):
+def blockmap_stem(d, log=None):
+    """where deck d's block map goes: qt_blockmap or <resroot>_blocks, with _run added where that
+    would write over a file the deck names (the edited map given back as qt_levels); log is told"""
     o = options(d)
-    if o["blockmap"]:
-        return os.path.splitext(o["blockmap"])[0]
-    return d.root + "_blocks"
+    stem = first = os.path.splitext(o["blockmap"])[0] if o["blockmap"] else d.root + "_blocks"
+    own = None
+    while True:
+        hit = _own_input(d, stem)
+        if hit is None:
+            break
+        own = own or hit
+        stem += "_run"
+    if own and log:
+        log("Block map: written as {}.asc / .tif / .geojson, not as {}: {} is the deck's own {} "
+            "file, which is left as it is".format(stem, os.path.basename(first), own[1], own[0]))
+    return stem
+
+
+def _own_input(d, stem):
+    """(deck word, path) of an input file of deck d that a block map at stem would write over, or
+    None"""
+    outs = [p for p in (stem + e for e in (".asc", ".tif", ".geojson")) if os.path.exists(p)]
+    for k in deckwords.FILES if outs else ():
+        p = _path(d, k)
+        if p and os.path.isfile(p) and any(os.path.samefile(p, q) for q in outs):
+            return k, p
+    return None
 
 
 def case_crs(d):
@@ -350,12 +375,11 @@ def case_crs(d):
 def mesh_command(par_path, log=print):
     """`boann mesh`: build the deck's quadtree, write its block map and say what it holds"""
     from .fvdeck import Deck
-    from . import deckwords
     d = Deck(par_path)
     d.boann_par_path = os.path.abspath(par_path)
     tile, lv, notes = levels_for_deck(d)
     m = qtmesh.Mesh(d.z, d.valid, d.n, d.h0, d.dx, lv, tile, crest=getattr(d, "crest", None))
-    paths = write_block_map(blockmap_stem(d), lv, d, tile, case_crs(d))
+    paths = write_block_map(blockmap_stem(d, log), lv, d, tile, case_crs(d))
     st = m.stats()
     st.update(notes)
     st["block_map"] = paths

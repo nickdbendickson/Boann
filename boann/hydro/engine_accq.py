@@ -614,7 +614,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     m = eng.mesh
     os.makedirs(d.dirroot, exist_ok=True)
     root = os.path.join(d.dirroot, d.resroot)
-    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(eng.proxy), eng.levels, eng.proxy,
+    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(eng.proxy, say), eng.levels, eng.proxy,
                                      eng.tile, qtbuild.case_crs(eng.proxy))
     say("{} {} on {}: {:,} cells for {:,} fine cells of {:g} m ({}x fewer), sim {:g} s, cfl {:g}, "
         "theta {:g}".format(NAME, VERSION, bk.device, m.nc, int(d.valid.sum()), d.dx,

@@ -601,7 +601,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     root = d.root
     sim, massint, saveint = d.sim, d.massint, d.saveint
     gauges = qtmesh.gauge_faces(m, d.gauges, xll, yll)
-    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(d), eng.levels, d, eng.tile,
+    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(d, say), eng.levels, d, eng.tile,
                                      qtbuild.case_crs(d))
     say("Quadtree: {leaf_cells:,} cells for {fine_cells:,} fine cells ({reduction}x fewer), "
         "{faces:,} faces; cells by side (fine cells): {cells_by_size}".format(**m.stats()))
