@@ -1109,3 +1109,71 @@ def test_nit_dam_break_peaks_do_not_depend_on_the_snapshots():
             assert np.abs(fine - want).max() < 0.4, (want, fine)
     finally:
         shutil.rmtree(d, True)
+
+
+def _bci_deck(folder, bci):
+    """A 32 x 32 plane, 2 m pixels, with an inflow, a tide and nothing else set."""
+    z = 10.0 - 0.01 * np.arange(32)[None, :] + np.zeros((32, 32))
+    return _deck(folder, z, 2.0, 300.0, bci=bci, extra=("subgrid 4",),
+                 bdy="x\nin\n2 seconds\n1.0 0\n1.0 1e5\ntide\n2 seconds\n9.9 0\n9.9 1e5\n")
+
+
+def test_nit_refuses_a_boundary_line_it_would_not_run():
+    """A .bci line NIT did not know was left out without a word: with QFIX, or HVR for HVAR, the flood
+    ran with no inflow at all. It is refused with its file and line, as ACC refuses it."""
+    _need_cpu_build()
+    en = _mods()[0]
+    good = "P 3 33 QVAR in\n"
+    d = tempfile.mkdtemp(prefix="nit_bci_")
+    try:
+        for k, (line, words) in enumerate((
+                ("P 3 33 QFIX 5", "QFIX is not supported"),
+                ("P 3 33 QVR in", "unknown boundary kind 'QVR'"),
+                ("P 3 33 QVAR", "QVAR needs one series name"),
+                ("P 3 33 QVAR inn", "series 'inn' is not in the .bdy"),
+                ("P 3 33", "a point line is"),
+                ("P 3 33 FREE", "FREE is an edge kind"),
+                ("P x 33 HFIX 9", "is not two numbers"),
+                ("E 0 64 HVR tide", "unknown boundary kind 'HVR'"),
+                ("E 0 64 HFIX", "HFIX needs one level"),
+                ("E 0 64 HFIX nan", "HFIX level is not finite"),
+                ("E 0 64 HVAR", "HVAR needs one series name"),
+                ("E 0 64 QVAR in", "a QVAR edge is not supported"),
+                ("E FREE", "an edge line is"),
+                ("EAST 0 64 FREE", "is not an edge"))):
+            for at, bci in ((1, line + "\n" + good), (3, good + "# the tide\n" + line + "\n")):
+                par = _bci_deck(os.path.join(d, "{}_{}".format(k, at)), bci)
+                try:
+                    s = _run(par)
+                except en.EngineError as e:
+                    assert words in str(e) and "run.bci line {}:".format(at) in str(e), (line, str(e))
+                else:
+                    raise AssertionError("{!r} ran, with {:.0f} m3 in".format(
+                        line, s["injected_m3"]))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_runs_every_boundary_line_it_knows():
+    """What NIT could run before it still runs: comments, blank lines, small letters, words after the
+    value (named in a note, for NIT does not read them). A byte-order mark hid the first line: the
+    inflow was lost."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="nit_bcok_")
+    try:
+        plain = "P 3 33 QVAR in\nP 61 5 HFIX 9.7\nW 0 20 HVAR tide\nE 0 64 FREE\n"
+        a = _run(_bci_deck(os.path.join(d, "a"), plain))
+        assert abs(a["injected_m3"]) > 100.0 and not a["notes"], (a["injected_m3"], a["notes"])
+        b = _run(_bci_deck(os.path.join(d, "b"), "# boundaries\n\np 3 33 qvar in # the river\n#P 9 9 QFIX 1\n"
+                           "P 61 5 hfix 9.7 m\nw 0 20 HVAR tide\nE 0 64 free 0.01\n"))
+        par = _bci_deck(os.path.join(d, "c"), plain)
+        bci = os.path.join(d, "c", "run.bci")
+        text = open(bci, "rb").read()
+        open(bci, "wb").write(b"\xef\xbb\xbf" + text)
+        c = _run(par)
+        for s in (b, c):
+            for k in ("injected_m3", "outflow_m3", "final_volume_m3", "steps"):
+                assert s[k] == a[k], (k, s[k], a[k])
+        assert [n.split("run.bci ")[1].split(":")[0] for n in b["notes"]] == ["line 5", "line 7"], b["notes"]
+    finally:
+        shutil.rmtree(d, True)

@@ -403,19 +403,25 @@ def read_rain(path):
     return ts, rate
 
 
+def bci_lines(path):
+    """[(line number, words)] of a .bci file's lines, blank ones left out. A byte-order mark is
+    dropped, as read_par does: it hid the first boundary line."""
+    with open(path, "rb") as f:
+        marked = f.read(3) == b"\xef\xbb\xbf"
+    with open(path, encoding="utf-8-sig" if marked else None) as f:
+        return [(n, line.split()) for n, line in enumerate(f, 1) if line.strip()]
+
+
 def read_bci(path):
-    """(point sources [(x, y, name)], free edges {'N','S','E','W'})."""
+    """(point sources [(x, y, name)], free edges {'N','S','E','W'}). A line it does not know is
+    left out: NIT refuses those first (engine_nit.check_bci)."""
     pts, free = [], set()
-    with open(path) as f:
-        for line in f:
-            p = line.split()
-            if not p:
-                continue
-            k = p[0].upper()
-            if k == "P" and len(p) >= 5 and p[3].upper() == "QVAR":
-                pts.append((float(p[1]), float(p[2]), p[4]))
-            elif k in ("N", "S", "E", "W") and len(p) >= 4 and p[3].upper() == "FREE":
-                free.add(k)
+    for _n, p in bci_lines(path):
+        k = p[0].upper()
+        if k == "P" and len(p) >= 5 and p[3].upper() == "QVAR":
+            pts.append((float(p[1]), float(p[2]), p[4]))
+        elif k in ("N", "S", "E", "W") and len(p) >= 4 and p[3].upper() == "FREE":
+            free.add(k)
     return pts, free
 
 
@@ -428,20 +434,16 @@ def read_bci_levels(path):
     stage line (the last line that covers a cell wins). A point line
     ("P x y HFIX" / "P x y HVAR") is returned as side "P" with (x, y) in (a, b)."""
     out = []
-    with open(path) as f:
-        for line in f:
-            p = line.split()
-            if not p:
-                continue
-            k = p[0].upper()
-            if k in ("N", "S", "E", "W", "P") and len(p) >= 4:
-                kind = p[3].upper()
-                if kind == "FREE":
-                    out.append((k, float(p[1]), float(p[2]), kind, None))
-                elif kind == "HFIX" and len(p) >= 5:
-                    out.append((k, float(p[1]), float(p[2]), kind, float(p[4])))
-                elif kind == "HVAR" and len(p) >= 5:
-                    out.append((k, float(p[1]), float(p[2]), kind, p[4]))
+    for _n, p in bci_lines(path):
+        k = p[0].upper()
+        if k in ("N", "S", "E", "W", "P") and len(p) >= 4:
+            kind = p[3].upper()
+            if kind == "FREE":
+                out.append((k, float(p[1]), float(p[2]), kind, None))
+            elif kind == "HFIX" and len(p) >= 5:
+                out.append((k, float(p[1]), float(p[2]), kind, float(p[4])))
+            elif kind == "HVAR" and len(p) >= 5:
+                out.append((k, float(p[1]), float(p[2]), kind, p[4]))
     return out
 
 

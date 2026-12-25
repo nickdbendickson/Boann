@@ -100,6 +100,46 @@ def _flag(par, key, default):
     return str(v).strip().lower() not in ("0", "no", "false", "off")
 
 
+def check_bci(path, series):
+    """Refuse, naming file and line, every line of a .bci file that NIT would not run, as the other
+    solvers do (bc9.load_boundaries): the readers leave such a line out, and a QFIX, a misspelt kind
+    or an HFIX without its level ran as if no boundary stood there. Words past a line's value are
+    not read; the notes returned say so, unless they are a comment."""
+    notes = []
+    for n, p in dio.bci_lines(path):
+        if p[0].startswith("#"):
+            continue
+        where = "{} line {}".format(path, n)
+        side = p[0].upper()
+        if side not in ("N", "S", "E", "W", "P"):
+            raise EngineError("{}: '{}' is not an edge (N, S, E, W) or point (P) line"
+                              .format(where, " ".join(p)))
+        point = side == "P"
+        if len(p) < 4:
+            raise EngineError("{}: {}".format(where, "a point line is 'P <x> <y> <kind> <value>'"
+                                              if point else
+                                              "an edge line is '<side> <from> <to> <kind> [value]'"))
+        try:
+            a, b = float(p[1]), float(p[2])
+        except ValueError:
+            a = b = math.nan
+        if math.isnan(a) or math.isnan(b):
+            raise EngineError("{}: '{} {}' is not two numbers".format(where, p[1], p[2]))
+        used = 4 if p[3].upper() == "FREE" else 5
+        try:
+            kind, _value, _name = bc9._kind_and_value(series, where, p[:used], 3)
+        except bc9.DeckError as e:
+            raise EngineError(str(e))
+        if point and kind == "FREE":
+            raise EngineError("{}: FREE is an edge kind, not a point kind".format(where))
+        if not point and kind == "QVAR":
+            raise EngineError("{}: a QVAR edge is not supported; use P point lines".format(where))
+        if len(p) > used and not p[used].startswith("#"):
+            notes.append("{}: '{}' is not read: NIT takes nothing after '{}'.".format(
+                where, " ".join(p[used:]), " ".join(p[:used])))
+    return notes
+
+
 class Deck:
     """Everything a NIT run needs, read from a .par deck (paths relative to its folder)."""
 
@@ -261,6 +301,7 @@ class Deck:
         self.qvar, self.levels_p, self.edge_lines = [], [], []
         bci = path("bcifile")
         if bci:
+            notes.extend(dio._load("boundary file", check_bci, bci, named))
             pts, _free = dio._load("boundary file", dio.read_bci, bci)
             for x, y, name in pts:
                 self.qvar.append((x, y, ser(name), name))
