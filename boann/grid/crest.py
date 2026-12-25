@@ -184,11 +184,47 @@ def _horizontal(srs):
     return srs.ExportToWkt()
 
 
+def _datum(srs):
+    """What the heights of a raster in the osr.SpatialReference `srs` are above, or None when it does not
+    say (no vertical part)."""
+    if srs is None:
+        return None
+    v = srs.GetAttrValue("VERT_CS|VERT_DATUM")
+    return v or ("the ellipsoid" if srs.GetAxesCount() > 2 else None)
+
+
+def _datum_shift(osr, src, dst, x, y):
+    """Metres that GDAL adds to a height at (x, y) of the osr.SpatialReference `dst` to take it from the
+    vertical datum of `src` to that of `dst`: 0.0 when it knows none (PROJ lacks the geoid grid)."""
+    from osgeo import gdal
+    a, b = src.Clone(), dst.Clone()
+    for s in (a, b):
+        s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    gdal.PushErrorHandler("CPLQuietErrorHandler")
+    try:
+        u, v, _w = osr.CoordinateTransformation(b, a).TransformPoint(x, y, 0.0)
+        h = osr.CoordinateTransformation(a, b).TransformPoint(u, v, 0.0)[2] * _height_unit(b)
+    except (RuntimeError, TypeError):
+        return 0.0
+    finally:
+        gdal.PopErrorHandler()
+        gdal.ErrorReset()
+    return h if math.isfinite(h) and abs(h) > 1e-4 else 0.0
+
+
+def _height_unit(srs):
+    """Metres per unit of the heights the vertical part of `srs` states; an ellipsoidal height's is that
+    of its third axis, the metre in every system in use."""
+    return float(srs.GetTargetLinearUnits("VERT_CS") or 1.0) if srs.GetAttrValue("VERT_CS") else 1.0
+
+
 def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
     """Per-cell maximum of the fine DEM `path` on the grid `bounds` (xmin, ymin, xmax, ymax)
     x `shape` (ny, nx) in `dst_srs` (WKT or 'EPSG:n'), in metres (x z_to_m); NaN where the
     fine DEM has no data. Only z_to_m converts the heights: gdal.Warp would too, between two vertical
-    systems in different units (it takes a DEM without one as metres), so it is given neither."""
+    systems in different units (it takes a DEM without one as metres), so it is given neither. But where
+    both rasters name a vertical datum, and PROJ has the shift from the one to the other, gdal.Warp makes
+    it, and the heights are then in the unit of `dst_srs`."""
     gdal, osr = _gdal()
     what = "reading the fine DEM {}".format(path)
     if not dst_srs:
@@ -196,11 +232,15 @@ def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
                            .format(what))
     dst = osr.SpatialReference()
     GS.call("{} (the model DEM's coordinate system)".format(what), dst.SetFromUserInput, dst_srs)
-    dst_srs = _horizontal(dst) or dst_srs
     src = GS.open_raster(path)      # given a path it cannot open, gdal.Warp raises TypeError
-    wkt = src.GetProjection()
-    own = _horizontal(_srs(osr, wkt, path)) if wkt else None
+    own = src.GetProjection()
+    own = _srs(osr, own, path) if own else None
     ny, nx = shape
+    if _shifted(osr, own, dst, bounds, z_to_m):
+        own, z_to_m = None, _height_unit(dst)
+    else:
+        dst_srs = _horizontal(dst) or dst_srs
+        own = _horizontal(own) if own else None
     gdal.ErrorReset()
     try:
         opts = _warp_options(gdal, format="MEM", dstSRS=dst_srs, outputBounds=bounds,
@@ -218,6 +258,16 @@ def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
     a[a == NODATA] = np.nan
     a[a < -1000] = np.nan
     return a * float(z_to_m or 1.0)
+
+
+def _shifted(osr, src, dst, bounds, z_to_m):
+    """Whether gdal.Warp is to shift the fine DEM's heights from the datum of `src` to that of `dst`: both
+    name one, they differ, PROJ has the shift, and src states the unit z_to_m its heights are in."""
+    from . import condition as CD
+    a, b = _datum(src), _datum(dst)
+    return (None not in (a, b) and a != b and CD._near(_height_unit(src), z_to_m) and
+            _datum_shift(osr, src, dst, 0.5 * (bounds[0] + bounds[2]),
+                         0.5 * (bounds[1] + bounds[3])) != 0.0)
 
 
 def read_lines(path):
@@ -293,9 +343,12 @@ def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0
         if (mask & ~keep).any():
             fm = fine_max(fine_path, (x0, y0 - ny * dx, x0 + nx * dx, y0), z.shape, wkt,
                           fine_z_to_m)
-            vert = [_srs(osr, w, f).GetAttrValue("VERT_CS|VERT_DATUM") if w else None for w, f in
-                    ((wkt, dem_in), (GS.open_raster(fine_path).GetProjection(), fine_path))]
-            if None not in vert and vert[0] != vert[1]:
+            fw = GS.open_raster(fine_path).GetProjection()
+            srs = [_srs(osr, w, f) if w else None for w, f in ((wkt, dem_in), (fw, fine_path))]
+            vert = [_datum(s) for s in srs]
+            if None not in vert and vert[0] != vert[1] and not _shifted(
+                    osr, srs[1], srs[0], (x0, y0 - ny * dx, x0 + nx * dx, y0), fine_z_to_m):
+                vert = ["a datum it does not name" if CD._NO_DATUM_RE.search(v) else v for v in vert]
                 warn.append("the heights of {} are above {}, those of {} above {}: they are compared as "
                             "they are, with no shift between the two".format(
                                 dem_in, vert[0], fine_path, vert[1]))

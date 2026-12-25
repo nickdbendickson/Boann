@@ -407,7 +407,8 @@ grid's no-data cells take, a reservoir start level below its storage table) stop
 the members, the key, the value and the range. Nothing is clipped to its range: draw such a key from
 `tri` or `uniform`. When the case cannot run whatever the members change, the ensemble says only why. The
 members run in order, so a later one may start from an earlier one's result (`startfile` with the full path
-of `<out>/<name>/results/run.max`, or `restartfile`): that file is read when its turn comes. A member that
+of `<out>/<name>/results/run.max`): that file is read when its turn comes. A `restartfile` only goes on
+with the case that wrote it, so a member that differs from the one it resumes is refused. A member that
 takes any other input from an earlier one's results is not checked before the first run, and NIT finds an
 inflow point off the grid, or a culvert, structure or bridge it cannot place, only at that member's turn. A `cfl` above 0.7 on ACC, `accq`
 or NIT, which run it as 0.7, is named in a warning.
@@ -1623,10 +1624,14 @@ structurefile works.geojson
 - **Crest of a weir or road.** As for breaklines; with neither z, `crest_z` nor a `breaklinedem`, the
   model DEM's own ground. A `breaklinedem` the crest comes from is checked as for breaklines (one
   that misses the grid, or reads as feet, stops). Where it has no height between two places where it
-  has, the crest runs straight from the one to the other, but stands no higher above the model ground than
-  it does at the two: a level levee stays level, a wall of even height on flat ground stays a wall, a road
-  at grade between two levees the lidar was clipped to stays at grade, and a level crest over a low spot
-  needs heights of its own. Where the line runs on past the last crest read it is at the model ground. Both warn when a face
+  has, the crest runs straight from the one to the other, but stands no higher above the model ground along
+  the line than it does at the two. A road at grade between two levees the lidar was clipped to stays at
+  grade if the lidar reaches the foot of each: clipped to the top, what the model DEM lacks of the levee's
+  height is carried across the plain as a wall. A level levee stays level if the model DEM shows it as well
+  in the gap as beside it; where it shows it lower the crest is lower too. A level crest over a low spot
+  needs heights of its own. A gap of one or two faces has the crest next to it, with a warning when that is
+  over 0.3 m more than the ground gives. Where the line runs on past the last crest read it is at the model
+  ground. Both warn when a face
   is more than one face from a crest read (`structure_warnings` in the run's stats, and run.json). A
   line with no readable crest at all stops, and so does a `crest_z` or `sill` that is used and is not
   a finite number (in a gate a `crest_z` of NaN counts as not given).

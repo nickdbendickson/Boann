@@ -599,6 +599,11 @@ def test_boann_review_an_ensemble_member_that_resumes_an_earlier_one_is_checked(
             js, ran = _ensemble(case, out_dir=out, vary=["restartfile=" + rst, "cn=90"], **kw)
             assert ran[0] == "spin" and len(ran) == 2 and not isinstance(js, str), (ran, js)
             shutil.rmtree(out)
+            # a restart file goes on only with the case that wrote it: found after the first run before
+            _stopped(case, out, "is that of member spin", "startfile", vary=["restartfile=" + rst, "cn=80"], **kw)
+            _stopped(case, out, "no restart file", vary=["restartfile=gone.npz"], **kw)
+        _stopped(case, out, "restartfile works with", vary=["restartfile=" + rst, "cn=90"], members_csv=mem,
+                 solver="accq")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -623,6 +628,13 @@ def test_boann_review_an_ensemble_names_the_members_own_files_and_the_bci_line()
             got = _stopped(case, out, "bdyfile", "Give bdyfile only", vary=["bdyfile=q100.bdy,q500.bdy"],
                            solver=solver)
             assert "the case itself" not in got, got
+        # a file the case lacks is no excuse for a fault it has nothing to do with
+        bad = _deck(os.path.join(tmp, "bad"), _slope(16, 24), rain=RAIN, sim=600, extra=["losses scs"])
+        write_asc(os.path.join(tmp, "bad", "n1.asc"), np.full((16, 24), 0.05), 0.0, 0.0, 10.0, fmt="%.3f")
+        _stopped(bad, out, "the case itself cannot run: ", "needs cn or cnfile", vary=["manningfile=n1.asc"])
+        # and the members' missing files are theirs, though the case's is missing too
+        gone = _deck(os.path.join(tmp, "gone"), _slope(16, 24), rain=RAIN, sim=600, extra=["manningfile n0.asc"])
+        _stopped(gone, out, "member m001", "Give manningfile only", vary=["manningfile=n1.asc,n2.asc"])
         for line in ("W 0 160 QVAR in", "P,25,85,QVAR,in", "P 25 85 QFIX 0.5"):
             bci(line)
             _stopped(case, out, "scales nothing", "'{}'".format(line), vary=["qscale=0.5,2", "bdyfile=q100.bdy"])

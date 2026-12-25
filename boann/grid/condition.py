@@ -572,6 +572,13 @@ def _write_dem(path, a, gt, wkt, z_m, unit, nodata=-9999.0):
         pass
     _strip_vertical(s)
     _write_geotiff(path, a, gt, s.ExportToWkt(), nodata=nodata, unit=unit)
+    try:
+        named = _unit_in(gone)
+    except ValueError:
+        named = None
+    if named is not None and not _near(named, z_m):
+        return ["{}: written without the DEM's vertical coordinate system ({}), whose name says another "
+                "unit than its heights are in. Its band says {}".format(path, gone, unit)]
     return ["{}: written without the DEM's vertical coordinate system ({}): a GeoTIFF does not keep the "
             "unit of one that carries no EPSG codes, and would say another. Its band says {}".format(
                 path, gone, unit)]

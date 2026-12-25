@@ -51,7 +51,7 @@ import warnings
 
 import numpy as np
 
-from . import deckio, deckwords, outputs, precision as pr, roughness
+from . import deckio, deckwords, outputs, precision as pr, restart, roughness
 from .hazard import arr_classes
 from .deckio import NODATA, read_par, read_bdy, _read_asc, _write_asc
 
@@ -359,6 +359,12 @@ def _would_run(path, member, solver, precision=None):
         if "res_start_level" in member and res.start_level < low and held > 0.0:
             raise EnsembleError("start_level {:g} is outside the valid range, {:g} or more: the reservoir's "
                                 "storage table starts there, with {:g} m3".format(res.start_level, low, held))
+    rst = par.get("restartfile")
+    if rst not in (None, True, ""):
+        if solver in deckwords.NO_RESTART:
+            raise EnsembleError("restartfile works with acc, fv, fv2, dg2 and nit, not {}".format(solver))
+        if not os.path.isfile(_abs(wd, rst)):
+            raise EnsembleError("restartfile: no restart file {}".format(_abs(wd, rst)))
     module = cli.solver_module(solver)
     deck = getattr(module, "Deck", None) or importlib.import_module(
         ".engine_acc9", __package__).Deck       # accq reads the ACC deck
@@ -402,17 +408,34 @@ def _case_stop(case, base, solver, precision):
 
 
 def _from_earlier(path, out_dir, earlier):
-    """The deck words of the member's deck at path whose file lies in the results folder of a member
+    """{deck word: name} of the member's deck at path whose file lies in the results folder of a member
     that runs before it (names in earlier): there is no such file yet, or it is an older run's."""
-    top, wd, out = os.path.normcase(os.path.realpath(out_dir)), os.path.dirname(path), []
+    top, wd, out = os.path.normcase(os.path.realpath(out_dir)), os.path.dirname(path), {}
     for k, v in read_par(path).items():
         if k in FILE_KEYS and v is not True:
             p = os.path.normcase(os.path.realpath(_abs(wd, v)))
             if p.startswith(top + os.sep):
                 part = p[len(top) + 1:].split(os.sep)
                 if len(part) > 2 and part[0] in earlier and part[1] == "results":
-                    out.append(k)
+                    out[k] = part[0]
     return out
+
+
+def _resumes(path, other, name, solver):
+    """Stop when the member's deck at path cannot go on from the restart file of the member `name`, whose
+    deck is at other: restart.py would refuse it, after that member has run."""
+    if solver in deckwords.NO_RESTART:
+        raise EnsembleError("restartfile works with acc, fv, fv2, dg2 and nit, not {}".format(solver))
+    if restart._case_sha(path, FILE_KEYS) != restart._case_sha(other, FILE_KEYS):
+        raise EnsembleError("restartfile is that of member {}, which is another case, and a restart file only "
+                            "goes on with the case that wrote it: start from that member's result with "
+                            "startfile instead".format(name))
+
+
+def _needs(text, word):
+    """Whether a message speaks of the input of the deck word `word`: bdyfile of "the .bdy file"."""
+    return re.search(r"(?<![a-z]){}(?:file)?(?![a-z])".format(re.escape(re.sub("file$", "", word))),
+                     text.lower()) is not None
 
 
 def check_members(members, cases, solver, leave=(), case=None, base=None, precision=None,
@@ -421,7 +444,7 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
     written, for what no solver would refuse). A solver stops on such a value too, but only when that
     member's turn comes: a curve number of 103 drawn for the last of 20 members threw 19 runs away.
     A start or restart file that an earlier member is still to write is left out of the check."""
-    bad, judged, told, earlier = [], 0, time.monotonic(), set()
+    bad, judged, told, earlier, decks = [], 0, time.monotonic(), set(), {}
     for i, m in enumerate(members):
         if cases is None:
             found = _outside(m, leave)
@@ -434,6 +457,7 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
         path = cases[i]
         later = _from_earlier(path, os.path.dirname(os.path.dirname(path)), earlier)
         earlier.add(os.path.normcase(m["name"]))
+        decks[os.path.normcase(m["name"])] = path
         if set(later) - {"startfile", "restartfile"}:
             continue                                        # nothing to judge the rest by
         judged += 1
@@ -447,6 +471,8 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
                     with open(path, "wb") as f:
                         f.writelines(keep)
                 _would_run(path, m, solver, precision)
+                if "restartfile" in later:
+                    _resumes(cases[i], decks[later["restartfile"]], later["restartfile"], solver)
         except (RuntimeError, ValueError, OSError) as e:
             plain = _plain(str(e), cases[i])
             bad.append((m, [k for k in m if k != "name" and k not in leave and re.search(
@@ -459,9 +485,13 @@ def check_members(members, cases, solver, leave=(), case=None, base=None, precis
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             own = _case_stop(case, base, solver, precision)
-        par = read_par(case)                # a case that leaves a file to its members cannot run alone
-        left = any(k in FILE_KEYS and k not in par for m in members for k in m)
-        same = [b for b in bad if own and not left and b[3] == own[1]]      # stopped by what stops the case
+        par = read_par(case)
+
+        def theirs(m, named):
+            """Whether the fault may lie in a file of the member's own: one the message names, or one it
+            speaks of that the case leaves to its members."""
+            return any(k in FILE_KEYS and (k in named or k not in par and _needs(own[1], k)) for k in m)
+        same = [b for b in bad if own and b[3] == own[1] and not theirs(b[0], b[1])]    # the case's fault
         if same and (len(same) == len(bad) or not all(b[1] for b in same)):
             raise EnsembleError("the case itself cannot run: {}. No member has been run".format(
                 own[0].rstrip(". ")))

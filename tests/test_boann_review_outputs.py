@@ -18,6 +18,7 @@ import io
 import json
 import os
 import shutil
+import sys
 import tempfile
 
 import numpy as np
@@ -838,6 +839,52 @@ def test_boann_prep_crest_converts_the_lidars_heights_once():
                             epsg, lidar, mid)
                         assert any("no shift between the two" in t for t in said) == (
                             lidar == "EPSG:26914+5702" and epsg != 26914), (epsg, lidar, said)
+
+
+_GEOID = """
+import json, os, struct, sys
+import numpy as np
+sys.path.insert(0, sys.argv[1])
+d = sys.argv[2]
+with open(os.path.join(d, "egm96_15.gtx"), "wb") as f:                # a geoid 25 m below the ellipsoid
+    f.write(struct.pack(">4d2i", -90, -180, 1, 1, 181, 360) + np.full((181, 360), -25.0, ">f4").tobytes())
+from osgeo import gdal, osr
+if sys.argv[3] == "grid":
+    osr.SetPROJSearchPaths([d] + list(osr.GetPROJSearchPaths() or []))
+from boann.grid import prep
+def tif(name, a, gt, epsg):
+    s = osr.SpatialReference()
+    s.SetFromUserInput(epsg)
+    t = gdal.GetDriverByName("GTiff").Create(os.path.join(d, name), a.shape[1], a.shape[0], 1, gdal.GDT_Float32)
+    t.SetGeoTransform(gt)
+    t.SetProjection(s.ExportToWkt())
+    t.GetRasterBand(1).WriteArray(a)
+    return os.path.join(d, name)
+dem = tif("dem.tif", np.full((20, 20), 300.0), (500000, 10, 0, 5200000, 0, -10), "EPSG:26914+5773")
+fine = tif("fine.tif", np.full((60, 60), 302.0 - 25.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4), "EPSG:4979")
+with open(os.path.join(d, "r.geojson"), "w") as f:
+    json.dump({"type": "LineString", "coordinates": [[500105, 5199995], [500105, 5199805]]}, f)
+said = []
+assert prep.main(["crest", dem, os.path.join(d, "o.tif"), "--lines", os.path.join(d, "r.geojson"),
+                  "--fine", fine], say=said.append) == 0
+up = float(gdal.Open(os.path.join(d, "o.tif")).ReadAsArray()[10, 10]) - 300.0
+print("RAISE", round(up, 3), any("no shift between the two" in t for t in said))
+"""
+
+
+def test_boann_prep_crest_takes_ellipsoidal_lidar_to_the_dems_datum():
+    """Lidar heights above the ellipsoid, 25 m off the DEM's: shifted where PROJ has the geoid grid, and
+    where it has none nothing is raised and a warning says why. In a process of its own, as the grid is
+    found on a search path that GDAL keeps."""
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for how, want in (("grid", "RAISE 2.0 False"), ("none", "RAISE 0.0 True")):
+        with _folder() as p:
+            r = subprocess.run([sys.executable, "-W", "ignore", "-c", _GEOID, root, os.path.dirname(p("x")), how],
+                               capture_output=True, text=True, env=dict(os.environ, PROJ_NETWORK="OFF"))
+            if how == "none" and "RAISE" in r.stdout and "False" in r.stdout:
+                continue                                    # this machine's PROJ has a geoid grid of its own
+            assert want in r.stdout, (how, r.stdout[-500:], r.stderr[-800:])
 
 
 def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():

@@ -402,8 +402,7 @@ def test_boann_review_gap_in_a_crest_keeps_its_height_above_the_ground():
             for (_ax, f), (v, _row) in p.faces.items():
                 k = f % (nx // r)
                 sills = z[0, k * r:(k + 1) * r]
-                # on a coarse face the ground may be taken anywhere along it
-                assert sills.min() + rise - 0.07 < v < sills.max() + rise + 0.07, (r, rise, k, v, sills)
+                assert abs(v - sills.min() - rise) < 0.07, (r, rise, k, v, sills)
 
 
 def _levee(n, dx, deg, sub=1):
@@ -455,6 +454,52 @@ def test_boann_review_gap_in_a_level_levee_keeps_its_crest():
                 got.append(float(_depth(d)[~up].sum()) * dx * dx)
         assert got[0] > 500.0 and abs(got[1] - got[0]) < 0.05 * got[0], \
             "{}: {:.0f} m3 over the levee, {:.0f} with lidar all along".format(engine, got[1], got[0])
+
+
+def test_boann_review_road_through_a_ditch_in_a_gap_is_no_dam():
+    """A road at grade between two clipped levees goes down through a ditch: with the highest ground of a
+    coarse face for the ground there it stood at the ditch's bank, and nothing passed on NIT and
+    sub-grid FV."""
+    need_cpu_build()
+    ny, nx, dx = 40, 128, 5.0
+    x = np.arange(640) + 0.5
+    levees = np.clip(3.0 - (np.minimum(abs(x - 100.0), abs(x - 540.0)) - 2.0) / 3.0, 0.0, 3.0)
+    for at, wide in ((305.0, 6.0), (310.0, 4.0), (317.0, 10.0)):
+        g = 10.0 + levees - 1.5 * np.exp(-((x - at) / wide) ** 2)
+        z = np.tile(g.reshape(nx, 5).mean(1), (ny, 1))
+        h = np.maximum(0.0, 9.6 - z)
+        h[ny // 2:] = 0.0
+        void = np.where(np.minimum(abs(x - 100.0), abs(x - 540.0)) > 15.0, -9999.0, g)
+        for engine in ("acc", "nit", "subfv"):
+            got = []
+            for f in (g, void):
+                with _Dir() as d:
+                    _asc(os.path.join(d, "fine.asc"), np.tile(f, (200, 1)), 1.0)
+                    _lines(os.path.join(d, "st.geojson"), [({"type": "road", "name": "r"},
+                                                            [(100.0, 100.0), (540.0, 100.0)])])
+                    RUN[engine](_deck(d, z, h, dx, 600.0, ["structurefile st.geojson", "breaklinedem fine.asc"]
+                                      + (["subgrid 4"] if engine in COARSE else [])))
+                    got.append(float(_depth(d)[ny // 2:].sum()) * dx * dx)
+            assert got[0] > 100.0 and abs(got[1] - got[0]) < 0.03 * got[0], \
+                "{}, ditch at {:g}: {:.0f} m3 across, {:.0f} with lidar all along".format(engine, at, *got[::-1])
+
+
+def test_boann_review_short_void_in_a_level_levee_has_the_crest_beside_it():
+    """A void of a face or two on coarse cells, where the model DEM shows only the levee's foot: the crest
+    is the one next to it (it sank by up to 1.9 m, with no warning), and the run says when the ground
+    there suggests a lower one."""
+    for deg in (20.0, 60.0, 75.0):
+        z, fine, along, xy = _levee(20, 20.0, deg)
+        k = np.arange(20) * 20 + 10
+        for zz in (z, fine[np.ix_(k, k)]):
+            g = bc9.Grid(20, 20, 20.0, 0.0, 0.0)
+            for gap in (30.0, 40.0):
+                p = stc.place([stc.Structure("r", "road", xy)], g, zz,
+                              _fine_dem(np.where(abs(along) < gap / 2.0, np.nan, fine)), dem_name="f.asc")
+                low = min(v for v, _row in p.faces.values())
+                assert low > 12.6 or p.warnings, (deg, gap, low)
+                if not any("in a gap" in w for w in p.warnings):
+                    assert low > 12.6, (deg, gap, low, p.warnings)
 
 
 def test_boann_review_gap_in_a_crest_beside_nodata_is_placed():
