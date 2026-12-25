@@ -483,7 +483,8 @@ def _on_grid(edge, nx, ny):
 
 def _edge_lows(line, grid, spacing, fine, width, ext=None):
     """(edges, lo): the line's snapped edges in order along it (snap) and the lowest crest of the
-    points nearest to each, inf where none is. ([], None) when no edge is a face of the grid.
+    points nearest to each, inf where none is and NaN where none of them has a height (NoData in the
+    crest's DEM, or outside it). ([], None) when no edge is a face of the grid.
 
     A line keeps its edges on the grid's border and for PAST cells beyond it (_on_grid tells them
     apart), so each point out there goes to the edge it lies on. Left to the faces of the grid,
@@ -505,9 +506,9 @@ def _edge_lows(line, grid, spacing, fine, width, ext=None):
     near = ((pts[:, 0] >= x0 - far) & (pts[:, 0] <= x1 + far) &
             (pts[:, 1] >= y0 - far) & (pts[:, 1] <= y1 + far))
     pts, zc = pts[near], zc[near]
-    lo, _hit = _lows(pts, zc, edges)
+    lo, hit = _lows(pts, zc, edges)
     if ext is None:
-        return edges, lo
+        return edges, _retraced(edges, lo, hit, pts, zc, nx, ny)
     eps = 1e-6 * dx
     pad = np.zeros(len(pts), bool)
     if ext[2] < x1 - eps:
@@ -522,7 +523,25 @@ def _edge_lows(line, grid, spacing, fine, width, ext=None):
                 v = min((dem[m] for m in (k - 1, k + 1) if 0 <= m < len(edges)), default=np.inf)
             if np.isfinite(v):
                 lo[k] = v
-    return edges, lo
+        if not pad.all():
+            pts, zc = pts[~pad], zc[~pad]
+    return edges, _retraced(edges, lo, hit, pts, zc, nx, ny)
+
+
+def _retraced(edges, lo, hit, pts, zc, nx, ny):
+    """lo where the line runs back along or beside itself (out along a stem, round a ring and back; a
+    ring whose end laps its start). _lows gives each point to one edge, the first of equal ones, so the
+    edges of the other pass have none, and they would take a crest from elsewhere along the line, as
+    across a gap in the heights. Every copy of an edge has the first one's crest, and an edge with no
+    point on it or on the edges next to it has that of the point nearest to it."""
+    first = {}
+    for k, e in enumerate(edges):
+        j = first.setdefault(e[:3], k)
+        lo[k], hit[k] = lo[j], hit[j]
+    for k, e in enumerate(edges):
+        if not hit[max(k - 1, 0):k + 2].any() and _on_grid(e, nx, ny):
+            lo[k] = zc[np.argmin((pts[:, 0] - e[3]) ** 2 + (pts[:, 1] - e[4]) ** 2)]
+    return np.where(hit & ~np.isfinite(lo), np.nan, lo)
 
 
 def _lows(pts, zc, edges):
@@ -571,8 +590,8 @@ def place(lines, grid, z, fine=None, width=WIDTH_DEFAULT, weir_c=None, ext=None)
             else:
                 L, R = (r - 1) * nx + c, r * nx + c
                 f = r * nx + c
-            if not (valid.flat[L] and valid.flat[R]):
-                continue
+            if not (valid.flat[L] and valid.flat[R]) or (ax, f) in own:
+                continue                 # own: another copy of this edge has given the face its crest
             if not np.isfinite(lo[k]):
                 gone.append((ax, f))
                 continue
@@ -583,6 +602,7 @@ def place(lines, grid, z, fine=None, width=WIDTH_DEFAULT, weir_c=None, ext=None)
                 continue
             key = (ax, f)
             crest.put(key, float(lo[k]), weir_c if ln.weir_c is None else ln.weir_c)
+        gone = list(dict.fromkeys(gone))
         if own:
             crest.open += [k for k in gone if k not in own]
             crest.carried += carried
@@ -1360,7 +1380,10 @@ def _second_line(crest, taken, at, on, nx, valid):
     {face: the notch's level there}), straight on to either side, the first uncut crest above that
     level up to NEAR_NOTCH cells past the breach cells (at). The cut line itself, carrying on past the
     ends of the notch, lies beside that way; where it bends back across it, or closes a ring, the
-    ground behind it is joined to where the way began, and it is left out."""
+    ground behind it is joined to where the way began, and it is left out. So are the faces beside the
+    opening of a second line that the breach cuts too (lines drawn at an angle to the grid step past each
+    other there): the notch then leads to the ground behind them by more than half as many separate ways
+    as it opens faces where the way began."""
     ny = len(valid)
 
     def step(cell, ax, side):
@@ -1415,7 +1438,42 @@ def _second_line(crest, taken, at, on, nx, valid):
                         todo.append(go[1])
         return part[start]
 
-    return {key for a, key, b in hits if label(a) != label(b)}
+    shut = [(label(a), key, label(b)) for a, key, b in hits if label(a) != label(b)]
+    # the faces the notch opens, as links between those parts of the ground: those it brings at least
+    # half-way down to its floor (from a wall of 9999, half-way up its own sides)
+    high = min(crest[key] for _a, key, _b in hits)
+    half = 0.5 * (floor + (high if high < WALL[0] else max(on.values())))
+    links = [tuple(label(c) for c in face_cells(key, nx)) for key, low in on.items()
+             if min(low, taken[key][0] if key in taken else crest[key]) <= half and
+             all(r0 <= c // nx <= r1 and c0 <= c % nx <= c1 for c in face_cells(key, nx))]
+    links = [q for q in links if q[0] != q[1]]
+    clear = {(a, b): 2 * _ways(links, a, b) > sum(a in q for q in links)
+             for a, _key, b in shut}
+    return {key for a, key, b in shut if not clear[a, b]}
+
+
+def _ways(links, a, b):
+    """How many ways lead from a to b over links (pairs) with no link in two of them."""
+    used, n = {}, 0                      # link: the end its way leaves it from
+    while True:
+        came, todo = {a: None}, [a]
+        for p in todo:
+            for k, q in enumerate(links):
+                if p in q and used.get(k) != p:
+                    to = q[1] if q[0] == p else q[0]
+                    if to not in came:
+                        came[to] = k, p
+                        todo.append(to)
+        if b not in came:
+            return n
+        n, p = n + 1, b
+        while came[p]:
+            k, frm = came[p]
+            if used.get(k) == p:
+                del used[k]              # the two ways swap ends there
+            else:
+                used[k] = frm
+            p = frm
 
 
 def crest_words(block, faces, nz):

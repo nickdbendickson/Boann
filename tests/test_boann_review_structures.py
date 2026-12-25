@@ -331,6 +331,80 @@ def test_boann_review_gap_in_a_sloping_crest_is_linear_between_the_crests_read()
             "2 past the last" in w.warnings[0], w.warnings
 
 
+def _fine_dem(z, dx=1.0):
+    f = bl.FineDEM.__new__(bl.FineDEM)
+    f.z, f.dx, f.xll = np.asarray(z, float), dx, 0.0
+    f.ny, f.nx = f.z.shape
+    f.ytop = f.ny * dx
+    return f
+
+
+def test_boann_review_road_between_two_clipped_levees_stays_at_grade():
+    """A road at grade across a plain from one levee to another, its breaklinedem clipped to 12 m on each
+    side of both: it passes the water it passes with lidar all along, on every engine, and the run says
+    what the faces between were taken to be (before: the 0.93 m read on both levees' sides was laid
+    across the plain, and 735 m3 crossed instead of 4808)."""
+    need_cpu_build()
+    ny, nx = 24, 60
+
+    def ground(x):
+        return np.round(1.5 * np.clip(1.0 - np.minimum(abs(x - 50), abs(x - 250)) / 30.0, 0, 1), 3)
+
+    z = np.tile(ground((np.arange(nx) + 0.5) * DX), (ny, 1))
+    h = np.zeros((ny, nx))
+    h[:12, 12:48] = np.maximum(0.0, 1.0 - z[:12, 12:48])
+    xf = np.arange(300) + 0.5
+    for engine in ("acc", "fv1", "fv2", "dg2", "nit", "subfv"):
+        got = []
+        for clip in (False, True):
+            a = np.tile(ground(xf), (120, 1))
+            if clip:
+                a[:, np.minimum(abs(xf - 50), abs(xf - 250)) > 12.0] = -9999.0
+            with _Dir() as d:
+                _asc(os.path.join(d, "fine.asc"), a, 1.0)
+                _lines(os.path.join(d, "st.geojson"), [({"type": "road", "name": "county road"},
+                                                        [(50.0, 60.0), (250.0, 60.0)])])
+                s = RUN[engine](_deck(d, z, h, DX, 300.0, [
+                    "structurefile st.geojson", "breaklinedem fine.asc"]
+                    + (["subgrid 2"] if engine in COARSE else [])))
+                got.append(float(_depth(d)[12:].sum()) * DX * DX)
+                said = s.get("structure_warnings") or []
+            assert len(said) == clip, (engine, clip, said)
+        assert got[0] > 2000.0 and abs(got[1] - got[0]) < 0.02 * got[0], \
+            "{}: {:.0f} m3 across, {:.0f} with lidar all along".format(engine, got[1], got[0])
+        for w in ("road county road", "fine.asc", "in a gap", "above the model ground", "at grade",
+                  "low spot", "crest_z"):
+            assert w in said[0], (w, said)
+
+
+def test_boann_review_gap_in_a_crest_keeps_its_height_above_the_ground():
+    """In a gap the crest's height above the ground is what runs on, right up to the faces next to the
+    crests read: over ground that falls and rises again a road at grade is at the ground on every
+    face, and a wall 1.5 m high stays 1.5 m high, on a coarser grid too."""
+    ny, nx = 24, 60
+    x, xf = (np.arange(nx) + 0.5) * DX, np.arange(300) + 0.5
+
+    def ground(v):
+        return 0.02 * abs(v - 150.0)
+
+    z = np.tile(ground(x), (ny, 1))
+    g = bc9.Grid(nx, ny, DX, 0.0, 0.0)
+    for r in (1, 2):
+        cg = bc9.Grid(nx // r, ny // r, DX * r, 0.0, 0.0)
+        # the coarse cells' own beds are no guide to the ground at their faces
+        cz, own = (z, None) if r == 1 else (np.full((ny // r, nx // r), 7.0), (g, z))
+        for rise in (0.0, 1.5):
+            a = np.tile(ground(xf) + rise, (120, 1))
+            a[:, abs(xf - 150.0) < 91.0] = np.nan
+            p = stc.place([stc.Structure("r", "road", [(0.0, 60.0), (300.0, 60.0)])], cg, cz,
+                          _fine_dem(a), dem_name="f.asc", own=own)
+            assert len(p.faces) == nx // r and len(p.warnings) == 1, (r, p.warnings)
+            for (_ax, f), (v, _row) in p.faces.items():
+                k = f % (nx // r)
+                sill = z[0, k * r:(k + 1) * r].min()
+                assert abs(v - sill - rise) < 0.07, (r, rise, k, v, sill)
+
+
 def test_boann_review_unused_crest_that_is_not_a_number_does_not_stop():
     """crest_z NaN, as an attribute table with blanks is written, on a weir with its own vertex z, a
     pump and a gate, none of which needs it: placed as with the property absent (before: a stop)."""
@@ -384,6 +458,84 @@ def test_boann_review_breakline_with_part_of_its_crest_unread_warns():
                     assert w in said[0], (w, said)
     with _Dir() as d:
         assert _gapped(d, "acc", True, None) == (0.0, [])
+
+
+# -- a line that runs over itself --------------------------------------------------------------------
+
+def _dense(xy):
+    """Vertices every 10 m along xy with the crest there, 14 m at the east and 11 m at the west."""
+    out = []
+    for (x0, y0), (x1, y1) in zip(xy[:-1], xy[1:]):
+        n = int(max(abs(x1 - x0), abs(y1 - y0)) // 10)
+        out += [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n)]
+    return [(x, y, 11.0 + 3.0 * (x - 50.0) / 350.0) for x, y in out + [xy[-1]]]
+
+
+STEM, RING = [(0.0, 200.0), (200.0, 200.0)], [(200.0, 200.0), (200.0, 300.0), (400.0, 300.0),
+                                              (400.0, 200.0), (200.0, 200.0)]
+
+
+def test_boann_review_breakline_drawn_over_itself_has_the_crest_of_two_lines():
+    """A stem, a ring and back down the stem in one line gives the crest and the flow of the stem and the
+    ring as two lines, with vertex z and with a breaklinedem, whichever way it is drawn, and no
+    warning (before: up to 1.6 m too high on the stem, 44333 m3 over it on ACC instead of 98131, and
+    with lidar '19 faces on the crest read before them')."""
+    need_cpu_build()
+    ny, nx, dx = 40, 60, 10.0
+    z = np.full((ny, nx), 10.0)
+    z[0] = z[-1] = z[:, 0] = 20.0
+    z[:, 40:] = 20.0
+    h = np.zeros((ny, nx))
+    h[20:-1, 1:40] = 3.2                                       # 13.2 m, over most of the stem's crest
+    xf = np.arange(300) * 2.0 + 1.0
+    lid = np.tile(11.0 + 3.0 * (xf - 50.0) / 350.0, (200, 1))
+    one = STEM[:1] + RING + STEM[:1]
+    for fine in (False, True):
+        for engine in ("acc", "fv1"):
+            got = []
+            for lines in ([STEM, RING], [one], [one[::-1]]):
+                with _Dir() as d:
+                    extra = ["breaklinefile l.geojson"]
+                    if fine:
+                        _asc(os.path.join(d, "fine.asc"), lid, 2.0)
+                        extra.append("breaklinedem fine.asc")
+                    _lines(os.path.join(d, "l.geojson"), [
+                        ({"name": "levee"}, c if fine else _dense(c)) for c in lines])
+                    s = RUN[engine](_deck(d, z, h, dx, 120.0, extra))
+                    got.append(float(_depth(d)[1:20].sum()) * dx * dx)
+                    assert not s["breaklines"].get("warnings"), s["breaklines"]["warnings"]
+            assert got[0] > 5000.0 and max(abs(v - got[0]) for v in got) < 5e-3 * got[0], \
+                (engine, fine, got)
+
+
+def test_boann_review_line_that_laps_itself_reads_its_own_crest():
+    """A ring whose end laps its start, on the same edges or a little beside them, and a stem with a
+    ring at an angle to the grid: every face has the crest that is there, for breaklines and weirs,
+    from vertex z and from a breaklinedem without gaps, and nothing warns that it has any (before: up
+    to 2 m too high, and 'the breaklinedem has no height along part of 1 breakline(s)')."""
+    ny, nx, dx = 40, 60, 10.0
+    g = bc9.Grid(nx, ny, dx, 0.0, 0.0)
+    z = np.zeros((ny, nx))
+
+    def crest(x):
+        return 3.0 + 0.01 * x
+
+    f = _fine_dem(np.tile(crest(np.arange(300) * 2.0 + 1.0), (200, 1)), 2.0)
+    ring = [(200.0, 150.0), (300.0, 150.0), (300.0, 250.0), (200.0, 250.0), (200.0, 150.0)]
+    cases = [ring + [(200.0 + m, 150.0)] for m in (20.0, 60.0, 100.0)]
+    cases += [ring[:4] + [(203.0, 154.0), (297.0, 146.0)],
+              [(60, 60), (230, 140), (300, 330), (520, 40), (230, 140), (60, 60)]]
+    for xy in cases:
+        for c in (xy, xy[::-1]):
+            for zv, dem in (([crest(x) for x, _y in c], None), (None, f)):
+                a = bl.place([bl.Line("ring", c, zv)], g, z, dem)
+                w = stc.place([stc.Structure("w", "weir", c, zv)], g, z, dem, dem_name="f.asc")
+                assert not a.open and not a.carried and not w.warnings, (c, a.carried, w.warnings)
+                assert set(a) == set(w.faces), c
+                for key in a:
+                    want = crest(bl._face_xy(key, g)[0])
+                    for v in (a[key], w.faces[key][0]):
+                        assert abs(v - want) < 0.2, (c, key, v, want)
 
 
 # -- the second round: padding of the coarse grid, and a line along the border ----------------------
