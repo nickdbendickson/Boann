@@ -141,6 +141,17 @@ def test_boann_review_the_storage_table_warning_says_what_the_table_holds():
 
 
 TOML = """[domain]
+def test_boann_review_the_warning_of_a_pool_given_by_area_asks_for_no_volume():
+    # a pool given by areas is empty at its first level; a row of 0 further down would add water to it
+    for given, says in (({"area": [[102, 5000], [108, 15000]]}, "areas (m2) start at level 102 m"),
+                        ({"area_m2": 8000.0, "floor": 102.0}, "floor is at level 102 m")):
+        r = _res(start_level=107.0, **given)
+        r.route(4 * 3600.0)
+        w, = r.warnings()
+        assert says in w and "the breach (bottom 100 m) still flows there" in w, w
+        assert "m3" not in w and "Give the table" not in w and "Only if the pool does hold water below" in w, w
+
+
 dem = "run.dem.asc"
 roughness_file = "run.n.asc"
 z_units = "metres"
