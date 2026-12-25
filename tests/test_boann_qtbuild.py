@@ -5,7 +5,7 @@ the box dilation and the polygon fill agree with brute force; each refinement ru
 it says (main channel by flow accumulation, inflow points within their radius, area polygons to
 their cell_m, the cells along a breakline) and leaves a flat floodplain coarse; the block map is
 written as .asc / .tif / .geojson, never over a file the deck names, and read back gives the same
-tiles; the [mesh] table writes the
+tiles, whatever the cell size; the [mesh] table writes the
 qt_* words, runs the quadtree FV1 and refuses what it cannot run; `boann mesh` builds and writes
 the block map without running."""
 import contextlib
@@ -215,6 +215,44 @@ def test_boann_qtbuild_run_on_a_given_block_map():
                 raise AssertionError("{}: the run is not on the map given: {}".format(solver, ran))
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_qtbuild_block_map_reads_back_at_any_cell_size():
+    """The levels of a block map come back from its own file on cells that are no round number, and
+    from one written with 3 decimals, as all were up to 16.0.1, also under a qt_coarsest typed
+    that way. 13.333 on 10/3 m cells was read as the level below 13.3333: finer cells
+    than asked for, silently. A round cell size is still written with 3 decimals."""
+    d0 = tempfile.mkdtemp(prefix="qtdx_")
+    try:
+        lv = np.array([[0, 1, 2, 3], [3, 2, 1, 0]])
+        z = np.zeros((32, 64))
+        for dx in (0.9144, 10 / 3, 2 / 3, 9.2592593, 0.3048006, 0.0125, 1.0, 2.0, 3.048, 5.0, 30.922):
+            d = _deck_obj(z, dx=dx)
+            p = qtbuild.write_block_map(os.path.join(d0, "b"), lv, d, 16)[0]
+            got = qtbuild.read_levels(p, d, 16, 3)
+            if not np.array_equal(got, lv):
+                raise AssertionError("dx {}: {} read back as {}".format(dx, lv[0], got[0]))
+            if dx == 5.0:
+                with open(p) as f:
+                    if f.read().splitlines()[6] != "5.000 10.000 20.000 40.000":
+                        raise AssertionError("the 5 m map is not written as it was")
+            if dx > 0.1:
+                np.savetxt(p, dx * 2.0 ** lv, fmt="%.3f", comments="", header=(
+                    "ncols 4\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999"))
+                got = qtbuild.read_levels(p, d, 16, 3)
+                if not np.array_equal(got, lv):
+                    raise AssertionError("dx {}, 3 decimals: {}".format(dx, got[0]))
+                for k in (1, 2, 3):
+                    o = qtbuild.options(_deck_obj(z, dx=dx, par={
+                        "qt_coarsest": "{:.3f}".format(dx * 2 ** k), "qt_levels": p}))
+                    if o["kmax"] != k:
+                        raise AssertionError("dx {}: coarsest {:.3f} gives level {}".format(
+                            dx, dx * 2 ** k, o["kmax"]))
+        if [qtbuild.level_of(c, 5.0, 3) for c in (5, 9.99, 10, 19.9, 39.9, 40, 100)] != \
+                [0, 0, 1, 1, 2, 3, 3]:
+            raise AssertionError("a size between two levels takes the finer")
+    finally:
+        shutil.rmtree(d0, ignore_errors=True)
 
 
 def test_boann_qtbuild_block_map_never_over_the_decks_own_file():

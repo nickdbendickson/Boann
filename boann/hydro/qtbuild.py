@@ -48,6 +48,7 @@ CHANNEL_KM2 = 1.0
 CHANNEL_BUFFER = 20.0
 LINE_BUFFER = 20.0
 POINT_RADIUS = 300.0
+ROUNDED = 0.000501      # m: a cell size of a block map with 3 decimals may lie this far below its own
 
 EngineError = bl.EngineError
 
@@ -82,7 +83,8 @@ def options(d):
         if cm < d.dx * (1 - 1e-6):
             raise EngineError("qt_coarsest ({} m) is finer than the DEM's cells ({} m)".format(
                 cm, d.dx))
-        kmax = int(math.floor(math.log2(cm / d.dx) + 1e-6))
+        # a map given back may hold the coarsest cells rounded, as may the word that allows them
+        kmax = level_of(cm, d.dx, top, ROUNDED if _path(d, "qt_levels") else 0.0)
     else:
         kmax = int(_num(par, "qt_maxlevel", qtmesh.MAX_LEVEL))
     if "qt_finest" in par:
@@ -206,9 +208,12 @@ def read_areas(path):
     return out
 
 
-def level_of(cell_m, dx, kmax):
+def level_of(cell_m, dx, kmax, slack=0.0):
+    """the coarsest level whose cells are at most cell_m, or slack more: ROUNDED where cell_m has 3
+    decimals (13.333 for the 13.3333 m of four 3.33333 m cells)"""
     if cell_m is None or cell_m <= dx:
         return 0
+    cell_m += min(slack, 0.01 * cell_m)
     return int(max(0, min(kmax, math.floor(math.log2(cell_m / dx) + 1e-6))))
 
 
@@ -224,7 +229,7 @@ def read_levels(path, d, tile, kmax):
             from . import outputs
             a, _x, _y, _c = outputs.read_grid(path)
             a = np.where(np.isfinite(a), a, d.dx)
-            lv = np.vectorize(lambda v: level_of(float(v), d.dx, kmax))(a).astype(np.int64)
+            lv = np.vectorize(lambda v: level_of(float(v), d.dx, kmax, ROUNDED))(a).astype(np.int64)
         else:
             lv = np.loadtxt(path, dtype=np.int64, ndmin=2)
     except (OSError, ValueError) as e:
@@ -321,7 +326,9 @@ def write_block_map(stem, lv, d, tile, crs=None):
     folder = os.path.dirname(os.path.abspath(stem))
     os.makedirs(folder, exist_ok=True)
     out = []
-    bl._write_asc(stem + ".asc", cell, d.xll, yll, tdx, fmt="%.3f")
+    # 3 decimals where they hold the cell size, else more (3.333 is not a 3.33333 m cell)
+    fmt = "%.3f" if abs(round(dx, 3) - dx) <= 1e-7 * dx else "%.9f"
+    bl._write_asc(stem + ".asc", cell, d.xll, yll, tdx, fmt=fmt)
     out.append(stem + ".asc")
     outputs.write_geotiff(stem + ".tif", cell, d.xll, yll, tdx, crs=crs, units="m",
                           description="Boann quadtree cell size (m) per {}-cell tile".format(tile))
