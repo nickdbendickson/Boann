@@ -44,7 +44,7 @@ import numpy as np
 
 from . import deckwords, outputs, roughness
 from .hazard import arr_classes
-from .deckio import read_par, read_bdy, _read_asc, _write_asc
+from .deckio import NODATA, read_par, read_bdy, _read_asc, _write_asc
 
 RES_KEYS = {"res_width": ("breach", "width"), "res_hours": ("breach", "hours"),
             "res_bottom": ("breach", "bottom"), "res_side_slope": ("breach", "side_slope"),
@@ -341,7 +341,10 @@ def write_member(case, member, folder, leave=(), base=None):
             elif ln[0].lower() == "manningfile":
                 g, xll, yll, dx, nd = _read_asc(ln[1])
                 out = os.path.join(folder, "member.n.asc")
-                _write_asc(out, np.where(g == nd, nd, g * ns), xll, yll, dx, fmt="%.6f")
+                # the copy declares NODATA (-9999), so its no-data cells must hold that: the source's
+                # own mark, 0 or 9999 say, would be read as an n
+                hole = ~np.isfinite(g) | np.isclose(g, nd, rtol=1e-5, atol=0.0)
+                _write_asc(out, np.where(hole, NODATA, g * ns), xll, yll, dx, fmt="%.6f")
                 ln[1] = out
             elif ln[0].lower() == "ndepth":
                 ln[1] = "{!r} {!r} {!r} {!r}".format(*scaled(roughness._four(ln[1], "ndepth"), "ndepth"))

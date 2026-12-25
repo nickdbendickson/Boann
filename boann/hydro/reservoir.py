@@ -19,6 +19,7 @@ The JSON (version 1; levels in m, flows in m3/s, times in hours unless the key s
                                      level,volume rows, or
     "area": [[level, area_m2], ...]  stage-area (volume by the trapezoid rule from the first
                                      level), or "area_m2": A with "floor": z (a prism)
+                                     Give it down to the breach bottom (else see route)
     "start_level": z                 pool level at t = 0
     "inflow": [[t_h, Q], ...] | CSV  inflow to the pool (held at its end values), or
     "inflow_cms": Q                  a constant inflow (default 0)
@@ -500,7 +501,13 @@ class Reservoir:
         return q
 
     def route(self, t_end):
-        """Route the pool from t = 0 to t_end by RK4 at dt. Returns a dict of arrays."""
+        """Route the pool from t = 0 to t_end by RK4 at dt. Returns a dict of arrays.
+
+        A pool the table holds no level for stays at the table's lowest one. Where the breach (or
+        the spillway) still flows at that level, it used to go on flowing from a pool with no water
+        left. Now the volume the table gives there drains too, and the outflow of an empty pool is
+        its inflow. The time it empties is a knot of its own, with the flow before and after, so the
+        outflow's volume is the pool's. self.below_table_s and self.empty_s say when (else None)."""
         import copy
         if not hasattr(self, "_breach0"):
             self._breach0 = copy.deepcopy(self.breach)
@@ -509,6 +516,10 @@ class Reservoir:
         dt = self.dt
         v = st.volume(self.start_level)
         vmin = st.v[0]
+        zmin = st.level(vmin)
+        short = zmin > br.bottom or self.q_spill(zmin) > 0.0     # an opening below the table
+        dry = min(vmin, 0.0)
+        self.below_table_s = self.empty_s = None
         t = 0.0
         rows = []
 
@@ -518,12 +529,20 @@ class Reservoir:
 
         def deriv(tt, vv):
             o, _l = out(tt, vv)
-            return self.q_in(tt) - o
+            d = self.q_in(tt) - o
+            return max(d, 0.0) if empty and vv <= dry else d
 
-        def record(tt, vv):
+        def flows(tt, lv, vv, emptied):
+            """(breach, spillway) flow; of an empty pool no more than comes in."""
+            qb, qs = self.q_breach(tt, lv), self.q_spill(lv)
+            if emptied and vv <= dry and qb + qs > self.q_in(tt):
+                f = self.q_in(tt) / (qb + qs)
+                qb, qs = qb * f, qs * f
+            return qb, qs
+
+        def record(tt, vv, emptied=short):
             lv = st.level(max(vv, vmin))
-            qb = self.q_breach(tt, lv)
-            qs = self.q_spill(lv)
+            qb, qs = flows(tt, lv, vv, emptied)
             tw = self.tailwater(qb + qs, tt)
             inv, bw = br.invert_width(tt, lv)
             rows.append((tt, lv, vv, self.q_in(tt), qb, qs, np.nan if tw is None else tw, inv,
@@ -531,6 +550,9 @@ class Reservoir:
             return qb
 
         br.check_start(t, st.level(v))
+        empty = short and v <= dry
+        if empty and out(t, v)[0] > self.q_in(t):
+            self.below_table_s = self.empty_s = t
         record(t, v)
         n = int(math.ceil(t_end / dt - 1e-9))
         # dt_s > 0 is checked at load, but a tiny positive dt_s still makes n (and the per-step
@@ -546,17 +568,48 @@ class Reservoir:
             k2 = deriv(t + h / 2, v + h / 2 * k1)
             k3 = deriv(t + h / 2, v + h / 2 * k2)
             k4 = deriv(t + h, v + h * k3)
-            v_new = max(v + h / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4), vmin)
+            v_try = v + h / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
+            # below the table only while something flows there: a rounding under vmin is no water
+            below = short and v_try <= vmin and (v < vmin or out(t + h, vmin)[0] > 0.0)
+            v_new = max(v_try, dry if below else vmin)
             if br.mode == "erosion" and br.t0 is not None:
-                qb = self.q_breach(t, st.level(v))
-                br.erode(t, st.level(v), qb, h)
-            v, t = v_new, t + h
+                lv = st.level(max(v, vmin))
+                qb = flows(t, lv, v, empty)[0]
+                br.erode(t, lv, qb, h)
+            t1 = t + h
+            if below:
+                if self.below_table_s is None:
+                    self.below_table_s = t1
+                if v_try <= dry and out(t1, dry)[0] > self.q_in(t1):
+                    te = t + h * (v - dry) / (v - v_try) if v > dry else t1
+                    if self.empty_s is None:
+                        self.empty_s = te
+                    if v > dry:                                  # it empties within the step
+                        record(te, dry, False)
+                        if te < t1:
+                            record(te, dry)
+            v, t = v_new, t1
+            empty = short and v <= dry
             br.check_start(t, st.level(v))
             record(t, v)
         a = np.array(rows, np.float64)
         keys = ("t_s", "level_m", "volume_m3", "inflow_m3s", "breach_m3s", "spillway_m3s",
                 "tailwater_m", "invert_m", "bottom_width_m")
         return {k: a[:, i] for i, k in enumerate(keys)}
+
+    def warnings(self):
+        """What to say of the last routing, for run.json."""
+        if self.below_table_s is None:
+            return []
+        z, v = self.storage.level(self.storage.v[0]), float(self.storage.v[0])
+        return ["the reservoir's storage table stops at level {:g} m ({:g} m3), and the breach (bottom {:g} m) or "
+                "the spillway still flows there. The pool came down to that level at {:.2f} h{}. Boann "
+                "holds the pool at that level{}, and an empty pool lets out only its inflow, so the end of "
+                "the outflow is approximate. Give the table down to the breach bottom".format(
+                    z, v, self.breach.bottom, self.below_table_s / 3600.0,
+                    "" if self.empty_s is None else " and held no more water at {:.2f} h".format(
+                        self.empty_s / 3600.0),
+                    " until the {:g} m3 below it have run out too".format(v) if v > 0.0 else "")]
 
 
 def load(path):
@@ -825,6 +878,8 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
                "reservoir_passes_max": res.passes, "reservoir_tol": res.tol,
                "reservoir_notes": list(br.source), "reservoir_csv": csv_out,
                "reservoir_deck": par_out}
+    if res.warnings():
+        summary["reservoir_warnings"] = res.warnings()
     if table_now:
         write_table(csv_out, table)
     else:

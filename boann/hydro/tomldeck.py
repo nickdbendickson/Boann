@@ -60,7 +60,10 @@ writes that .par so it can be read or kept.
     [solver]
     name = "acc"                 # acc, fv, fv2, dg2, subfv, nit (the command line's --solver wins)
     limitslopes = true           # any other key is a .par word: true writes the bare word,
-    facerule = "slope"           # false leaves it out, a value writes "word value"
+    facerule = "slope"           # false leaves it out, a value writes "word value" (whole
+                                 # numbers as they stand). false writes "word 0" for nitcrests
+                                 # and qt_dryskip, on by default; 0 leaves out a word that is on
+                                 # wherever it stands (depthoff, nolimitslopes, padaptive ...)
     ndepth = "0.2 0.06 2.0 0.025"  # one depth-varying n curve everywhere (ACC, FV1, DG2; 14.6.0)
     visc = "wu"                  # DG2 Wu eddy viscosity ("wu C3D C2D"; 14.6.0)
 
@@ -160,6 +163,10 @@ FLAGS = {("sources", "physicalinflow"): "physicalinflow", ("losses", "runon"): "
 # the DEM unit contract (deckio.resolve_units): written as the .par words of the same name
 UNITS = {("domain", "z_units"): "z_units", ("domain", "xy_units"): "xy_units"}
 OFF_FLAGS = {("mesh", "dry_skip"): "qt_dryskip"}    # on by default; false writes '<word> 0'
+# [solver] words: on by default (left out, false did nothing), and on wherever they stand, so that
+# 'word 0' turned them on
+ON_WORDS = ("nitcrests", "qt_dryskip")
+BARE_WORDS = ("depthoff", "nolimitslopes", "padaptive", "padaptive_all")
 KEPT = {("domain", "crs"), ("domain", "dx_fine"), ("output", "arrival_depths"),
         ("output", "outputs"), ("output", "extent_depths"), ("output", "arrival_bands")}
 SPECIAL = {("domain", "dem_fine"), ("domain", "r"), ("solver", "name"), ("solver", "backend"),
@@ -313,6 +320,9 @@ def _num(v, what):
 
 
 def _fmt(v):
+    """A number as deck text. An integer stays one: 0 written 0.0 is no "off" to a flag."""
+    if isinstance(v, int):
+        return str(v)
     return repr(float(v)) if not float(v).is_integer() else "{:.1f}".format(float(v))
 
 
@@ -372,7 +382,8 @@ def read_case(path):
                     continue
                 lines.append((PATHS[key], p(v)))
             elif key in NUMBERS:
-                lines.append((NUMBERS[key], _fmt(_num(v, "[{}] {}".format(t, k)))))
+                _num(v, "[{}] {}".format(t, k))
+                lines.append((NUMBERS[key], _fmt(v)))
             elif key in WORDS:
                 if not isinstance(v, str) or not v or _breaks_a_line(v):
                     raise TomlError("[{}] {} must be a plain name".format(t, k))
@@ -413,6 +424,10 @@ def read_case(path):
                 if isinstance(v, bool):
                     if v:
                         lines.append((k, None))
+                    elif k.lower() in ON_WORDS:
+                        lines.append((k, "0"))
+                elif k.lower() in BARE_WORDS and v in (0, "0"):
+                    continue
                 else:
                     lines.append((k, _plain(v, t, k)))
             else:

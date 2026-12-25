@@ -97,7 +97,8 @@ def _flag(par, key, default):
         return default
     if v is True:
         return True
-    return str(v).strip().lower() not in ("0", "no", "false", "off")
+    # 0.0 is what a TOML case's 0 was written as up to 16.0.1, so decks kept from one hold it
+    return str(v).strip().lower() not in ("0", "0.0", "no", "false", "off")
 
 
 class Deck:
