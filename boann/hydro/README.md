@@ -1151,7 +1151,9 @@ qtbuild.py). Each tile takes the finest level any rule asks for:
 
 `boann mesh CASE.toml` (or a `.par`) builds the quadtree and writes the block map without running:
 `STEM.asc` (cell size in metres per tile; edit it in QGIS and give it back as `levels`), `STEM.tif`
-and `STEM.geojson` (one polygon per cell size). Every quadtree run writes it too.
+and `STEM.geojson` (one polygon per cell size). Every quadtree run writes it too. Where the map would
+go over a file the deck names (the edited `STEM.asc` given back under its own name), it is written as
+`STEM_run` instead, the log says so, and the file given stays as it is.
 
 Tiles holding NoData, reaching past the grid's edge, carrying a breakline face, a gauge line or
 an inflow cell, or part wet and part dry at the start stay fine (an inflow cell stays fine even

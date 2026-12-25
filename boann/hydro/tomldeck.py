@@ -104,7 +104,7 @@ writes that .par so it can be read or kept.
     point_radius = 300.0         # m around inflow points (qt_point_radius)
     refine_areas = "towns.geojson"   # polygons, optional cell_m property (qt_areas)
     block_map = "results/blocks"     # where the block map goes (qt_blockmap: .asc/.tif/.geojson)
-    levels = "results/blocks.asc"    # run on an edited block map (qt_levels)
+    levels = "edited_blocks.asc"     # run on an edited copy of a block map (qt_levels)
 
     [terrain]                    # conditioning: not run by `boann run` yet (refused, not ignored)
 

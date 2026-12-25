@@ -436,7 +436,7 @@ class Engine:
         a["tsk"][2 * self.nt:] = ltile.astype(np.uint32)   # each cell's tile
         self.ltile = ltile
         word = str(d.par.get("qt_dryskip", "1")).strip().lower()
-        on = (d.rain is None and be.tiles_wanted() and word not in ("0", "no", "false", "off"))
+        on = (d.rain is None and be.tiles_wanted() and word not in qtbuild.OFF)
         p.skip, p.nt = int(on), self.nt
         self.chunked = on                 # batches end at each redraw (p.skip off: tests only)
         self.skip_k = max(1, self.SKIP_D * (tile // int(m.size.max())))
@@ -610,7 +610,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     root = d.root
     sim, massint, saveint = d.sim, d.massint, d.saveint
     gauges = qtmesh.gauge_faces(m, d.gauges, xll, yll)
-    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(d), eng.levels, d, eng.tile,
+    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(d, say), eng.levels, d, eng.tile,
                                      qtbuild.case_crs(d))
     say("Quadtree: {leaf_cells:,} cells for {fine_cells:,} fine cells ({reduction}x fewer), "
         "{faces:,} faces; cells by side (fine cells): {cells_by_size}".format(**m.stats()))

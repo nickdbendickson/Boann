@@ -425,7 +425,7 @@ class Engine:
         a["tsk"][2 * self.nt:] = ltile.astype(np.uint32)   # each cell's tile
         self.ltile = ltile
         word = str(d.par.get("qt_dryskip", "1")).strip().lower()
-        on = (not self.rain and be.tiles_wanted() and word not in ("0", "no", "false", "off"))
+        on = (not self.rain and be.tiles_wanted() and word not in qtbuild.OFF)
         p.skip, p.nt = int(on), self.nt
         self.chunked = on                 # batches end at each redraw (p.skip off: tests only)
         self.skip_k = max(1, self.SKIP_D * (tile // int(m.size.max())))
@@ -619,7 +619,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     m = eng.mesh
     os.makedirs(d.dirroot, exist_ok=True)
     root = os.path.join(d.dirroot, d.resroot)
-    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(eng.proxy), eng.levels, eng.proxy,
+    blocks = qtbuild.write_block_map(qtbuild.blockmap_stem(eng.proxy, say), eng.levels, eng.proxy,
                                      eng.tile, qtbuild.case_crs(eng.proxy))
     say("{} {} on {}: {:,} cells for {:,} fine cells of {:g} m ({}x fewer), sim {:g} s, cfl {:g}, "
         "theta {:g}".format(NAME, VERSION, bk.device, m.nc, int(d.valid.sum()), d.dx,
