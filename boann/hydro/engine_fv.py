@@ -214,6 +214,11 @@ class Engine:
         if zblock.size:
             p.n_zface = (zblock.size - n_slaw * stc.SBLK) // brk.BLOCK
             p.zbase = b0 + n_bf * brg.BLOCK
+        # the breaklines the breach cuts, and where their crests are in ser_q
+        self.notch_faces = brk.notch_faces(self.crest, getattr(d, "breach", None), nx,
+                                           self.structures, getattr(d, "breakline_warnings", None))
+        if self.notch_faces is not None:
+            self.notch_at = int(p.zbase) + brk.crest_words(zblock, self.notch_faces, p.n_zface)
         p.dx, p.dt0, p.alpha, p.g = d.dx, d.dt0, d.cfl, G
         p.dry, p.arr_depth = DRY_M, d.arr_depth
         p.rain = int(mfe.rains(d))                # FV1 / FV2 / DG2 rainfall (ACC-matched)
@@ -245,6 +250,13 @@ class Engine:
             if getattr(d, "visc", None) is not None:
                 p.visc3d, p.visc2d = d.visc          # Boann 14.6.0 Wu eddy viscosity
         self.win = self._window_from(hgrid > 0)
+
+    def cut_crests(self, notch):
+        """Lower the breaklines on the edges of the breach cells to the notch (m, per breach
+        cell)."""
+        low = self.notch_faces.lower(notch)
+        if low.size:
+            self.a["ser_q"][self.notch_at[low]] = self.notch_faces.z[low] - self.zref
 
     def culvert_state(self):
         """[(Q, eta_in, eta_out, |Q| max, eta_in max, eta_out max)] per culvert (levels on the
@@ -817,6 +829,9 @@ def _run(d, bk, progress, cancel, say, limiter=False):
                                           eng.d.dx)
         say("Breaklines: {faces} faces ({length_m} m), crest {rise_m_mean} m above the cells on "
             "average, {rise_m_max} m at most.".format(**stats["breaklines"]))
+        if eng.notch_faces is not None:
+            stats["breaklines"]["breach"] = eng.notch_faces.stats()
+            say(eng.notch_faces.line())
         if bw:
             stats["breaklines"]["warnings"] = bw          # outputs.manifest_warnings: run.json
     if trk is not None:

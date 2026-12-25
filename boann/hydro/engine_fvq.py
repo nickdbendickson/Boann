@@ -162,6 +162,7 @@ class _BreachView:
     mask (_PoolDepth)."""
 
     def __init__(self, eng, breach):
+        self.notch_faces, self.cut_crests = eng.notch_faces, eng.cut_crests
         own = np.where(eng.mesh.own >= 0, eng.mesh.own, 0).ravel()
         self.zref = eng.zref
         self.a = {"z": _FineIndex(eng.a["z"], own), "hmax": _FineIndex(eng.a["hmax"], own)}
@@ -225,6 +226,12 @@ class Engine:
                                         crest=getattr(d, "crest", None))
         except qtmesh.MeshError as e:
             raise EngineError("quadtree mesh: {}".format(e))
+        # the breaklines the breach cuts, and their faces (fine, as Mesh holds every crest)
+        self.notch_faces = brk.notch_faces(getattr(d, "crest", None) or {},
+                                           getattr(d, "breach", None), d.nx, None,
+                                           getattr(d, "breakline_warnings", None))
+        if self.notch_faces is not None:
+            self.notch_at = m.fine_faces(self.notch_faces.key)
         self.series = list(d.series) + ([("rain",) + tuple(d.rain)] if d.rain is not None else [])
         self.series, self.steps = mfe.step_knots(self.series, gap=d.dt0)
         n_values = sum(len(s[1]) for s in self.series)
@@ -333,6 +340,13 @@ class Engine:
         if self.loss and p.rain:
             p.rain = 2                    # rain x each leaf's share (kernels_fvq.metal)
         self.scheme = "fvq"
+
+    def cut_crests(self, notch):
+        """Lower the breaklines on the edges of the breach cells to the notch (m, per breach
+        cell)."""
+        low = self.notch_faces.lower(notch)
+        if low.size:
+            self.a["fzc"][self.notch_at[low]] = self.notch_faces.z[low] - self.zref
 
     # -- dry-tile skip (Boann 13.7.0) -------------------------------------------------------------
     # A step wets at most one more cell across a face, so in k steps water moves at most k cells
@@ -776,6 +790,9 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     bw = list(getattr(d, "breakline_warnings", None) or [])
     if getattr(d, "crest", None) or bw:
         stats["breaklines"] = brk.summary(getattr(d, "crest", None) or {}, d.z, d.nx, d.dx)
+        if eng.notch_faces is not None:
+            stats["breaklines"]["breach"] = eng.notch_faces.stats()
+            say(eng.notch_faces.line())
         if bw:
             stats["breaklines"]["warnings"] = bw          # outputs.manifest_warnings: run.json
     say("Boann, quadtree FV1 ({}, {}): {} steps, {:.2f} h simulated in {:.1f} min on {:,} cells "

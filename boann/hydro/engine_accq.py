@@ -253,6 +253,10 @@ class Engine:
             if (lv < 0).any() or (m.size[np.maximum(lv, 0)] != 1).any():
                 raise EngineError("a breach cell is not a fine quadtree cell (mesh bug)")
             self.breach_leaf = lv.astype(np.int64)
+        # the breaklines the breach cuts, and their faces (fine, as Mesh holds every crest)
+        self.notch_faces = bl.notch_faces(d.crest, d.breach, d.nx, None, d.breakline_warnings)
+        if self.notch_faces is not None:
+            self.notch_at = m.fine_faces(self.notch_faces.key)
         series, (s_cell, s_kind, s_ser), _ek, _es, rain, cblock = e9._kernel_tables(d)
         consts = {}
 
@@ -391,6 +395,13 @@ class Engine:
                                           "bug)".format(g.index))
                     fs.append(f)
                 self.gauge_faces.append((g.sign, fs))
+
+    def cut_crests(self, notch):
+        """Lower the breaklines on the edges of the breach cells to the notch (m, per breach
+        cell)."""
+        low = self.notch_faces.lower(notch)
+        if low.size:
+            self.bk.arrays["fzc"][self.notch_at[low]] = self.notch_faces.z[low]
 
     # -- dry-tile skip (Boann 13.7.0) ---------------------------------------------------------
     # As engine_fvq.Engine: a step wets at most one more cell across a face (two dry cells carry
@@ -634,6 +645,8 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         if d.breach.apply(eng.zfine, t):
             r, c = np.asarray(d.breach.rows, int), np.asarray(d.breach.cols, int)
             eng.a["z"][eng.breach_leaf] = eng.zfine[r, c]
+        if eng.notch_faces is not None and not d.breach.waiting():
+            eng.cut_crests(d.breach.notch(t))
         if pool is not None:
             pool.record(t, eng.h_leaf(), np.asarray(bk.arrays["qf"][:m.nf], np.float64))
 
@@ -845,6 +858,9 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
     bw = list(getattr(d, "breakline_warnings", None) or [])
     if d.crest or bw:
         stats["breaklines"] = bl.summary(d.crest, d.z, d.nx, d.dx)
+        if eng.notch_faces is not None:
+            stats["breaklines"]["breach"] = eng.notch_faces.stats()
+            say(eng.notch_faces.line())
         if bw:
             stats["breaklines"]["warnings"] = bw          # outputs.manifest_warnings: run.json
     if d.breach is not None and d.breach.trigger is not None:     # 14.13.0

@@ -25,6 +25,13 @@ lowest point, and a gap in the fill (a bridge opening, a low spot) narrower than
 wider than the point spacing stays open. A face where two lines meet takes the higher crest. A
 face whose crest is not above both its cells' ground changes nothing and is dropped.
 
+An in-terrain breach (`breachfile`) cuts the breaklines too (NotchFaces): a crest face on an edge of
+a breach cell never stands above the notch reached so far at that cell, the lower of the two where
+both its cells are breach cells. Before the breach starts, and where the notch stays above the
+crest, nothing changes. The other faces keep their crest, and so do the faces of a weir, road or
+gate in the structurefile; the run warns when those, or a line just off the breach cells, stand in
+the notch.
+
 Engines: ACC (`a9_face`, the face's flow depth is measured from the crest), FV1, FV2 and
 DG2 (hydrostatic reconstruction on the crest, Audusse et al. 2004) and sub-grid FV (Boann 14.11.0: the
 lines placed on the coarse grid, each sub-edge sill of a crest face raised to the crest). NIT
@@ -1143,6 +1150,101 @@ def kernel_pack(crest, nx, zshift=0.0):
         bits.append((L, OK_CX if ax == 0 else OK_CY))
     rows.sort(key=lambda r: r[0] * KEY_BASE + r[1])
     return np.asarray(rows, float).ravel(), bits
+
+
+NEAR_NOTCH = 3          # cells: a crest this near a breach that reaches none is named in a warning
+
+
+class NotchFaces:
+    """The breakline faces an in-terrain breach cuts: those on an edge of a breach cell, whichever
+    way the face runs. key: 2 f + axis, ascending; z: the crest each stands at now (m)."""
+
+    def __init__(self, crest, rows, cols, nx, skip=()):
+        at = {int(r) * nx + int(c): k for k, (r, c) in enumerate(zip(rows, cols))}
+        found = []
+        for key, zc in crest.items():
+            ks = [at[c] for c in face_cells(key, nx) if c in at]
+            if ks and key not in skip:
+                found.append((2 * int(key[1]) + int(key[0]), ks[0], ks[-1], float(zc)))
+        found.sort()
+        self.key = np.asarray([f[0] for f in found], np.int64)
+        self._a = np.asarray([f[1] for f in found], np.int64)
+        self._b = np.asarray([f[2] for f in found], np.int64)
+        self.z = np.asarray([f[3] for f in found], np.float64)
+        self.z0 = self.z.copy()
+
+    def __len__(self):
+        return self.key.size
+
+    def lower(self, notch):
+        """Bring the crests down to the notch (m per breach cell, in the breach's order; NaN or
+        inf where it does not reach). Returns the indices of the faces that moved."""
+        v = np.fmin(notch[self._a], notch[self._b])
+        low = np.flatnonzero(v < self.z)
+        self.z[low] = v[low]
+        return low
+
+    def stats(self):
+        cut = self.z < self.z0
+        return {"faces": int(cut.sum()),
+                "lowest_crest_m": round(float(self.z[cut].min()), 3) if cut.any() else None}
+
+    def line(self):
+        """stats() for the run's log."""
+        s = self.stats()
+        return "Breach: {} breakline face(s) cut{}.".format(
+            s["faces"], ", the lowest to {} m".format(s["lowest_crest_m"]) if s["faces"] else "")
+
+
+def notch_faces(crest, breach, nx, placed=None, notes=None):
+    """The NotchFaces of a deck's breaklines and breach (bc9.Breach or fvdeck.TerrainBreach), None
+    when they share none. placed: the deck's structures (structure.Placed), whose faces keep their
+    own crest. notes takes the warnings for what still stands in the notch once it is full."""
+    if breach is None:
+        return None
+    notes = [] if notes is None else notes
+    end = breach.final_notch()
+    taken = placed.faces if placed is not None else {}
+    at = {int(r) * nx + int(c): float(v) for r, c, v in zip(breach.rows, breach.cols, end)
+          if np.isfinite(v)}
+    held = {}
+    for key, (zs, row) in taken.items():
+        low = min((at[c] for c in face_cells(key, nx) if c in at), default=np.inf)
+        if low < np.inf and (placed.rows[row].kind == "gate" or zs > low):
+            held[row] = held.get(row, 0) + 1
+    for row, n in sorted(held.items()):
+        s = placed.rows[row]
+        notes.append("the breach reaches {} face(s) of the {} {} (structurefile), which keep their "
+                     "own crest and law: the notch is not cut through them. To let the breach open "
+                     "there, end the structure's line outside the breach cells.".format(
+                         n, s.kind, s.name))
+    out = NotchFaces(crest, breach.rows, breach.cols, nx, taken)
+    if len(out):
+        return out
+    if crest and at and not held:
+        near = {}
+        for cell, v in at.items():
+            r, c = divmod(cell, nx)
+            for j in range(r - NEAR_NOTCH, r + NEAR_NOTCH + 1):
+                for i in range(max(c - NEAR_NOTCH, 0), min(c + NEAR_NOTCH + 1, nx)):
+                    k = j * nx + i
+                    near[k] = min(v, near.get(k, np.inf))
+        n = sum(zc > min(near.get(c, np.inf) for c in face_cells(key, nx))
+                for key, zc in crest.items())
+        if n:
+            notes.append("no breakline runs along an edge of a breach cell, so the breach cuts none, "
+                         "but {} breakline face(s) within {} cells of it stand above the finished "
+                         "notch and may hold the water back. If that line is the crest being "
+                         "breached, list the cells beside it in the breach file.".format(
+                             n, NEAR_NOTCH))
+    return None
+
+
+def crest_words(block, faces, nz):
+    """Where the crest of each of faces (NotchFaces) is in a kernel_pack or structure.crest_pack
+    block of nz crest entries."""
+    rows = np.asarray(block[:nz * BLOCK], np.float64).reshape(-1, BLOCK)
+    return np.searchsorted(rows[:, 0] * KEY_BASE + rows[:, 1], faces.key) * BLOCK + 2
 
 
 def summary(crest, z, nx, dx):

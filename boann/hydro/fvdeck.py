@@ -729,18 +729,24 @@ class TerrainBreach:
             zt = invert + np.maximum(0.0, self.along - half) / self.slope
         return np.maximum(self.invert_final, zt)
 
+    def final_notch(self):
+        """candidate() at the end of the formation."""
+        return self.candidate(self.start_s + max(self.formation_s, 0.0))
+
     def lowest_final(self):
         """Lowest bed on the footprint at the end of formation, for the reference level."""
-        end = self.start_s + max(self.formation_s, 0.0)
-        return float(np.minimum(self.z0, self.candidate(end)).min())
+        return float(np.minimum(self.z0, self.final_notch()).min())
 
     def apply(self, eng):
         """Lower the bed to the notch at next_u. Depth is left alone, so volume is unchanged."""
         # close the period on the current bed: its peak water level is hmax-so-far + its bed
         h = np.asarray(eng.a["hmax"][self.idx], dtype=np.float64)
         self.wse_peak = np.where(h > 0, np.maximum(self.wse_peak, h + self.zcur), self.wse_peak)
-        self.zcur = np.minimum(self.zcur, self.candidate(self.next_u))
+        notch = self.candidate(self.next_u)
+        self.zcur = np.minimum(self.zcur, notch)
         eng.a["z"][self.idx] = (self.zcur - eng.zref).astype(np.float32)
+        if getattr(eng, "notch_faces", None) is not None:
+            eng.cut_crests(notch)       # the breaklines on the notch's edges fall with it
         self.updates += 1
         self.last_t = self.next_u
         self._k += 1
