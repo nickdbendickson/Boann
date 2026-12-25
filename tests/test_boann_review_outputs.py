@@ -860,15 +860,32 @@ def tif(name, a, gt, epsg):
     t.SetProjection(s.ExportToWkt())
     t.GetRasterBand(1).WriteArray(a)
     return os.path.join(d, name)
+def lidar(name, a, gt, epsg, unit):
+    path = tif(name, a, gt, epsg)
+    t = gdal.Open(path, gdal.GA_Update)
+    t.GetRasterBand(1).SetUnitType(unit)
+    return path
 dem = tif("dem.tif", np.full((20, 20), 300.0), (500000, 10, 0, 5200000, 0, -10), "EPSG:26914+5773")
 fine = tif("fine.tif", np.full((60, 60), 302.0 - 25.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4), "EPSG:4979")
 with open(os.path.join(d, "r.geojson"), "w") as f:
     json.dump({"type": "LineString", "coordinates": [[500105, 5199995], [500105, 5199805]]}, f)
-said = []
-assert prep.main(["crest", dem, os.path.join(d, "o.tif"), "--lines", os.path.join(d, "r.geojson"),
-                  "--fine", fine], say=said.append) == 0
-up = float(gdal.Open(os.path.join(d, "o.tif")).ReadAsArray()[10, 10]) - 300.0
-print("RAISE", round(up, 3), any("no shift between the two" in t for t in said))
+def crest(name, dem, fine, k, *more):
+    said = []
+    assert prep.main(["crest", dem, os.path.join(d, "o.tif"), "--lines", os.path.join(d, "r.geojson"),
+                      "--fine", fine, *more], say=said.append) == 0
+    up = float(gdal.Open(os.path.join(d, "o.tif")).ReadAsArray()[10, 10]) * k - 300.0
+    print(name, round(up, 2) + 0.0, any("no shift between the two" in t for t in said))
+crest("RAISE", dem, fine, 1.0)
+# the band says feet and the option metres: GDAL would convert by the band
+crest("BAND", dem, lidar("ft.tif", np.full((60, 60), 302.0 - 25.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4),
+                         "EPSG:4979", "ft"), 1.0, "--fine-z-unit", "m")
+# a DEM in feet
+ft = 1200 / 3937
+crest("FEET", tif("demft.tif", np.full((20, 20), 300.0 / ft), (500000, 10, 0, 5200000, 0, -10),
+                  "EPSG:26914+5773"), fine, ft, "--z-unit", "ft")
+# another realisation of the ellipsoid's frame: its 0.8 m are not the geoid's 25
+crest("FRAME", dem, tif("itrf.tif", np.full((60, 60), 302.0), (-99.001, 1e-4, 0, 46.957, 0, -1e-4),
+                        "EPSG:7912"), 1.0)
 """
 
 
@@ -878,13 +895,14 @@ def test_boann_prep_crest_takes_ellipsoidal_lidar_to_the_dems_datum():
     found on a search path that GDAL keeps."""
     import subprocess
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for how, want in (("grid", "RAISE 2.0 False"), ("none", "RAISE 0.0 True")):
+    for how, want in (("grid", ("RAISE 2.0 False", "BAND 2.0 False", "FEET 2.0 False")),
+                      ("none", ("RAISE 0.0 True", "BAND 0.0 True", "FEET 0.0 True", "FRAME 2.0 True"))):
         with _folder() as p:
             r = subprocess.run([sys.executable, "-W", "ignore", "-c", _GEOID, root, os.path.dirname(p("x")), how],
                                capture_output=True, text=True, env=dict(os.environ, PROJ_NETWORK="OFF"))
-            if how == "none" and "RAISE" in r.stdout and "False" in r.stdout:
+            if how == "none" and "RAISE" in r.stdout and "RAISE 0.0 True" not in r.stdout and not r.returncode:
                 continue                                    # this machine's PROJ has a geoid grid of its own
-            assert want in r.stdout, (how, r.stdout[-500:], r.stderr[-800:])
+            assert all(w in r.stdout for w in want), (how, r.stdout[-500:], r.stderr[-800:])
 
 
 def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():

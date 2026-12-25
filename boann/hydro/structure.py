@@ -68,8 +68,9 @@ for a breakline; with none of them it is the model DEM's own ground. Where the b
 height between two places where it has, the crest runs straight from the one to the other, but stands no
 higher above the model ground along the line than it does there: a road that comes down from a levee to
 the plain stays at grade, if the breaklinedem reaches the levee's foot, and a level levee stays level,
-if the model DEM shows it as well in the gap as beside it. A gap of one or two faces has the crest next
-to it. Where the line runs on past the last crest read it is at the model ground. Both warn when a face is more than one face from a crest read (structure_warnings in the
+if the model DEM shows it as well in the gap as beside it. A gap of one or two faces, or a line
+that ends one face past the last crest read, has the crest next to it. Where the line runs on further it is
+at the model ground. Both warn when a face is more than one face from a crest read (structure_warnings in the
 run's stats); with none read at all the run stops.
 
 Engines: ACC, FV1, FV2, DG2, NIT and sub-grid FV (NIT and sub-grid FV on their coarse faces, the law

@@ -434,7 +434,7 @@ def _resumes(path, other, name, solver):
 
 def _needs(text, word):
     """Whether a message speaks of the input of the deck word `word`: bdyfile of "the .bdy file"."""
-    return re.search(r"(?<![a-z]){}(?:file)?(?![a-z])".format(re.escape(re.sub("file$", "", word))),
+    return re.search(r"(?<![a-z_]){}(?:file)?(?![a-z_])".format(re.escape(re.sub("file$", "", word))),
                      text.lower()) is not None
 
 

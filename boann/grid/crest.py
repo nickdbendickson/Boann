@@ -193,38 +193,72 @@ def _datum(srs):
     return v or ("the ellipsoid" if srs.GetAxesCount() > 2 else None)
 
 
-def _datum_shift(osr, src, dst, x, y):
-    """Metres that GDAL adds to a height at (x, y) of the osr.SpatialReference `dst` to take it from the
-    vertical datum of `src` to that of `dst`: 0.0 when it knows none (PROJ lacks the geoid grid)."""
-    from osgeo import gdal
-    a, b = src.Clone(), dst.Clone()
-    for s in (a, b):
-        s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-    gdal.PushErrorHandler("CPLQuietErrorHandler")
-    try:
-        u, v, _w = osr.CoordinateTransformation(b, a).TransformPoint(x, y, 0.0)
-        h = osr.CoordinateTransformation(a, b).TransformPoint(u, v, 0.0)[2] * _height_unit(b)
-    except (RuntimeError, TypeError):
-        return 0.0
-    finally:
-        gdal.PopErrorHandler()
-        gdal.ErrorReset()
-    return h if math.isfinite(h) and abs(h) > 1e-4 else 0.0
-
-
 def _height_unit(srs):
     """Metres per unit of the heights the vertical part of `srs` states; an ellipsoidal height's is that
     of its third axis, the metre in every system in use."""
     return float(srs.GetTargetLinearUnits("VERT_CS") or 1.0) if srs.GetAttrValue("VERT_CS") else 1.0
 
 
+def _datum_shift(osr, src, dst, x, y):
+    """Metres to add to heights above the vertical datum of the osr.SpatialReference `src` to have them
+    above that of `dst`, at the points `x`, `y` of `dst`; NaN where PROJ knows no way better than a guess
+    (it lacks the geoid grid, or the point is off it)."""
+    from osgeo import gdal
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    none = np.full(x.shape, np.nan)
+    if not x.size:
+        return none
+    a, b, deg, flat = src.Clone(), dst.Clone(), osr.SpatialReference(), osr.SpatialReference()
+
+    def shift(box):
+        opts = osr.CoordinateTransformationOptions()
+        opts.SetBallparkAllowed(False)
+        if box is not None:
+            opts.SetAreaOfInterest(*box)
+        # a point at 0 above the datum of dst is so high above that of src; the way back is the inverse
+        # of the way there, as in gdal.Warp, for PROJ may choose another one. No date (inf): without one
+        # TransformPoints takes the year 0, and two frames drift apart by metres
+        back = osr.CoordinateTransformation(a, b, opts).GetInverse()
+        h = np.array(back.TransformPoints(
+            [(float(u), float(v), 0.0, math.inf) for u, v in zip(x.ravel(), y.ravel())]))[:, 2]
+        h = -h.reshape(x.shape) * _height_unit(a)
+        return np.where(np.isfinite(h), h, np.nan)
+    gdal.PushErrorHandler("CPLQuietErrorHandler")
+    try:
+        deg.ImportFromEPSG(4326)
+        flat.ImportFromWkt(_horizontal(dst.Clone()) or dst.ExportToWkt())
+        for s in (a, b, deg, flat):
+            s.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        # which of PROJ's ways holds here depends on where here is, as for gdal.Warp; and some it only
+        # gives when not asked for a place
+        box = np.array(osr.CoordinateTransformation(flat, deg).TransformPoints(
+            [(float(u), float(v)) for u in (x.min(), x.max()) for v in (y.min(), y.max())]))[:, :2]
+        w, s, e, n = (float(v) for v in (*(box.min(0) - 0.01), *(box.max(0) + 0.01)))
+        inside = -180.0 <= w <= e <= 180.0 and -90.0 <= s <= n <= 90.0      # False for inf and NaN
+        got = none
+        for where in ((w, s, e, n), None) if inside else (None,):
+            try:
+                by = shift(where)
+            except (RuntimeError, TypeError, ValueError, AttributeError, IndexError):
+                continue                            # it knows none
+            got = np.where(np.isfinite(got), got, by)
+            if np.isfinite(got).all():
+                break
+        return got
+    except (RuntimeError, TypeError, ValueError, AttributeError, IndexError):
+        return none
+    finally:
+        gdal.PopErrorHandler()
+        gdal.ErrorReset()
+
+
 def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
     """Per-cell maximum of the fine DEM `path` on the grid `bounds` (xmin, ymin, xmax, ymax)
     x `shape` (ny, nx) in `dst_srs` (WKT or 'EPSG:n'), in metres (x z_to_m); NaN where the
     fine DEM has no data. Only z_to_m converts the heights: gdal.Warp would too, between two vertical
-    systems in different units (it takes a DEM without one as metres), so it is given neither. But where
-    both rasters name a vertical datum, and PROJ has the shift from the one to the other, gdal.Warp makes
-    it, and the heights are then in the unit of `dst_srs`."""
+    systems in different units (it takes a DEM without one as metres, and a band's unit before that of
+    its vertical system), so it is given neither. A shift between two vertical datums is the caller's
+    (_datum_shift)."""
     gdal, osr = _gdal()
     what = "reading the fine DEM {}".format(path)
     if not dst_srs:
@@ -236,11 +270,8 @@ def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
     own = src.GetProjection()
     own = _srs(osr, own, path) if own else None
     ny, nx = shape
-    if _shifted(osr, own, dst, bounds, z_to_m):
-        own, z_to_m = None, _height_unit(dst)
-    else:
-        dst_srs = _horizontal(dst) or dst_srs
-        own = _horizontal(own) if own else None
+    dst_srs = _horizontal(dst) or dst_srs
+    own = _horizontal(own) if own else None
     gdal.ErrorReset()
     try:
         opts = _warp_options(gdal, format="MEM", dstSRS=dst_srs, outputBounds=bounds,
@@ -258,16 +289,6 @@ def fine_max(path, bounds, shape, dst_srs, z_to_m=1.0, nodata=None):
     a[a == NODATA] = np.nan
     a[a < -1000] = np.nan
     return a * float(z_to_m or 1.0)
-
-
-def _shifted(osr, src, dst, bounds, z_to_m):
-    """Whether gdal.Warp is to shift the fine DEM's heights from the datum of `src` to that of `dst`: both
-    name one, they differ, PROJ has the shift, and src states the unit z_to_m its heights are in."""
-    from . import condition as CD
-    a, b = _datum(src), _datum(dst)
-    return (None not in (a, b) and a != b and CD._near(_height_unit(src), z_to_m) and
-            _datum_shift(osr, src, dst, 0.5 * (bounds[0] + bounds[2]),
-                         0.5 * (bounds[1] + bounds[3])) != 0.0)
 
 
 def read_lines(path):
@@ -346,12 +367,17 @@ def burn_file(dem_in, dem_out, lines, fine_path, paths=(), points=(), z_to_m=1.0
             fw = GS.open_raster(fine_path).GetProjection()
             srs = [_srs(osr, w, f) if w else None for w, f in ((wkt, dem_in), (fw, fine_path))]
             vert = [_datum(s) for s in srs]
-            if None not in vert and vert[0] != vert[1] and not _shifted(
-                    osr, srs[1], srs[0], (x0, y0 - ny * dx, x0 + nx * dx, y0), fine_z_to_m):
-                vert = ["a datum it does not name" if CD._NO_DATUM_RE.search(v) else v for v in vert]
-                warn.append("the heights of {} are above {}, those of {} above {}: they are compared as "
-                            "they are, with no shift between the two".format(
-                                dem_in, vert[0], fine_path, vert[1]))
+            r, c = np.nonzero(mask & ~keep & np.isfinite(fm))
+            if None not in vert and vert[0] != vert[1] and len(r):
+                by = _datum_shift(osr, srs[1], srs[0], x0 + (c + 0.5) * dx, y0 - (r + 0.5) * dx)
+                fm[r, c] += np.where(np.isfinite(by), by, 0.0)
+                left = int(np.isnan(by).sum())
+                if left:
+                    vert = ["a datum it does not name" if CD._NO_DATUM_RE.search(v) else v for v in vert]
+                    warn.append("the heights of {} are above {}, those of {} above {}, and PROJ has no shift "
+                                "between the two here: {} are compared as they are, with no shift between "
+                                "the two".format(dem_in, vert[0], fine_path, vert[1], "they" if left == len(r)
+                                                 else "{:,} of {:,} line cells".format(left, len(r))))
         out, st = burn(zm, fm, mask, keep, max_raise_m)
         st["fine_missing"] = int((mask & ~keep & ~np.isfinite(fm)).sum())
         stats.update(st)
