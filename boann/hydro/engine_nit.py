@@ -1180,6 +1180,8 @@ def _run(d, bk, progress, cancel, say):
         peaks = [max([abs(r[1][k]) for r in struct_rows] or [0.0])
                  for k in range(len(m.structures.rows))]
         stats["structures"] = stc.summary(m.structures, peaks, say)
+        if m.structures.warnings:
+            stats["structure_warnings"] = list(m.structures.warnings)     # run.json
     stats["profile"] = bk.profile() if hasattr(bk, "profile") else None
     if ck is not None:
         stats.update(ck.stats())
