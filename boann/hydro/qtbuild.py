@@ -49,6 +49,7 @@ CHANNEL_BUFFER = 20.0
 LINE_BUFFER = 20.0
 POINT_RADIUS = 300.0
 ROUNDED = 0.000501      # m: a cell size of a block map with 3 decimals may lie this far below its own
+OFF = ("0", "0.0", "no", "false", "off")    # a flag's off words (0.0: engine_nit._flag)
 
 EngineError = bl.EngineError
 
@@ -95,7 +96,7 @@ def options(d):
     return {"tile": tile, "kmax": max(0, min(kmax, top)),
             "tol": _num(par, "qt_tol", TOL_DEFAULT),
             "plane": _relief(par),
-            "channels": "qt_channels" in par and par["qt_channels"] not in ("0", 0, "false"),
+            "channels": str(par.get("qt_channels", "0")).strip().lower() not in OFF,
             "channel_km2": _num(par, "qt_channel_km2", CHANNEL_KM2),
             "channel_buffer": _num(par, "qt_channel_buffer", CHANNEL_BUFFER),
             "line_buffer": _num(par, "qt_line_buffer", LINE_BUFFER),

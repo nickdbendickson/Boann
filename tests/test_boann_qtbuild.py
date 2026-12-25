@@ -255,6 +255,49 @@ def test_boann_qtbuild_block_map_reads_back_at_any_cell_size():
         shutil.rmtree(d0, ignore_errors=True)
 
 
+def test_boann_qtbuild_flags_off_words():
+    """qt_channels and qt_dryskip are off for the words a NIT flag is: 0.0 (what a TOML case's 0
+    was written as up to 16.0.1), no, off, False. 0.0 turned the channel rule on and left the
+    dry-tile skip on."""
+    _need_cpu_build()
+    from boann.hydro import engine_accq
+    from boann.hydro import engine_fvq
+    z = np.zeros((32, 32))
+    for w in ("0", "0.0", "no", "off", "False", "false"):
+        if qtbuild.options(_deck_obj(z, par={"qt_channels": w}))["channels"]:
+            raise AssertionError("qt_channels {} is on".format(w))
+    for w in (True, "1", "yes"):
+        if not qtbuild.options(_deck_obj(z, par={"qt_channels": w}))["channels"]:
+            raise AssertionError("qt_channels {} is off".format(w))
+    if qtbuild.options(_deck_obj(z))["channels"]:
+        raise AssertionError("qt_channels is on without the word")
+    for name, eng in (("fvq", engine_fvq), ("accq", engine_accq)):
+        seen = []
+        was = eng.Engine._skip_setup
+
+        def setup(self, *a, **k):
+            was(self, *a, **k)
+            seen.append(int(self.p.skip))
+        d = tempfile.mkdtemp(prefix="qtoff_")
+        eng.Engine._skip_setup = setup
+        try:
+            p = os.path.join(d, "case.par")
+            cli.main(["boann", "convert", _toml_case(d, ['kind = "quadtree"']), "-o", p])
+            with open(p) as f:
+                text = f.read().replace("300.0", "5.0")
+            for w in ("", "qt_dryskip 1\n", "qt_dryskip 0\n", "qt_dryskip 0.0\n"):
+                with open(p, "w") as f:
+                    f.write(text + w)
+                if cli.main(["boann", "run", p, "--solver", name, "--quiet", "--backend",
+                             "cpu"]) != 0:
+                    raise AssertionError("{} {!r}: the run failed".format(name, w))
+        finally:
+            eng.Engine._skip_setup = was
+            shutil.rmtree(d, ignore_errors=True)
+        if seen != [1, 1, 0, 0]:
+            raise AssertionError("{}: dry-tile skip for none, 1, 0, 0.0: {}".format(name, seen))
+
+
 def test_boann_qtbuild_block_map_never_over_the_decks_own_file():
     """An edited block map given back under the name the run writes its own to (by default
     <resroot>_blocks, or block_map): the file stays as the user left it, run.json holds its hash,
