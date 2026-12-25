@@ -151,9 +151,10 @@ def _num(d, k, default=None, what="reservoir"):
 
 class Storage:
     """Volume <-> level of the pool, piecewise linear in a stage-storage table (extrapolated
-    above the top at the top's surface area)."""
+    above the top at the top's surface area). given: the reservoir file's word for the pool."""
 
-    def __init__(self, levels, volumes):
+    def __init__(self, levels, volumes, given="storage"):
+        self.given = given
         self.z = np.asarray(levels, np.float64)
         self.v = np.asarray(volumes, np.float64)
         if self.z.size < 2:
@@ -183,13 +184,13 @@ def storage_from(spec, base):
         if np.any(a[:, 1] < 0.0):
             raise ReservoirError("area: a negative area")
         vol = np.concatenate([[0.0], np.cumsum(0.5 * (a[1:, 1] + a[:-1, 1]) * np.diff(a[:, 0]))])
-        return Storage(a[:, 0], vol)
+        return Storage(a[:, 0], vol, "area")
     if "area_m2" in spec:
         A = _num(spec, "area_m2")
         fl = _num(spec, "floor")
         if fl is None or not A or A <= 0.0:
             raise ReservoirError("area_m2 needs a positive area and a floor level")
-        return Storage([fl, fl + 1.0], [0.0, A])
+        return Storage([fl, fl + 1.0], [0.0, A], "area_m2")
     raise ReservoirError("the reservoir needs storage, area, or area_m2 + floor")
 
 
@@ -619,6 +620,14 @@ class Reservoir:
                     "run out too, and an empty pool lets out only its inflow, so the end of the outflow is "
                     "approximate. Give the volumes below {:g} m as they fall, to 0 m3 at the pool's floor".format(
                         v, low, z, opening, z, came, v, z)]
+        if self.storage.given != "storage":     # empty at its first level, whatever the areas: no volume to ask for
+            flat = self.storage.given == "area_m2"
+            return ["the reservoir's {} level {:g} m, so its storage table holds no water below that, and {} still "
+                    "flows there. {}From then on the outflow is no more than the inflow. Only if the pool does hold "
+                    "water below {:g} m is the end of the outflow wrong: then give {}".format(
+                        "floor is at" if flat else "areas (m2) start at", z, opening, came, z,
+                        "its true floor, or in place of area_m2 and floor an area table (level, m2)" if flat else
+                        "its areas (m2) further down, to its floor")]
         return ["the reservoir's storage table stops at level {:g} m ({:g} m3), and {} still flows there. {}Boann "
                 "holds the pool at that level{}, and an empty pool lets out only its inflow, so the end of "
                 "the outflow is approximate. Give the table down to {}".format(

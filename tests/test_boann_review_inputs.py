@@ -8,7 +8,8 @@
 - `boann ensemble` ran its members up to the first whose drawn value no run takes, then stopped with
   no maps (ensemble.py);
 - `boann ensemble` with nscale turned a Manning grid's no-data cells into an n unless the grid's
-  no-data value was -9999 (ensemble.py)."""
+  no-data value was -9999 (ensemble.py);
+- on NIT `boann ensemble` left qscale out without a word where the .bci began with a byte-order mark."""
 import filecmp
 import json
 import os
@@ -17,7 +18,7 @@ import tempfile
 
 import numpy as np
 
-from boann.hydro import cli, deckwords, engine as mfe, engine_nit, ensemble, fvdeck, losses, tomldeck
+from boann.hydro import cli, deckio, deckwords, engine as mfe, engine_nit, ensemble, fvdeck, losses, tomldeck
 from boann.hydro.cases import valley_deck, write_asc
 from boann.hydro.deckio import read_par
 from common import need_cpu_build
@@ -138,6 +139,17 @@ def test_boann_review_the_storage_table_warning_says_what_the_table_holds():
     # the table reaches the breach bottom, and it is the spillway that flows on
     w = said([[100, 0], [110, 1e6]], spillway=[[90, 0], [98, 20], [110, 50]])
     assert "the spillway still flows there" in w and "breach" not in w, w
+
+
+def test_boann_review_the_warning_of_a_pool_given_by_area_asks_for_no_volume():
+    # a pool given by areas is empty at its first level; a row of 0 further down would add water to it
+    for given, says in (({"area": [[102, 5000], [108, 15000]]}, "areas (m2) start at level 102 m"),
+                        ({"area_m2": 8000.0, "floor": 102.0}, "floor is at level 102 m")):
+        r = _res(start_level=107.0, **given)
+        r.route(4 * 3600.0)
+        w, = r.warnings()
+        assert says in w and "the breach (bottom 100 m) still flows there" in w, w
+        assert "m3" not in w and "Give the table" not in w and "Only if the pool does hold water below" in w, w
 
 
 TOML = """[domain]
@@ -427,6 +439,175 @@ def test_boann_review_an_ensemble_stops_before_its_first_run_on_a_value_no_run_t
         with open(os.path.join(tmp, "case", "dam.reservoir.json"), "w") as f:
             json.dump(spec, f)
         stops(dam, "res_start_level 304", "305 or more", "50000 m3", vary=["res_start_level=310,304"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _stopped(case, out, *says, **kw):
+    """The words an ensemble of this case stops with, before any run."""
+    got, ran = _ensemble(case, out_dir=out, **kw)
+    assert isinstance(got, str) and got.startswith("EnsembleError") and not ran, (ran, got)
+    assert all(s in got for s in says), (says, got)
+    return got
+
+
+def test_boann_review_qscale_scales_a_bci_with_a_byte_order_mark():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _deck(os.path.join(tmp, "case"), _slope(16, 24), rain=RAIN, sim=600,
+                     extra=["bcifile run.bci", "bdyfile run.bdy"])
+        with open(os.path.join(tmp, "case", "run.bdy"), "w") as f:
+            f.write("inflow\nin\n2 seconds\n0.5 0\n0.5 600\n")
+        with open(case) as f:
+            deck = f.read()
+        with open(case, "w") as f:
+            f.write(deck.replace("rainfall run.rain\n", ""))
+        flow = {}
+        for mark in ("", "\ufeff"):
+            with open(os.path.join(tmp, "case", "run.bci"), "w", encoding="utf-8") as f:
+                f.write(mark + "P 25 85 QVAR in\n")
+            out = os.path.join(tmp, "ens" + str(len(mark)))
+            js, _ran = _ensemble(case, out_dir=out, vary=["qscale=0.5,2"], solver="nit")
+            assert not isinstance(js, str), js
+            for m in js["members"]:
+                res = os.path.join(out, m["name"], "results", "run.")
+                with open(res + "max", "rb") as f:
+                    flow[mark, m["name"]] = f.read()
+        same = [flow["", n] == flow["\ufeff", n] for n in ("m001_qscale0.5", "m002_qscale2")]
+        assert same == [True, True], "with the mark qscale gave another flood: {}".format(same)
+        # a .bci with no inflow to scale
+        with open(os.path.join(tmp, "case", "run.bci"), "w") as f:
+            f.write("E -1e9 1e9 HFIX 101\n")
+        _stopped(case, os.path.join(tmp, "none"), "qscale 0.5 scales nothing", "run.bci",
+                 vary=["qscale=0.5,2"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_an_ensemble_of_a_case_that_cannot_run_says_so():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        out = os.path.join(tmp, "width", "cn")              # keys in a folder's name are no blame
+        n = [0]
+
+        def deck(*extra):
+            n[0] += 1
+            return _deck(os.path.join(tmp, "c{}".format(n[0])), _slope(16, 24), rain=RAIN, sim=600, free="E",
+                         extra=list(extra) + ["z_units metres", "xy_units metres"])
+
+        def case_fault(case, *says, **kw):
+            got = _stopped(case, out, "the case itself cannot run: ", *says, **kw)
+            assert "values a run takes" not in got and "members cannot run" not in got, got
+
+        def value_fault(case, *says, **kw):
+            assert "the case itself" not in _stopped(case, out, "values a run takes", *says, **kw)
+        dam = _case(tmp, {"width": 30.0, "hours": 0.5})
+        spec = os.path.join(tmp, "case", "dam.reservoir.json")
+        with open(spec) as f:
+            js = json.load(f)
+        with open(spec, "w") as f:
+            json.dump({k: v for k, v in js.items() if k != "crest"}, f)
+        case_fault(dam, "crest (top of dam) is needed", vary=["res_width=10,20", "res_hours=0.5,1",
+                                                              "res_start_level=309,310"])
+        case_fault(deck("manningfile gone.asc"), "gone.asc", vary=["cfl=0.5,0.6"])
+        case_fault(deck("losses scs"), "needs cn or cnfile", vary=["fpfric=0.03,0.04"])
+        case_fault(deck("breaklinefile gone.txt"), "gone.txt", vary=["fpfric=0.03"], solver="fv")
+        case_fault(deck("losses scs", "cn 80"), "rainfall", vary=["cn=70,80,103"], solver="subfv")
+        # what the members change is still named, one member or all, a file's name too
+        value_fault(deck("losses scs"), "Give cn only", vary=["cn=103"])
+        value_fault(deck("losses scs", "cn 80"), "Give cn only", "2 of 2", vary=["cn=103,104"])
+        value_fault(deck("losses scs", "cn 103"), "Give cn only", vary=["cn=104,105"])
+        value_fault(deck(), "Give manningfile only", vary=["manningfile=gone.asc,lost.asc", "cfl=0.5,0.6"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_an_ensemble_stops_on_a_wrong_precision_before_its_first_run():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _deck(os.path.join(tmp, "case"), _slope(16, 24), rain=RAIN, sim=600)
+        out = os.path.join(tmp, "ens")
+        for solver in ("acc", "fv", "nit"):
+            _stopped(case, out, "m003_precisionquad", "Give precision only", "single or double",
+                     vary=["precision=single,double,quad"], solver=solver)
+        got, ran = _ensemble(case, out_dir=out, vary=["precision=single,double"], solver="fv")
+        assert len(ran) == 2 and not isinstance(got, str), got
+        # --precision goes before the deck's word, which no run then reads
+        got, ran = _ensemble(case, out_dir=out, vary=["precision=single,quad"], solver="fv", precision="double")
+        assert len(ran) == 2 and not isinstance(got, str), got
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_an_ensemble_member_starts_from_an_earlier_ones_result():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _deck(os.path.join(tmp, "case"), _slope(16, 24), rain=RAIN, sim=600,
+                     extra=["losses scs", "cn 90"])
+        out, mem = os.path.join(tmp, "ens"), os.path.join(tmp, "m.csv")
+        first = os.path.join(out, "spin", "results", "run.max")
+        write_asc(os.path.join(tmp, "case", "zero.asc"), np.zeros((16, 24)), 0.0, 0.0, 10.0, fmt="%.3f")
+
+        def members(cn, start=first):
+            with open(mem, "w") as f:
+                f.write("name,sim_time,startfile,cn\nspin,600,zero.asc,90\nwet,600,{},{}\n".format(start, cn))
+        rel = os.path.relpath(first, os.path.join(tmp, "case"))
+        for solver in ("acc", "nit"):
+            was = None
+            for start in (first, rel):                      # the second time over the first one's results
+                members(90, start)
+                js, ran = _ensemble(case, out_dir=out, members_csv=mem, solver=solver)
+                assert ran == ["spin", "wet"] and not isinstance(js, str), (ran, js)
+                assert js["members_used"] == 2
+                with open(os.path.join(out, "wet", "results", "run.max"), "rb") as f:
+                    got = f.read()
+                assert got == (was or got), "the same command gave another result"
+                was = got
+            alone = os.path.join(tmp, "alone" + solver)     # the same start, given as any other file
+            shutil.copyfile(first, os.path.join(tmp, "case", "spun.asc"))
+            _ensemble(case, out_dir=alone, vary=["startfile=spun.asc"], solver=solver)
+            with open(os.path.join(alone, "m001_startfilespun.asc", "results", "run.max"), "rb") as f:
+                assert f.read() == was
+            shutil.rmtree(out)
+        # what else such a member's deck holds is judged before the first run; a file no member writes too
+        members(103)
+        _stopped(case, out, "member wet (cn 103)", "Give cn only", members_csv=mem)
+        members(90, os.path.join(out, "other", "results", "run.max"))
+        _stopped(case, out, "member wet (startfile ", "Give startfile only", members_csv=mem)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_review_an_ensemble_says_that_it_checks_the_decks():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        case = _deck(os.path.join(tmp, "case"), _slope(16, 24), rain=RAIN, sim=60,
+                     extra=["manningfile n.asc"])
+        write_asc(os.path.join(tmp, "case", "n.asc"), np.full((16, 24), 0.05), 0.0, 0.0, 10.0, fmt="%.3f")
+        said, read = [], []
+        real, parse = cli.run, deckio._parse_asc
+
+        def reads(path, shape):
+            read.append(os.path.basename(path))
+            return parse(path, shape)
+
+        def stop(*_a, **_k):
+            raise RuntimeError("the first member runs")
+        cli.run, deckio._parse_asc = stop, reads
+        try:
+            ensemble.run(case, vary=["cfl=0.4,0.5,0.6"], backend="cpu", out_dir=os.path.join(tmp, "ens"), log=said.append)
+        except RuntimeError as e:
+            assert "the first member runs" in str(e), e
+        finally:
+            cli.run, deckio._parse_asc = real, parse
+        assert said == ["checking the decks of 3 member(s) before the first run", "member 1/3: m001_cfl0.4"], said
+        assert sorted(read) == ["n.asc", "run.dem.asc"], "each grid is read once: {}".format(read)
+        assert deckio._KEPT is None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
