@@ -1109,3 +1109,253 @@ def test_nit_dam_break_peaks_do_not_depend_on_the_snapshots():
             assert np.abs(fine - want).max() < 0.4, (want, fine)
     finally:
         shutil.rmtree(d, True)
+
+
+def _bci_deck(folder, bci):
+    """A 32 x 32 plane, 2 m pixels, with an inflow, a tide and nothing else set."""
+    z = 10.0 - 0.01 * np.arange(32)[None, :] + np.zeros((32, 32))
+    return _deck(folder, z, 2.0, 300.0, bci=bci, extra=("subgrid 4",),
+                 bdy="x\nin\n2 seconds\n1.0 0\n1.0 1e5\ntide\n2 seconds\n9.9 0\n9.9 1e5\n")
+
+
+def test_nit_refuses_a_boundary_line_it_would_not_run():
+    """A .bci line NIT did not know was left out without a word: with QFIX, or HVR for HVAR, the flood
+    ran with no inflow at all. It is refused with its file and line, as ACC refuses it."""
+    _need_cpu_build()
+    en = _mods()[0]
+    good = "P 3 33 QVAR in\n"
+    d = tempfile.mkdtemp(prefix="nit_bci_")
+    try:
+        for k, (line, words) in enumerate((
+                ("P 3 33 QFIX 5", "QFIX is not supported"),
+                ("P 3 33 QVR in", "unknown boundary kind 'QVR'"),
+                ("P 3 33 QVAR", "QVAR needs one series name"),
+                ("P 3 33 QVAR inn", "series 'inn' is not in the .bdy"),
+                ("P 3 33", "a point line is"),
+                ("P 3 33 FREE", "FREE is an edge kind"),
+                ("P x 33 HFIX 9", "is not two numbers"),
+                ("E 0 64 HVR tide", "unknown boundary kind 'HVR'"),
+                ("E 0 64 HFIX", "HFIX needs one level"),
+                ("E 0 64 HFIX nan", "HFIX level is not finite"),
+                ("E 0 64 HVAR", "HVAR needs one series name"),
+                ("E 0 64 QVAR in", "a QVAR edge is not supported"),
+                ("E FREE", "an edge line is"),
+                ("EAST 0 64 FREE", "is not an edge"))):
+            for at, bci in ((1, line + "\n" + good), (3, good + "# the tide\n" + line + "\n")):
+                par = _bci_deck(os.path.join(d, "{}_{}".format(k, at)), bci)
+                try:
+                    s = _run(par)
+                except en.EngineError as e:
+                    assert words in str(e) and "run.bci line {}:".format(at) in str(e), (line, str(e))
+                else:
+                    raise AssertionError("{!r} ran, with {:.0f} m3 in".format(
+                        line, s["injected_m3"]))
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_runs_every_boundary_line_it_knows():
+    """What NIT could run before it still runs: comments, blank lines, small letters, words after the
+    value (named in a note, for NIT does not read them). A byte-order mark hid the first line: the
+    inflow was lost."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="nit_bcok_")
+    try:
+        plain = "P 3 33 QVAR in\nP 61 5 HFIX 9.7\nW 0 20 HVAR tide\nE 0 64 FREE\n"
+        a = _run(_bci_deck(os.path.join(d, "a"), plain))
+        assert abs(a["injected_m3"]) > 100.0 and not a["notes"], (a["injected_m3"], a["notes"])
+        b = _run(_bci_deck(os.path.join(d, "b"), "# boundaries\n\np 3 33 qvar in # the river\n#P 9 9 QFIX 1\n"
+                           "P 61 5 hfix 9.7 m\nw 0 20 HVAR tide\nE 0 64 free 0.01\n"))
+        par = _bci_deck(os.path.join(d, "c"), plain)
+        bci = os.path.join(d, "c", "run.bci")
+        text = open(bci, "rb").read()
+        open(bci, "wb").write(b"\xef\xbb\xbf" + text)
+        c = _run(par)
+        for s in (b, c):
+            for k in ("injected_m3", "outflow_m3", "final_volume_m3", "steps"):
+                assert s[k] == a[k], (k, s[k], a[k])
+        assert [n.split("run.bci ")[1].split(":")[0] for n in b["notes"]] == ["line 5", "line 7"], b["notes"]
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_mean_bed_leaves_out_what_lies_outside_the_grid():
+    """No-data and padding pixels are 1000 m walls in the tables; the mean bed the slope rule reads
+    counted them, so a flat bed at 100 m with one padded column in four had its mean at 350 m."""
+    _need_cpu_build()
+    en, nb, _nr, _nt = _mods()
+    d = tempfile.mkdtemp(prefix="nit_mean_")
+    try:
+        z = np.full((9, 11), 100.0)              # the last coarse column has 1 of 4 padded, the last
+        z[0, 0] = -9999.0                        # row 3; one pixel of the first cell is no-data
+        for prec in (None, "f32"):
+            m = en.Model(en.Deck(_deck(d, z, 2.0, 60.0, extra=("subgrid 4",))),
+                         nb.make_backend("cpu", precision=prec))
+            assert np.abs(m.t.zmean - 100.0).max() < 1e-9, m.t.zmean
+            assert np.abs(m.a["zb"][1::2] - 100.0).max() < 1e-5, m.a["zb"][1::2]
+        z = 10.0 + _bumpy(8, 8)                  # a grid all inside: the plain mean, bit for bit
+        t = en.Model(en.Deck(_deck(d, z, 2.0, 60.0, extra=("subgrid 4",))),
+                     nb.make_backend("cpu")).t
+        assert np.array_equal(t.zmean, t.s.mean(axis=-1)) and t.wall == np.inf
+    finally:
+        shutil.rmtree(d, True)
+
+
+def _run_small(par, **kw):
+    with _Env(DAMSAFETY_MF_OPENMP="0"):                 # a grid this small runs faster on one core
+        return _run(par, **kw)
+
+
+def _end_state(folder, z, sim, precision=None, **kw):
+    """The stats, and each coarse cell's level and volume just before the end (from a restart file)."""
+    extra = ("subgrid 4", "restartint {:g}".format(0.9 * sim)) + tuple(kw.pop("extra", ()))
+    s = _run_small(_deck(folder, z, 2.0, sim, extra=extra, **kw), precision=precision)
+    with np.load(os.path.join(folder, "results", "run.restart.npz")) as ck:
+        shape = (-(-z.shape[0] // 4), -(-z.shape[1] // 4))
+        return s, ck["a__eta"].astype(float).reshape(shape), ck["a__V"].astype(float).reshape(shape)
+
+
+def _channels():
+    """(bed, deck words) of two sloping channels with a steady inflow, one coarse cell wide and half a
+    coarse cell wide, no-data beside them."""
+    z = np.full((80, 12), -9999.0)
+    z[:, :4] = z[:, 8:10] = 20.0 - 0.02 * np.arange(80)[:, None]
+    bci = "S -1e9 1e9 FREE\n" + "".join("P {} 159 QVAR in\n".format(x) for x in (1, 3, 5, 7, 17, 19))
+    return z, dict(bci=bci, bdy="x\nin\n2 seconds\n0.3 0\n0.3 1e5\n", n=0.05, massint=300.0)
+
+
+def test_nit_water_runs_the_same_past_a_no_data_hole():
+    """A hole of no-data in one coarse cell that no face sees and that leaves the cell's mean bed alone
+    changes nothing about steady flow. Its walls in the mean bed took the slope rule's drop off the
+    face above the cell, and the water stood 17 mm lower there."""
+    _need_cpu_build()
+    z, flow = _channels()
+    hole = z.copy()
+    hole[41:43, 1] = -9999.0                            # rows 40..43 are the cell's: its middle two
+    d = tempfile.mkdtemp(prefix="nit_hole_")
+    try:
+        for k, (extra, prec, tol) in enumerate((((), None, 1e-6), ((), "f32", 2e-4),
+                                                (("nitfloor 1",), None, 1e-6),
+                                                (("nitslopegate 0.002 0.02",), None, 1e-6))):
+            f = os.path.join(d, str(k))
+            s, eta, V = _end_state(f + "a", z, 1500.0, prec, extra=extra, **flow)
+            _s, holed, _V = _end_state(f + "b", hole, 1500.0, prec, extra=extra, **flow)
+            assert V[:, 0].min() > 0.2 * 64.0 and s["outflow_m3"] > 100.0, (extra, V[:, 0])
+            off = np.abs(holed[:, 0] - eta[:, 0])
+            assert off.max() < tol, (extra, prec, off.argmax(), off.max())
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_a_channel_half_a_cell_wide_runs_at_its_own_level():
+    """A channel half a coarse cell wide has half the ground, half the water and half of each face, so
+    it runs at the level of one a whole cell wide. `nitfloor` took the walls beside it for sills and
+    its water for half as deep, and lost its drop."""
+    _need_cpu_build()
+    z, flow = _channels()
+    d = tempfile.mkdtemp(prefix="nit_half_")
+    try:
+        for k, (extra, prec, tol) in enumerate((((), None, 1e-6), (("nitfloor 1",), None, 1e-6),
+                                                (("nitfloor 1",), "f32", 2e-4))):
+            _s, eta, _V = _end_state(os.path.join(d, str(k)), z, 1500.0, prec, extra=extra, **flow)
+            off = np.abs(eta[:, 2] - eta[:, 0])
+            assert off.max() < tol, (extra, prec, off.argmax(), off.max())
+    finally:
+        shutil.rmtree(d, True)
+
+
+def _ragged(ny=26, nx=31, seed=9):
+    """A bumpy DEM whose edge runs slantwise across the coarse cells, with a hole in it, and whose size
+    is no whole number of them: the bed, and which pixels are valid."""
+    z = 5.0 + _bumpy(ny, nx, seed=seed, amp=0.4)
+    jj, ii = np.mgrid[0:ny, 0:nx]
+    valid = (ii > 0.45 * jj - 2.0) & ~((abs(jj - 13) < 3) & (abs(ii - 20) < 2))
+    return np.where(valid, z, -9999.0), valid
+
+
+def test_nit_rain_falls_on_the_ground_inside_the_dem_only():
+    """A coarse cell partly outside the DEM (its edge, a hole, the padding to whole cells) took rain on
+    its full area, up to r x r times too much. The rain booked, the rain on the ground and the rain
+    that fell on the DEM's pixels are one volume, in the stats, the .mass file and the depths."""
+    _need_cpu_build()
+    z, valid = _ragged()
+    fell = 0.036 / 3600.0 * 1800.0 * valid.sum() * 4.0          # 36 mm/h for half an hour, 2 m pixels
+    d = tempfile.mkdtemp(prefix="nit_edge_")
+    try:
+        for r in (1, 2, 4, 7):
+            for prec, tol in ((None, 1e-9), ("f32", 2e-5)):
+                f = os.path.join(d, "{}{}".format(r, prec))
+                s = _run_small(_deck(f, z, 2.0, 1800.0, rain="x\n2 seconds\n36 0\n36 3600\n",
+                                     extra=("subgrid {}".format(r), "saveint 1800")), precision=prec)
+                for k in ("rain_m3", "injected_m3", "final_volume_m3"):
+                    assert abs(s[k] / fell - 1.0) < tol, (r, prec, k, s[k], fell)
+                assert abs(s["mass_error_m3"]) < tol * fell, (r, prec, s["mass_error_m3"])
+                log = np.loadtxt(os.path.join(f, "results", "run.mass"), skiprows=1)
+                h = _read_asc(os.path.join(f, "results", "run-0001.wd"))
+                assert abs(log[-1, 11] / fell - 1.0) < 1e-5 + tol, (r, prec, log[-1, 11], fell)
+                assert np.array_equal(np.isfinite(h), valid)
+                assert abs(np.nansum(h) * 4.0 / fell - 1.0) < 5e-3, (r, prec, np.nansum(h) * 4.0, fell)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_losses_and_melt_count_the_ground_inside_the_dem_only():
+    """The same with losses and snowmelt: gross rain, melt, loss and what is left on the ground are all
+    those of the DEM's pixels, and the loss is what the .infil raster says soaked in."""
+    _need_cpu_build()
+    z, valid = _ragged()
+    area = valid.sum() * 4.0
+    fell = 0.036 / 3600.0 * 1800.0 * area
+    d = tempfile.mkdtemp(prefix="nit_edgeloss_")
+    try:
+        for k, extra in enumerate((("losses scs", "cn 80"),
+                                   ("losses greenampt", "ga_ks 5", "ga_psi 100", "ga_dtheta 0.2", "runon"),
+                                   ("losses scs", "cn 80", "snowmelt melt.txt", "swe 1"))):
+            for prec, tol in ((None, 1e-9), ("f32", 2e-5)):
+                f = os.path.join(d, "{}{}".format(k, prec))
+                os.makedirs(f)
+                open(os.path.join(f, "melt.txt"), "w").write("x\n2 seconds\n4 0\n4 3600\n")
+                s = _run_small(_deck(f, z, 2.0, 1800.0, rain="x\n2 seconds\n36 0\n36 3600\n",
+                                     extra=("subgrid 4",) + extra), precision=prec)
+                melt = s.get("melt_m3", 0.0)
+                assert (melt > 0.0) == (k == 2) and abs(melt - (k == 2) * 0.001 * area) < 1e-5 * fell, melt
+                assert abs(s["rain_gross_m3"] / (fell + melt) - 1.0) < 1e-6, (k, prec, s["rain_gross_m3"], fell)
+                soaked = np.nansum(_read_asc(os.path.join(f, "results", "run.infil"))) * 4.0
+                assert 0.1 * fell < s["loss_m3"] and abs(soaked - s["loss_m3"]) < 1e-4 * area, (
+                    k, prec, soaked, s["loss_m3"])
+                left = s["rain_gross_m3"] - s["loss_m3"]
+                assert abs(s["final_volume_m3"] - left) < 1e-6 * fell + tol * fell, (
+                    k, prec, s["final_volume_m3"], left)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_kernel_equals_the_float64_reference_on_a_ragged_edge():
+    """The rain, the limiter and the mean bed of cells partly outside the grid: the same in the compiled
+    kernel as in the float64 reference, step for step, with a FREE edge that drains thin sheets."""
+    _need_cpu_build()
+    en, nb, nr, _nt = _mods()
+    z, valid = _ragged()
+    z = np.where(valid, z - 0.05 * np.arange(z.shape[1])[None, :], z)
+    d = tempfile.mkdtemp(prefix="nit_edgeref_")
+    try:
+        for k, extra in enumerate(((), ("nitfloor 1",), ("facerule subedge",))):
+            deck = en.Deck(_deck(os.path.join(d, str(k)), z, 2.0, 900.0, bci="E -1e9 1e9 FREE\n",
+                                 rain="x\n3 seconds\n90 0\n90 300\n0 400\n", extra=("subgrid 4",) + extra))
+            with _Env(DAMSAFETY_MF_OPENMP="0"):
+                m = en.Model(deck, nb.make_backend("cpu"))
+            ref = nr.Model(m.t, m.ok, m.ncell, series=deck.series, ekind=m.ekind, elev=m.elev,
+                           rain=deck.series[deck.rain_index], face_rule=deck.rule, cfl=deck.cfl,
+                           dt_max=deck.dt_max, depth_floor=deck.depth_floor)
+            t, vin = 0.0, 0.0
+            for _ in range(250):
+                out = m.batch(t, 900.0, 1)
+                _ref_step(ref, m, nb.C)
+                t, vin = out["t"], vin + out["vrain"]
+            eta = m.a["eta"].reshape(m.nyc, m.nxc)
+            assert ref.vol_out > 1.0 and np.abs(eta - ref.eta).max() < 1e-10, (extra, ref.vol_out,
+                                                                                np.abs(eta - ref.eta).max())
+            assert abs(vin - ref.vol_rain) < 1e-9 * vin, (extra, vin, ref.vol_rain)
+            assert abs(vin / (0.09 / 3600.0 * 350.0 * valid.sum() * 4.0) - 1.0) < 1e-9, (extra, vin)
+    finally:
+        shutil.rmtree(d, True)
