@@ -1181,7 +1181,7 @@ def test_nit_runs_every_boundary_line_it_knows():
 
 def test_nit_closed_edges_and_other_comment_marks():
     """An edge line may say CLOSED: a wall, on cells an earlier line opened too, as in the other solvers.
-    The marks other programs start a comment with are passed over, as up to 16.0.1. Both stopped the
+    The marks other programs start a comment with are passed over, as up to 16.1.0. Both stopped the
     run."""
     _need_cpu_build()
     en = _mods()[0]

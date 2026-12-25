@@ -59,7 +59,7 @@ from . import qtmesh
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC on a quadtree (local inertial, block quadtree)"
-VERSION = "1.4.1"     # 1.4.1 (Boann 14.14.1): reports runon_subgrid: how many coarse leaves run run-on over ground that is not uniform, where the one-level-per-leaf pour can soak MORE than the uniform grid and leave the result shallow (post_run warns); no computed result moves. 1.4.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 1.3.0 (Boann 13.8.0): rainfall losses. 1.2.0 (Boann 13.7.0): dry-tile skip. 1.1.0 (Boann 13.6.0): in-terrain breach. 1.0.0 (Boann 13.0.0): friction on the new discharge (as ACC). 0.2.0 (Boann 12.4.0): culvert links and bridges. 0.1.0 (Boann 12.3.0): first quadtree ACC (CPU, Metal, OpenCL)
+VERSION = "1.5.0"     # 1.5.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 1.4.1 (Boann 14.14.1): reports runon_subgrid: how many coarse leaves run run-on over ground that is not uniform, where the one-level-per-leaf pour can soak MORE than the uniform grid and leave the result shallow (post_run warns); no computed result moves. 1.4.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 1.3.0 (Boann 13.8.0): rainfall losses. 1.2.0 (Boann 13.7.0): dry-tile skip. 1.1.0 (Boann 13.6.0): in-terrain breach. 1.0.0 (Boann 13.0.0): friction on the new discharge (as ACC). 0.2.0 (Boann 12.4.0): culvert links and bridges. 0.1.0 (Boann 12.3.0): first quadtree ACC (CPU, Metal, OpenCL)
 
 G, H_DRY, H_VEL, H_MAX = e9.G, e9.H_DRY, e9.H_VEL, e9.H_MAX
 NODATA = e9.NODATA

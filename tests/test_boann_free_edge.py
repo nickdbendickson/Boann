@@ -149,7 +149,7 @@ def test_boann_free_edge_keeps_volume_on_a_valley_with_four_free_edges():
 
 
 # -- a side that is FREE on some of its cells only -----------------------------------------------
-# The .bci line names the cells; the rest of the side is a wall. Up to 16.0.1 one FREE cell opened
+# The .bci line names the cells; the rest of the side is a wall. Up to 16.1.0 one FREE cell opened
 # the whole side on every solver of the FV family: 10 FREE cells of 64 drained all 64.
 
 def _part_runs():

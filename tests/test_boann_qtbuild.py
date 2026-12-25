@@ -219,7 +219,7 @@ def test_boann_qtbuild_run_on_a_given_block_map():
 
 def test_boann_qtbuild_block_map_reads_back_at_any_cell_size():
     """The levels of a block map come back from its own file on cells that are no round number, and
-    from one written with 3 decimals, as all were up to 16.0.1, also under a qt_coarsest typed
+    from one written with 3 decimals, as all were up to 16.1.0, also under a qt_coarsest typed
     that way. 13.333 on 10/3 m cells was read as the level below 13.3333: finer cells
     than asked for, silently. A round cell size is still written with 3 decimals."""
     d0 = tempfile.mkdtemp(prefix="qtdx_")
@@ -257,7 +257,7 @@ def test_boann_qtbuild_block_map_reads_back_at_any_cell_size():
 
 def test_boann_qtbuild_flags_off_words():
     """qt_channels and qt_dryskip are off for the words a NIT flag is: 0.0 (what a TOML case's 0
-    was written as up to 16.0.1), no, off, False. 0.0 turned the channel rule on and left the
+    was written as up to 16.1.0), no, off, False. 0.0 turned the channel rule on and left the
     dry-tile skip on."""
     _need_cpu_build()
     from boann.hydro import engine_accq

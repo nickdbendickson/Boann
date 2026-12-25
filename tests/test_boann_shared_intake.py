@@ -1,6 +1,6 @@
 """Several culverts or pumps on one intake cell (kernels: a9_share, nit_share, mf_culvert_share).
 
-Each link's draw is capped on its own (culvert_drawcap of its patch's water). Up to 16.0.1 nothing
+Each link's draw is capped on its own (culvert_drawcap of its patch's water). Up to 16.1.0 nothing
 capped them together, so links sharing a cell delivered more than it held: ACC booked the made-up
 water as inflow, so its mass check stayed clean, or lost the whole pool to NaN (0 / 0 in the
 limiter); NIT stopped as unstable; the FV solvers made water and called it clipped volume.

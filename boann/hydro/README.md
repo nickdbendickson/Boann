@@ -21,7 +21,7 @@ set, `.bed` and `.pool`.
 
 A `.bci` edge line opens the edge cells whose centres it covers and no others; the rest of the side
 is a wall. (FV1, FV2, DG2, the quadtree FV1 and sub-grid FV opened a whole side for one FREE cell up
-to 16.0.1.) The quadtree keeps the cells at the ends of an opening fine; sub-grid FV closes the
+to 16.1.0.) The quadtree keeps the cells at the ends of an opening fine; sub-grid FV closes the
 others' share of a coarse edge face; NIT goes by the centres of its coarse cells. A line may say
 `CLOSED`, a wall: it takes its cells back from the lines before it. A comment line starts with `#`
 (NIT also passes over lines that start with `;`, `//`, `!` or `*`).
@@ -793,7 +793,7 @@ barrel); coupling after Fernandez-Pato, Caviedes-Voullieme & Garcia-Navarro (202
   shared patch cells number, however many links there are. What is left: at a flood front on a dry
   bed FV1, FV2 and the quadtree FV1 can take more through a cell's own faces than it holds, links or
   not; the clip fills that, and the stats report it as clipped volume (FV1, the quadtree FV1).
-  Up to 16.0.1 the links could deliver water no cell gave: ACC booked it as inflow or lost the pool
+  Up to 16.1.0 the links could deliver water no cell gave: ACC booked it as inflow or lost the pool
   to NaN, NIT stopped as unstable, the FV solvers reported it as clipped volume.
 - **Levels one rise out.** Read on the patches themselves the levels include the drawdown at the
   inlet and the mound at the outlet, which the HDS-5 entrance and exit losses already count:
