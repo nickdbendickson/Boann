@@ -270,19 +270,92 @@ def test_boann_free_edge_on_part_of_a_side_passes_what_that_part_can():
 
 
 def test_boann_free_edge_on_a_whole_side_keeps_the_kernels_inputs():
-    """A side that is FREE all along, or FREE and at a level all along, hands the kernels what it
-    did before a side could be FREE in part: no MF_PART, no bytes past the cells in ok."""
-    from boann.hydro import fvdeck
+    """A side that is FREE all along, or at a level all along, hands the kernels what it did before a
+    side could be FREE in part: no MF_PART, no bytes past the cells in ok. On a side of both, the cells
+    at a level are named as not FREE. Each open edge cell counts once in the outflow's rounding."""
+    from boann.hydro import bc9, fvdeck
     d = tempfile.mkdtemp(prefix="few_")
     try:
         for k, (bci, part) in enumerate((([(0, 35, "FREE")], 0),
-                                         ([(0, 35, "HFIX 11"), (3, 9, "FREE")], 0),
+                                         ([(0, 35, "HFIX 11"), (3, 9, "FREE")], 1),
                                          ([(0, 35, "HFIX 11")], 0), ([(3, 9, "FREE")], 1),
-                                         ([(0, 20, "FREE"), (5, 35, "HFIX 11")], 0))):
+                                         ([(0, 20, "FREE"), (5, 35, "HFIX 11")], 1))):
             par, _z = _part_deck(os.path.join(d, str(k)), "E", bci)
             dk = fvdeck.Deck(par)
-            want = {0: 4, 1: 4, 2: 0, 3: 4 + fvdeck.FREE_PART, 4: 4}[k]
+            want = {0: 4, 2: 0}.get(k, 4 + fvdeck.FREE_PART)
             assert fvdeck.free_mask(dk) == want, (k, fvdeck.free_mask(dk))
-            assert bool(fvdeck.shut_bytes(dk).any()) == bool(part), k
+            shut = fvdeck.shut_bytes(dk)
+            free = dk.bounds.edge_kind["E"] == bc9.FREE
+            assert bool(shut.any()) == bool(part), k
+            assert not part or np.array_equal(shut[:dk.ny] == 0, free), (k, shut)
+            cells = 7 if k == 3 else 36
+            assert fvdeck.outflow_rounding(dk, 100.0) == 0.5 * fvdeck.MF_FIX * 100.0 * cells, k
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _river_deck(d, edge, bci, sim=600.0, n=60, dx=10.0):
+    """A dry valley, 0.5 % down to `edge`, a river bed 50 m wide along its middle, 6 m3/s let in at its
+    head. bci: [(first cell, last cell, words)] along the edge, L in the words the river's level
+    there, 1.3 m over its bed (cells 27 to 32 lie under it)."""
+    os.makedirs(d, exist_ok=True)
+    out = (np.arange(n)[::-1]) * dx
+    z = 20.0 + 0.005 * out[None, :] + np.minimum(0.15 * np.maximum(np.abs(np.arange(n) - 30.0) - 2, 0),
+                                                 1.5)[:, None]
+    lev, top = 21.3, n * dx
+    _asc(os.path.join(d, "dem.asc"), {"E": z, "W": z[:, ::-1], "S": z.T, "N": z.T[::-1]}[edge], dx)
+    with open(os.path.join(d, "run.bci"), "w", encoding="utf-8") as f:
+        for a, b, words in bci:
+            lo, hi = (a * dx, (b + 1) * dx) if edge in "NS" else (top - (b + 1) * dx, top - a * dx)
+            f.write("{} {:g} {:g} {}\n".format(edge, lo, hi, words.replace("L", "%g" % lev)))
+        for k in (30, 31):
+            t = (k + 0.5) * dx
+            x, y = {"E": (5.0, top - t), "W": (top - 5.0, top - t), "S": (t, top - 5.0),
+                    "N": (t, 5.0)}[edge]
+            f.write("P {:g} {:g} QVAR q\n".format(x, y))
+    with open(os.path.join(d, "run.bdy"), "w", encoding="utf-8") as f:
+        f.write("river\nq\n2 seconds\n0.3 0\n0.3 99999\ns\n3 seconds\n{:g} 0\n{:g} 300\n{:g} 600\n".format(
+            lev - 0.5, lev + 0.2, lev - 0.2))
+    par = os.path.join(d, "run.par")
+    with open(par, "w", encoding="utf-8") as f:
+        f.write("\n".join(["DEMfile dem.asc", "bcifile run.bci", "bdyfile run.bdy", "sim_time {:g}".format(sim),
+                           "saveint {:g}".format(sim), "massint 60", "fpfric 0.035", "dirroot res",
+                           "resroot run"]) + "\n")
+    return par
+
+
+def test_boann_free_edge_beside_a_river_at_a_level():
+    """A river held at a level where it leaves the grid, the floodplain beside it FREE (HFIX or HVAR on
+    some cells of a side, FREE on the rest). The cells at a level run as they do on a side with no FREE
+    cell: FREE cells the water never reaches change nothing, and FV2, whose cells at a level took the
+    FREE edge's outward slope, stays sound (one FREE cell on the side changed them all, and with the
+    whole floodplain FREE FV2 ended in NaN and 1e19 m/s)."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="fel_")
+    bad = []
+    try:
+        for order, name in ((1, "FV1"), (2, "FV2"), (3, "DG2")):
+            decks = [(edge, [(0, 59, "FREE"), (27, 32, "HFIX L")]) for edge in ("EWNS" if order == 2 else "E")]
+            decks.append(("E", [(0, 59, "FREE"), (27, 32, "HVAR s")]))
+            for k, (edge, bci) in enumerate(decks):
+                f = os.path.join(d, "{}{}".format(name, k))
+                s = ef.run_par(_river_deck(f, edge, bci), backend="cpu", log=_quiet, order=order)
+                v = float(read_asc(os.path.join(f, "res", "run.maxVc")).max())
+                h = float(read_asc(os.path.join(f, "res", "run.max")).max())
+                if not (v < 10.0 and h < 2.5 and abs(s["mass_error_m3"]) < 1e-4 * s["injected_m3"]):
+                    bad.append("{} {} {}: {:.3g} m/s, {:.3g} m deep, mass error {:.3g} m3".format(
+                        name, edge, bci[1][2], v, h, s["mass_error_m3"]))
+            got = []
+            for k, more in enumerate(([], [(7, 9, "FREE")])):
+                f = os.path.join(d, "{}far{}".format(name, k))
+                s = ef.run_par(_river_deck(f, "E", [(27, 32, "HFIX L")] + more), backend="cpu", log=_quiet,
+                               order=order)
+                got.append([read_asc(os.path.join(f, "res", e)) for e in ("run-0001.wd", "run.max", "run.maxVc")])
+            assert float(got[1][1][7:10].max()) == 0.0        # the FREE cells stayed dry
+            off = max(float(np.abs(a - b).max()) for a, b in zip(*got))
+            if off != 0.0:
+                bad.append("{}: three dry FREE cells 170 m away change the river by {:.3f} (m or m/s)".format(
+                    name, off))
+        assert not bad, "\n".join(bad)
     finally:
         shutil.rmtree(d, ignore_errors=True)

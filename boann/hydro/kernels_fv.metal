@@ -47,7 +47,7 @@ using namespace metal;
 #define MF_S 2u
 #define MF_E 4u
 #define MF_W 8u
-#define MF_PART 16u     // a FREE side is a wall on some of its cells (mf_free_x / mf_free_y)
+#define MF_PART 16u     // some cells of a FREE side are not FREE (mf_free_x / mf_free_y)
 
 // words of the state buffer (uint; the float ones are read through a float pointer). S_WMAX/S_WNEXT
 // carry the max wave speed, not the max depth: the FV dt comes from |u|+c, not from sqrt(g h)
@@ -146,7 +146,7 @@ inline uint mf_cells(constant Params& p) { return p.nx * p.ny; }
 
 // The FREE sides as row r's W / E edge cell and column c's N / S edge cell see them. A .bci line may
 // make only part of a side FREE; then free_mask has MF_PART and ok goes on past the cells with one
-// byte per row, then one per column: the bits of the sides that are a wall there (fvdeck.shut_bytes).
+// byte per row, then one per column: the bits of the sides not FREE there (fvdeck.shut_bytes).
 inline uint mf_free_x(device const uchar* ok, uint r, constant Params& p) {
     return (p.free_mask & MF_PART) != 0u ? p.free_mask & ~(uint)ok[mf_cells(p) + r] : p.free_mask;
 }

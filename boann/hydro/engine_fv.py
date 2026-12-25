@@ -127,7 +127,7 @@ class Engine:
             kw["rain"] = True      # vmax: what rounding leaves over of each depth (mf_add)
         shut = mfe.shut_bytes(d)
         if shut.any():
-            kw["part"] = True      # ok: the wall cells of a side that is FREE in part
+            kw["part"] = True      # ok: which cells of a side FREE in part are not
         if is_fv2 and bblock.size:
             kw["split"] = True     # FV2: the bridge / structure faces' + side surplus (hs)
         # depth-varying n (roughness.py, Boann 14.6.0): five curve grids after n2's (k_ndep_*)
