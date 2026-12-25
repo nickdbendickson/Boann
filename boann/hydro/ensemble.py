@@ -32,13 +32,19 @@ Boann 13.4.0, breach ensembles (a case with a reservoirfile, reservoir.py):
 * every ensemble also writes ensemble_hazard_ge_H<k>.tif (k = 3..6): the share of members whose
   ARR 2019 hazard class (hazard.py, from each member's peak depth, speed and depth x speed)
   reaches Hk, and ensemble_hazard_max.tif, the highest class of any member.
+
+No member runs until every member can (check_members): a drawn value outside the range Boann takes,
+a curve number of 103 from cn=lognormal:90,0.06 say, stops the ensemble at once, naming the members,
+the key, the value and the range. Nothing is clipped to its range.
 """
 import csv
+import importlib
 import itertools
 import json
 import math
 import os
 import re
+import warnings
 
 import numpy as np
 
@@ -287,6 +293,121 @@ def check_keys(asked, members, say=lambda m: None):
     return bad
 
 
+# keys whose sign or finiteness no solver looks at: 0 or more
+NOT_NEGATIVE = ("nscale", "qscale", "fpfric", "inittm_depth", "sim_time")
+# values a solver runs as another, and which solvers do: a cfl above 0.7, a part of a whole number
+HELD = {"cfl": ("acc", "accq", "nit"), "subgrid": ("nit",), "nitconvtable": ("nit",),
+        "qt_tile": ("accq", "fvq"), "qt_maxlevel": ("accq", "fvq")}
+
+
+def _outside(member, leave=()):
+    """[(key, why)] of the member's values that no solver refuses though none can mean them."""
+    out = []
+    for k, v in member.items():
+        if k == "name" or k in leave or k in FILE_KEYS:
+            continue
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            if k in NOT_NEGATIVE:
+                out.append((k, "{} {!r} is not a number".format(k, v)))
+            continue
+        if math.isnan(x):
+            out.append((k, "{} {} is not a number".format(k, v)))
+        elif k in NOT_NEGATIVE and not 0.0 <= x < math.inf:
+            out.append((k, "{} {} is outside the valid range, 0 or more".format(k, v)))
+    return out
+
+
+def _held(members, solver, leave=()):
+    """What to say of values a solver does not run as they stand."""
+    out = []
+    for k in (k for k, by in HELD.items() if solver in by):
+        got = []
+        for m in members:
+            try:
+                x = float(m[k]) if k in m and k not in leave else 0.0
+            except ValueError:                  # check_members stops on it
+                continue
+            if x > 0.7 if k == "cfl" else x % 1.0 > 0.0:
+                got.append("{} {}".format(m["name"], m[k]))
+        if got:
+            out.append("solver {} runs {}: {}{}".format(
+                solver, "a cfl above 0.7 as 0.7" if k == "cfl" else
+                "{} as the whole number below it".format(k), ", ".join(got[:8]),
+                " and {} more".format(len(got) - 8) if len(got) > 8 else ""))
+    return out
+
+
+def _would_run(path, member, solver):
+    """Read a member's deck and its files as its run will, up to the first step, and raise what the
+    run would stop with. The solver's own reader judges, so a value it has no use for stops nothing
+    and one it lays on a grid (the ga_ks of a ga_ksfile's no-data cells) is judged where it counts."""
+    from . import cli, deckio, fvdeck, reservoir
+    par, wd = read_par(path), os.path.dirname(path)
+    why = deckwords.refusal(par)
+    if why:
+        raise EnsembleError(why)
+    deckio.enforce_si({k: v for k, v in par.items() if k != "reservoirfile"}, wd)
+    if par.get("reservoirfile"):
+        res = reservoir.load(_abs(wd, par["reservoirfile"]))
+        low, held = float(res.storage.z[0]), float(res.storage.v[0])
+        if "res_start_level" in member and res.start_level < low and held > 0.0:
+            raise EnsembleError("start_level {:g} is outside the valid range, {:g} or more: the reservoir's "
+                                "storage table starts there, with {:g} m3".format(res.start_level, low, held))
+    module = cli.solver_module(solver)
+    deck = getattr(module, "Deck", None) or importlib.import_module(
+        ".engine_acc9", __package__).Deck       # accq reads the ACC deck
+    d = deck(path)
+    if solver != "dg2":
+        roughness.refuse_visc(par, solver)
+        fvdeck.refuse_padaptive(d, solver)
+    if solver == "subfv":
+        for refuse in (fvdeck.refuse_rain, fvdeck.refuse_breach, fvdeck.refuse_levels):
+            refuse(d, "sub-grid FV")
+    if solver in ("accq", "fvq"):
+        from . import qtbuild
+        module.refuse(d)
+        qtbuild.options(d)
+
+
+def check_members(members, cases, solver, leave=()):
+    """Stop before the first run when a member cannot run (its deck in cases; None before the decks are
+    written, for what no solver would refuse). A solver stops on such a value too, but only when that
+    member's turn comes: a curve number of 103 drawn for the last of 20 members threw 19 runs away."""
+    bad = []
+    for i, m in enumerate(members):
+        if cases is None:
+            found = _outside(m, leave)
+            if found:
+                bad.append((m, [k for k, _w in found], "; ".join(w for _k, w in found)))
+            continue
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")             # the run gives them
+                _would_run(cases[i], m, solver)
+        except (RuntimeError, ValueError, OSError) as e:
+            keys = [k for k in m if k != "name" and k not in leave]
+            named = [k for k in keys if re.search(r"(?<![A-Za-z0-9_]){}(?![A-Za-z0-9_])".format(
+                re.escape(RES_KEYS[k][1] if k in RES_KEYS else k)), str(e))]
+            bad.append((m, named or keys, str(e)))
+    if not bad:
+        return
+
+    def has(m, keys):
+        return "{} ({})".format(m["name"], ", ".join("{} {}".format(k, m[k]) for k in keys[:6])) \
+            if keys else m["name"]
+    m, keys, why = bad[0]
+    raise EnsembleError(
+        "member {} cannot run: {}. {}No member has been run. Give {} only "
+        "values a run takes: a --dist that keeps to the range (tri:min,mode,max or uniform:min,max; "
+        "lognormal has no upper bound), or other --vary or --members values".format(
+            has(m, keys), why.rstrip(". "), "" if len(bad) == 1 else "{} of {} members cannot run: {}{}. ".format(
+                len(bad), len(members), ", ".join(has(b, k) for b, k, _w in bad[:8]),
+                " and {} more".format(len(bad) - 8) if len(bad) > 8 else ""),
+            " and ".join(keys[:6]) if keys else "the case"))
+
+
 def write_member(case, member, folder, leave=(), base=None):
     """The member's case file in folder: the case's lines with keys replaced, input paths made
     absolute, nscale / qscale applied to copies of the inputs. `leave` are the member's columns
@@ -501,6 +622,11 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         for w in deckwords.unread(given, cli.solver_key(solver)):  # members run quiet
             warned.append(w)
             say("warning: " + w)
+        for w in _held(members, cli.solver_key(solver), leave):
+            warned.append(w)
+            say("warning: " + w)
+    ours = cli.solver_key(solver) != "external"         # a plugin's words are its own to judge
+    check_members(members, None, None, leave if ours else {k for m in members for k in m if k not in PSEUDO})
     depths = tuple(depths) if depths else (0.001, 0.3, 0.6)
     par = read_par(case)
     crs = outputs.case_crs(par, os.path.dirname(case))
@@ -516,6 +642,8 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     dropped, said = [], []
     # all before the first run: a value that stops one stops the ensemble now, not hours later
     cases = [write_member(case, m, os.path.join(out_dir, m["name"]), leave, base) for m in members]
+    if ours:
+        check_members(members, cases, cli.solver_key(solver), leave)
     for k, m in enumerate(members):
         folder = os.path.join(out_dir, m["name"])
         p = cases[k]

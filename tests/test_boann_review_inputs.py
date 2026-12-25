@@ -5,6 +5,8 @@
 - a TOML integer became 0.0 or 4.0 in the deck, and 0.0 is no "off" to a NIT flag; a false did not
   turn off a word that is on by default (tomldeck.py);
 - a curve number, moisture deficit, Ks or suction head outside its range was clipped (losses.py);
+- `boann ensemble` ran its members up to the first whose drawn value no run takes, then stopped with
+  no maps (ensemble.py);
 - `boann ensemble` with nscale turned a Manning grid's no-data cells into an n unless the grid's
   no-data value was -9999 (ensemble.py)."""
 import filecmp
@@ -19,7 +21,7 @@ from boann.hydro import cli, deckwords, engine as mfe, engine_nit, ensemble, fvd
 from boann.hydro.cases import valley_deck, write_asc
 from boann.hydro.deckio import read_par
 from common import need_cpu_build
-from test_boann_rain import _deck
+from test_boann_rain import _deck, _slope
 from test_boann_reservoir import _case, _res
 
 
@@ -348,6 +350,85 @@ def test_boann_review_runon_at_zero_is_off():
         par = dict({k: str(x) for k, x in GA.items()}, losses="greenampt", runon=v)
         on = losses.from_par(par, ".", valid.shape, valid).runon
         assert on is (v in (True, "1")), "runon {} gave {}".format(v, on)
+
+
+def _ensemble(case, **kw):
+    """What boann ensemble of this case says when it stops, and the names of the members it ran."""
+    real, ran = cli.run, []
+
+    def run(p, **k):
+        ran.append(os.path.basename(os.path.dirname(p)))
+        return real(p, **k)
+    cli.run = run
+    try:
+        js = ensemble.run(case, backend="cpu", quiet=True, **kw)
+        return js, ran
+    except (RuntimeError, ValueError) as e:
+        return "{}: {}".format(type(e).__name__, e), ran
+    finally:
+        cli.run = real
+
+
+def test_boann_review_an_ensemble_stops_before_its_first_run_on_a_value_no_run_takes():
+    need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_rev_")
+    try:
+        out = os.path.join(tmp, "ens")
+        si = ["z_units metres", "xy_units metres"]
+        scs = _deck(os.path.join(tmp, "scs"), _slope(16, 24), rain=RAIN, sim=600, free="E",
+                    extra=["losses scs", "cn 90"] + si)
+
+        def stops(case, *says, **kw):
+            got, ran = _ensemble(case, out_dir=out, **kw)
+            assert not ran, "{} member(s) ran before it stopped: {}".format(len(ran), got)
+            assert isinstance(got, str) and got.startswith("EnsembleError"), got
+            assert all(s in got for s in says), (says, got)
+
+        def runs(case, **kw):
+            got, ran = _ensemble(case, out_dir=out, **kw)
+            assert not isinstance(got, str), got
+            assert len(ran) == len(got["members"]) == got["members_used"], got
+            return got
+        # the draws of seed 1: 97.4 and 103.2 are the largest
+        stops(scs, "s020", "cn 103.223", "1 to 100", "tri:min,mode,max",
+              dists=["cn=lognormal:90,0.06"], sample=20)
+        stops(scs, "m002_cn103", "2 of 3 members", "m003_cn0.75 (cn 0.75)", vary=["cn=80,103,0.75"])
+        for solver in ("fv", "fv2", "dg2", "fvq", "accq", "nit"):
+            stops(scs, "m002_cn103", "1 to 100", vary=["cn=80,103"], solver=solver)
+        for key, bad, solver in (("nscale", "-1", "acc"), ("qscale", "-2", "acc"), ("fpfric", "-0.05", "fv"),
+                                 ("nscale", "nan", "acc"), ("cn", "nan", "acc"), ("fpfric", "low", "acc"),
+                                 ("theta", "1.2", "acc"), ("cfl", "1.2", "fv"), ("subgrid", "99", "nit"),
+                                 ("lossint", "-5", "acc")):
+            stops(scs, "m002", "{} {}".format(key, bad), vary=["{}=1,{}".format(key, bad)], solver=solver)
+        # a value the run has no use for stops nothing, and one held to a bound is named
+        js = runs(scs, vary=["ga_dtheta=0.3,30"])
+        js = runs(scs, vary=["cfl=0.5,0.9"])
+        assert any("cfl above 0.7 as 0.7" in w and "m002_cfl0.9 0.9" in w for w in js["warnings"]), js["warnings"]
+        js = runs(scs, vary=["subgrid=2,2.6"], solver="nit")
+        assert any("subgrid as the whole number below it: m002_subgrid2.6 2.6" in w for w in js["warnings"]), js
+        # a value laid on a grid's no-data cells counts where there are any on the DEM
+        ga = _deck(os.path.join(tmp, "ga"), _slope(16, 24), rain=RAIN, sim=600, free="E",
+                   extra=["losses greenampt", "ga_ks 5", "ga_psi 100", "ga_dthetafile d.asc"] + si)
+        share = np.full((16, 24), 0.3)
+        write_asc(os.path.join(tmp, "ga", "d.asc"), share, 0.0, 0.0, 10.0, fmt="%.3f")
+        runs(ga, vary=["ga_dtheta=0.2,1.5"])
+        share[3, 4] = -9999.0
+        write_asc(os.path.join(tmp, "ga", "d.asc"), share, 0.0, 0.0, 10.0, fmt="%.3f")
+        stops(ga, "m002_ga_dtheta1.5", "no-data cells take ga_dtheta 1.5", "0 to 1", vary=["ga_dtheta=0.2,1.5"])
+        # the reservoir file's entries
+        dam = _case(tmp, {"width": 30.0, "hours": 0.5})
+        stops(dam, "m002_res_weir_c1.7", "res_weir_c 1.7", "0.3-1.5", vary=["res_weir_c=1,1.7"])
+        stops(dam, "res_bottom 311.5", "not below the crest", vary=["res_bottom=304,311.5"])
+        with open(os.path.join(tmp, "case", "area.csv"), "w") as f:
+            f.write("level,volume\n305,50000\n312,2000000\n")
+        with open(os.path.join(tmp, "case", "dam.reservoir.json")) as f:
+            spec = json.load(f)
+        spec["storage"] = spec.pop("area")
+        with open(os.path.join(tmp, "case", "dam.reservoir.json"), "w") as f:
+            json.dump(spec, f)
+        stops(dam, "res_start_level 304", "305 or more", "50000 m3", vary=["res_start_level=310,304"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_boann_review_nscale_keeps_the_no_data_cells_of_a_manning_grid():
