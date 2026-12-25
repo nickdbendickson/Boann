@@ -6,6 +6,7 @@ culvert, 3 m3/s) holding the upstream pool at the HDS-5 headwater, on the float6
 CPU builds."""
 
 import os
+import re
 import shutil
 import tempfile
 
@@ -167,6 +168,79 @@ def test_boann_culvert_engines_report_a_bad_number():
             except e9.EngineError as e:
                 assert "run.culvert line 2: c2: n must be a finite number above 0, not 0.0" \
                     in str(e), str(e)
+            else:
+                raise AssertionError("the run started")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_culvert_pipe_is_as_wide_as_its_diameter():
+    """A pipe is round and its rise is the diameter. A span more than 1 % off it is refused: the
+    flow was the 1 m pipe's while the patches were as wide as the span. One that differs by
+    rounding takes the rise, so the width, the patches and the tables are the diameter's."""
+    ends = dict(x_up=0.0, y_up=0.0, x_dn=10.0, y_dn=0.0, inv_up=0.0, inv_dn=0.0)
+    for span, rise in ((3.0, 1.0), (1.0, 3.0), (1.2, 0.9), (1.012, 1.0), (0.988, 1.0),
+                       (0.309, 0.3)):
+        msg = _refusal(cv.Culvert, "c1", shape="pipe", span=span, rise=rise, **ends)
+        assert msg == ("c1: a pipe is round, so its span must equal its rise (the diameter), "
+                       "not span {:g} m and rise {:g} m".format(span, rise)), msg
+        c = cv.Culvert("c1", shape="box", span=span, rise=rise, **ends)      # a box may
+        assert (c.span, c.rise, c.width) == (span, rise, span)
+    for span, rise in ((0.61, 0.6096), (0.46, 0.4572), (0.9144, 0.9144), (1.009, 1.0),
+                       (3.02, 3.0), (1.01, 1.0), (0.99, 1.0), (0.505, 0.5)):
+        c = cv.Culvert("c1", shape="pipe", span=span, rise=rise, barrels=3, wall=0.2, **ends)
+        assert c.span == c.rise == c.sec.B == c.sec.D == rise
+        assert abs(c.width - (3 * rise + 2 * 0.2)) < 1e-12, c.width
+        for method in ("area", "energy"):           # the blocked twin is built the same way
+            b = c.blocked(0.3, method)
+            assert b.shape == "pipe" and b.span == b.rise == b.sec.D, (b.span, b.rise)
+            assert abs(b.rise - (0.7 * rise if method == "area" else rise)) < 1e-12, b.rise
+
+
+def test_boann_culvert_reader_refuses_an_unequal_pipe_with_the_line():
+    """In a culvert file the message starts with the file and the line."""
+    d = tempfile.mkdtemp(prefix="culv_")
+    try:
+        p = os.path.join(d, "run.culvert")
+        line = "c1 0 0 10 0 shape={} span={} rise=1 inv_up=0 inv_dn=0\n"
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("# a box and two pipes\n" + line.format("box", 3) + line.format("pipe", 1)
+                    + line.format("PIPE", 3))
+        msg = _refusal(cv.read_culverts, p)
+        assert msg == ("run.culvert line 4: c1: a pipe is round, so its span must equal its rise "
+                       "(the diameter), not span 3 m and rise 1 m"), msg
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_culvert_pipe_runs_and_an_unequal_one_stops():
+    """A pipe under the wall carries water between the pools on ACC, NIT, FV1 and sub-grid
+    FV; the same deck with a span of three diameters stops with the file and line."""
+    need_cpu_build()
+    from boann.hydro import engine_subfv as es
+
+    def run_subfv(par):
+        return es.run_par(par, backend="cpu", log=_quiet)
+    for run, extra in ((_run, []), (_run_nit, ["subgrid 2"]), (_run_fv, []),
+                       (run_subfv, ["subgrid 2"])):
+        d = tempfile.mkdtemp(prefix="culv_")
+        try:
+            par = cc.u2_box(d, dx=1.0, sim=120.0, extra=extra)
+            p = os.path.join(d, "run.culvert")
+            with open(p, encoding="utf-8") as f:
+                box = f.read()
+            assert box.count("shape=box") == 1, box
+            pipe = box.replace("shape=box", "shape=pipe")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(pipe)
+            s = run(par)
+            assert s["culverts"][0]["peak_q_m3s"] > 1.0, s["culverts"][0]
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(re.sub(r"span=\S+", "span=3.6", pipe))
+            try:
+                run(par)
+            except e9.EngineError as e:
+                assert "run.culvert line 1: u2: a pipe is round" in str(e), str(e)
             else:
                 raise AssertionError("the run started")
         finally:

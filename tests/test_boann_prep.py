@@ -168,6 +168,90 @@ def test_boann_prep_culverts_guess_the_crossing_and_feed_the_deck():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_boann_prep_a_pipe_with_one_size_is_written_round():
+    """The shared file's writer gives a pipe with one size that size as its diameter, not the
+    box guess for the other, so the deck file made from it is one the engine reads. Two sizes are
+    written as given, and a box still gets the guess for a size it lacks."""
+    from boann.grid import crossings as X
+    from boann.hydro import culvert as CV
+    base = {"name": "c", "barrel_line": [(0.0, 0.0), (10.0, 0.0)], "invert_up_m": 1.0,
+            "invert_dn_m": 0.9}
+    d = tempfile.mkdtemp()
+    try:
+        gj, cf = os.path.join(d, "c.geojson"), os.path.join(d, "c.culvert")
+        for units in ("us", "si"):
+            for shape, sizes, want in (
+                    ("pipe", {"height_m": 0.6}, (0.6, 0.6)),
+                    ("pipe", {"width_m": 1.5}, (1.5, 1.5)),
+                    ("pipe", {}, (0.9, 0.9)),
+                    ("pipe", {"width_m": 1.5, "height_m": 1.5}, (1.5, 1.5)),
+                    ("box", {"height_m": 0.6}, (1.2, 0.6)),
+                    ("box", {"width_m": 1.5}, (1.5, 0.9)),
+                    ("box", {}, (1.2, 0.9))):
+                X.write_geojson(gj, [dict(base, shape=shape, **sizes)], units=units)
+                X.write_culvert_file(cf, X.specs(X.read_geojson(gj)))
+                c = CV.read_culverts(cf)[0]
+                assert c.shape == shape and abs(c.span - want[0]) < 1e-3 and \
+                    abs(c.rise - want[1]) < 1e-3, (units, shape, sizes, c.span, c.rise)
+        X.write_geojson(gj, [dict(base, shape="pipe", width_m=3.0, height_m=1.0)])
+        X.write_culvert_file(cf, X.specs(X.read_geojson(gj)))
+        try:
+            CV.read_culverts(cf)
+        except CV.CulvertError as e:
+            assert "c.culvert line 2: c: a pipe is round" in str(e), str(e)
+        else:
+            raise AssertionError("an unequal pipe was accepted")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_prep_deck_does_not_write_a_culvert_the_run_refuses():
+    """`boann prep deck` stops with the shared file's name and the engine's reason, and writes
+    nothing, for an unequal pipe or a rise of 0; the same pipe made round is written."""
+    import contextlib
+    import io
+
+    from boann.grid import crossings as X
+    from boann.grid import prep
+    from boann.hydro import culvert as CV
+    base = {"name": "c1", "barrel_line": [(0.0, 0.0), (10.0, 0.0)], "invert_up_m": 1.0,
+            "invert_dn_m": 0.9, "shape": "pipe", "width_m": 1.2192, "height_m": 0.9144}
+    d = tempfile.mkdtemp()
+    try:
+        gj, cf = os.path.join(d, "c.geojson"), os.path.join(d, "c.culvert")
+
+        def deck(rise_ft=None, **sizes):
+            X.write_geojson(gj, [dict(base, **sizes)])
+            if rise_ft is not None:                              # as a hand edit leaves it
+                with open(gj, encoding="utf-8") as f:
+                    fc = json.load(f)
+                fc["features"][0]["properties"]["rise_ft"] = rise_ft
+                with open(gj, "w", encoding="utf-8") as f:
+                    json.dump(fc, f)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = prep.main(["deck", gj, cf], say=lambda s: None)
+            return rc, err.getvalue()
+        rc, err = deck()
+        assert rc == 1 and err.startswith("ERROR: c.geojson: c1: a pipe is round"), (rc, err)
+        assert "not span 1.2192 m and rise 0.9144 m" in err, err
+        rc, err = deck(rise_ft=0.0)
+        assert rc == 1 and err.startswith("ERROR: c.geojson: c1: "), (rc, err)
+        # the sizes are checked as the file rounds them: 1 % apart in the GeoJSON, more in the file
+        rc, err = deck(width_m=0.909 * 0.3048, height_m=0.9 * 0.3048)
+        assert rc == 1 and "a pipe is round" in err, (rc, err)
+        assert not os.path.exists(cf), "a refused deck was written"
+        rc, err = deck(width_m=0.9092 * 0.3048, height_m=0.9001 * 0.3048)     # and the other way
+        assert (rc, err) == (0, ""), (rc, err)
+        CV.read_culverts(cf)
+        rc, err = deck(width_m=0.9144)
+        assert (rc, err) == (0, ""), (rc, err)
+        c = CV.read_culverts(cf)[0]
+        assert c.shape == "pipe" and c.span == c.rise == 0.9144, (c.span, c.rise)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_prep_guess_crossings_bbox_skip_finds_the_same_rows():
     from boann.grid import crossings as X
     rng = np.random.default_rng(3)
