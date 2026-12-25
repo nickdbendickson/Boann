@@ -1179,6 +1179,50 @@ def test_nit_runs_every_boundary_line_it_knows():
         shutil.rmtree(d, True)
 
 
+def test_nit_closed_edges_and_other_comment_marks():
+    """An edge line may say CLOSED: a wall, on cells an earlier line opened too, as in the other solvers.
+    The marks other programs start a comment with are passed over, as up to 16.0.1. Both stopped the
+    run."""
+    _need_cpu_build()
+    en = _mods()[0]
+    d = tempfile.mkdtemp(prefix="nit_closed_")
+    keys = ("injected_m3", "outflow_m3", "final_volume_m3", "steps")
+    try:
+        def run(name, bci):
+            s = _run(_bci_deck(os.path.join(d, name), "P 3 33 QVAR in\n" + bci))
+            return [s[k] for k in keys], s["notes"]
+        wall, _n = run("wall", "")
+        part, _n = run("part", "E 0 32 FREE\n")
+        full, _n = run("full", "E 0 64 FREE\n")
+        assert wall[1] == 0.0 < part[1] < full[1], (wall, part, full)
+        for k, (bci, want, noted) in enumerate((
+                ("E 0 64 CLOSED\n", wall, None),
+                ("e 0 64 closed\n", wall, None),
+                ("E 0 64 CLOSED 0 ; shut\n", wall, "'0 ; shut' is not read"),
+                ("E 0 64 CLOSED // shut\n", wall, None),
+                ("E 0 64 FREE\nE 0 64 CLOSED\n", wall, None),
+                ("E 0 64 HFIX 9.6\nE 0 64 CLOSED\n", wall, None),
+                ("E 0 64 HVAR tide\nE 0 64 CLOSED\n", wall, None),
+                ("E 0 64 FREE\nE 32 64 CLOSED\n", part, None),
+                ("E 0 64 CLOSED\nE 0 64 FREE\n", full, None),
+                ("E 0 64 FREE\nE 900 990 CLOSED\n", full, "covers no edge cell"),
+                ("; a\n;E 0 64 FREE\n// b\n//E 0 64 FREE\n! c\n!E 0 64 FREE\n* d\n*E 0 64 FREE\n*** e\n",
+                 wall, None))):
+            got, notes = run(str(k), bci)
+            assert got == want, (bci, got, want)
+            assert [noted in n for n in notes] == [True] if noted else not notes, (bci, notes)
+        for bci, words in (("P 9 9 CLOSED\n", "CLOSED is an edge kind"), ("E 0 64 CLOSE\n", "kind 'CLOSE'"),
+                           ("EE 0 64 CLOSED\n", "start a comment with '#'")):
+            try:
+                run("bad", bci)
+            except en.EngineError as e:
+                assert words in str(e) and "run.bci line 2:" in str(e), (bci, str(e))
+            else:
+                raise AssertionError("{!r} ran".format(bci))
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_nit_mean_bed_leaves_out_what_lies_outside_the_grid():
     """No-data and padding pixels are 1000 m walls in the tables; the mean bed the slope rule reads
     counted them, so a flat bed at 100 m with one padded column in four had its mean at 350 m."""
@@ -1299,6 +1343,26 @@ def test_nit_rain_falls_on_the_ground_inside_the_dem_only():
         shutil.rmtree(d, True)
 
 
+def test_nit_mass_area_counts_the_ground_inside_the_dem_only():
+    """The .mass file's Area was the whole coarse cell's for a cell partly outside the DEM, up to r x r
+    times its ground: volume over area was not the depth. In NIT and in sub-grid FV."""
+    _need_cpu_build()
+    from boann.hydro import engine_subfv as sf
+    d = tempfile.mkdtemp(prefix="nit_area_")
+    try:
+        for k, valid in enumerate((np.ones((5, 5), bool), np.ones((8, 12), bool), _ragged()[1])):
+            z = np.where(valid, 5.0, -9999.0)
+            for name in ("nit", "subfv"):
+                f = os.path.join(d, name + str(k))
+                par = _deck(f, z, 2.0, 60.0, start=np.where(valid, 0.5, 0.0), extra=("subgrid 4",))
+                _run_small(par) if name == "nit" else sf.run_par(par, backend="cpu")
+                log = np.loadtxt(os.path.join(f, "results", "run.mass"), skiprows=1, ndmin=2)[-1]
+                assert log[4] == valid.sum() * 4.0, (name, k, log[4], valid.sum() * 4.0)
+                assert abs(log[5] / log[4] - 0.5) < 1e-4, (name, k, log[5], log[4])
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_nit_losses_and_melt_count_the_ground_inside_the_dem_only():
     """The same with losses and snowmelt: gross rain, melt, loss and what is left on the ground are all
     those of the DEM's pixels, and the loss is what the .infil raster says soaked in."""
@@ -1326,6 +1390,61 @@ def test_nit_losses_and_melt_count_the_ground_inside_the_dem_only():
                 left = s["rain_gross_m3"] - s["loss_m3"]
                 assert abs(s["final_volume_m3"] - left) < 1e-6 * fell + tol * fell, (
                     k, prec, s["final_volume_m3"], left)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_an_open_edge_ends_where_the_dem_ends():
+    """The padding to whole coarse cells stood open beside the last pixel of a FREE or water-level edge:
+    a channel one pixel wide on the DEM's border left by an outlet four pixels wide, 0.10 m deep where
+    0.28 m belongs. Along the edge the padding is wall, as the same pixels given as no-data are."""
+    _need_cpu_build()
+    en, nb, _nr, nt = _mods()
+    from boann.hydro import engine_subfv as sf
+    d = tempfile.mkdtemp(prefix="nit_padedge_")
+    try:
+        # each side's sills: the DEM's own border pixels, then walls, whichever way the DEM is padded
+        for ny, nx in ((8, 8), (8, 9), (9, 8), (9, 11), (3, 2)):
+            z = np.round(5.0 + _bumpy(ny, nx, seed=ny * nx), 6)
+            par = _deck(os.path.join(d, "sills"), z, 2.0, 60.0,
+                        extra=("subgrid 4", "nitconvtable 256", "nitcrests 0"))
+            t = en.Model(en.Deck(par), nb.make_backend("cpu")).t
+            b = sf.sg.all_faces(sf.Engine(sf.Deck(par), sf.be.make_backend("cpu", spec=sf.sb.SUBFV_SPEC)).t)
+            for k, (sill, lad, sub, own) in enumerate((
+                    (t.sy[0], t.cy[0], b[2][0], z[0]), (t.sy[-1], t.cy[-1], b[2][-1], z[-1]),
+                    (t.sx[:, 0], t.cx[:, 0], b[0][:, 0], z[:, 0]),
+                    (t.sx[:, -1], t.cx[:, -1], b[0][:, -1], z[:, -1]))):
+                for row in (sill.reshape(-1), sub.reshape(-1)):
+                    assert np.array_equal(row[:own.size], own), (ny, nx, k, row, own)
+                    assert (row[own.size:] > 1000.0).all(), (ny, nx, k, row)
+                # and a ladder that spends its nodes below those walls (Sh is exact but at its kinks)
+                for lev in (5.3, 6.0, 9.0):
+                    dep = np.maximum(lev - sill, 0.0).sum(axis=-1)
+                    sh = nt.conv_lookup(lad, np.full(len(sill), lev))[0]
+                    assert np.abs(sh - dep).max() < 0.01, (ny, nx, k, lev, sh, dep)
+        # a channel of one pixel along the border, 3 columns (or rows) short of a whole coarse cell
+        z = np.full((40, 9), -9999.0)
+        z[:, 8] = 20.0 - 0.02 * np.arange(40)
+        own = z[:, 8:] > 0.0
+        for k, (line, prec) in enumerate((("FREE", None), ("FREE", "f32"), ("HFIX 19.6", None))):
+            for side, turn in (("S", lambda a: a), ("N", lambda a: a[::-1]), ("E", lambda a: a.T),
+                               ("W", lambda a: a.T[:, ::-1])):
+                got = []
+                for name, bed in (("pad", z), ("nodata", np.pad(z, ((0, 0), (0, 3)), constant_values=-9999.0))):
+                    bed = turn(bed)
+                    j, i = np.argwhere(bed == 20.0)[0]
+                    f = os.path.join(d, "{}{}{}".format(k, side, name))
+                    s = _run_small(_deck(
+                        f, bed, 2.0, 400.0, n=0.05, extra=("subgrid 4",),
+                        bci="P {:g} {:g} QVAR in\n{} -1e9 1e9 {}\n".format(
+                            2 * i + 1, 2 * (bed.shape[0] - j) - 1, side, line),
+                        bdy="x\nin\n2 seconds\n0.3 0\n0.3 1e5\n"), precision=prec)
+                    h = _read_asc(os.path.join(f, "results", "run.max"))
+                    got.append(([s[q] for q in ("injected_m3", "outflow_m3", "final_volume_m3", "steps")],
+                                h[np.isfinite(h)]))
+                assert got[0][0] == got[1][0], (side, line, prec, got[0][0], got[1][0])
+                assert np.array_equal(got[0][1], got[1][1]) and got[0][1].size == own.sum(), (side, line)
+                assert got[0][1].min() > 0.2, (side, line, got[0][1])
     finally:
         shutil.rmtree(d, True)
 

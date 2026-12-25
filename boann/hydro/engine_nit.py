@@ -42,8 +42,8 @@ Spec gaps decided here (reported to the spec owner; see also nit_ref.py):
     as q per deck (fine) cell width, so the hydrograph's volume enters unchanged.
   * A coarse cell's Manning n is the mean of its valid fine pixels' n (then x sinuosity^1.5).
   * A start-depth grid (fine) is placed as volume: V0 = a_f x the sum of its fine depths per cell.
-  * The fine grid is padded to a whole number of coarse cells with walls (no storage); an edge in
-    the padding takes its sills from the deck's last real row / column.
+  * The fine grid is padded to a whole number of coarse cells with walls (no storage); the south
+    and east edges take their sills from the deck's last real row / column, and are walls past its ends.
   * Rain falls on a coarse cell's valid pixels only: padding and no-data take none.
 """
 import math
@@ -89,7 +89,9 @@ EngineError = dio.EngineError
 Cancelled = dio.Cancelled
 H_DRY = nref.H_DRY
 
-KIND = {"FREE": nref.FREE, "HFIX": nref.HFIX, "HVAR": nref.HVAR}
+KIND = {"CLOSED": nref.CLOSED, "FREE": nref.FREE, "HFIX": nref.HFIX, "HVAR": nref.HVAR}
+# how a .bci comment starts: '#' in the other solvers too, the others were passed over here up to 16.0.1
+COMMENT = ("#", ";", "//", "!", "*")
 
 
 def _flag(par, key, default):
@@ -109,13 +111,13 @@ def check_bci(path, series):
     not read; the notes returned say so, unless they are a comment."""
     notes = []
     for n, p in dio.bci_lines(path):
-        if p[0].startswith("#"):
+        if p[0].startswith(COMMENT):
             continue
         where = "{} line {}".format(path, n)
         side = p[0].upper()
         if side not in ("N", "S", "E", "W", "P"):
-            raise EngineError("{}: '{}' is not an edge (N, S, E, W) or point (P) line"
-                              .format(where, " ".join(p)))
+            raise EngineError("{}: '{}' is not an edge (N, S, E, W) or point (P) line; start a "
+                              "comment with '#'".format(where, " ".join(p)))
         point = side == "P"
         if len(p) < 4:
             raise EngineError("{}: {}".format(where, "a point line is 'P <x> <y> <kind> <value>'"
@@ -127,16 +129,16 @@ def check_bci(path, series):
             a = b = math.nan
         if math.isnan(a) or math.isnan(b):
             raise EngineError("{}: '{} {}' is not two numbers".format(where, p[1], p[2]))
-        used = 4 if p[3].upper() == "FREE" else 5
+        used = 4 if p[3].upper() in ("FREE", "CLOSED") else 5
         try:
             kind, _value, _name = bc9._kind_and_value(series, where, p[:used], 3)
         except bc9.DeckError as e:
             raise EngineError(str(e))
-        if point and kind == "FREE":
-            raise EngineError("{}: FREE is an edge kind, not a point kind".format(where))
+        if point and kind in ("FREE", "CLOSED"):
+            raise EngineError("{}: {} is an edge kind, not a point kind".format(where, kind))
         if not point and kind == "QVAR":
             raise EngineError("{}: a QVAR edge is not supported; use P point lines".format(where))
-        if len(p) > used and not p[used].startswith("#"):
+        if len(p) > used and not p[used].startswith(COMMENT):
             notes.append("{}: '{}' is not read: NIT takes nothing after '{}'.".format(
                 where, " ".join(p[used:]), " ".join(p[:used])))
     return notes
@@ -370,8 +372,6 @@ class Model:
         hi = float(np.nanmax(d.z)) + 1000.0
         dem = np.full((nyp, nxp), hi)
         dem[:nyf, :nxf] = np.where(d.valid, d.z, hi)
-        # the edges' own sills: the padding repeats the deck's last real row and column
-        edge = np.pad(np.where(d.valid, d.z, hi), ((0, nyp - nyf), (0, nxp - nxf)), mode="edge")
         self.dem = dem
         vpad = np.zeros((nyp, nxp), bool)
         vpad[:nyf, :nxf] = d.valid
@@ -386,7 +386,7 @@ class Model:
             cx, cy, rec = nterr.barrier_crests(dem, r, d.crest_height)
             rec["scan_s"] = round(time.perf_counter() - t0, 3)
             self.records["auto_crests"] = rec
-        t = self.t = ntab.Tables(dem, r, d.dxf, edge_dem=edge, crest_x=cx, crest_y=cy,
+        t = self.t = ntab.Tables(dem, r, d.dxf, fine_shape=(nyf, nxf), crest_x=cx, crest_y=cy,
                                  conv_levels=d.conv_levels, conv_pad=d.conv_pad, valid=vpad)
         npad = np.zeros((nyp, nxp))
         npad[:nyf, :nxf] = np.where(d.valid, d.n, 0.0)
@@ -453,6 +453,10 @@ class Model:
             else:
                 ks = np.flatnonzero((yc >= lo) & (yc <= hi_) & ok[:, 0 if side == "W" else nxc - 1])
             if not ks.size:
+                if kind == "CLOSED":                     # all wall there as it is
+                    d.notes.append("the boundary line '{} {:g} {:g} CLOSED' covers no edge cell."
+                                   .format(side, a, b))
+                    continue
                 raise EngineError("the boundary line '{} {:g} {:g} {}' covers no edge cell"
                                   .format(side, a, b, kind))
             e = nref.edge_index(side, 0, nxc, nyc) + ks
@@ -933,7 +937,7 @@ def _run(d, bk, progress, cancel, say):
             qin = ((tot["vin"] - tot["vrain"]) - (last["vin"] - last["vrain"])) / span
             qout = (tot["vout"] - last["vout"]) / span
             h = np.maximum(m.eta() - m.t.zbed, 0.0)
-            area = float(((h > H_DRY) & m.ok).sum()) * dxc * dxc
+            area = float(m.t.share[(h > H_DRY) & m.ok].sum()) * dxc * dxc    # inside the grid
             mass_f.write("{:<12.3f} {:<10.4f} {:<10.4f} {:<12d} {:<12.1f} {:<12.3f} {:<12.4f} "
                          "{:<10.4f} {:<13.4f} {:<14.6f} {:<12.4f} {:<12.4f}\n".format(
                              tt, st["last_dt"], st["min_dt"] if st["min_dt"] else st["last_dt"],

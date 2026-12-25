@@ -97,6 +97,7 @@ class Engine:
         # a coarse cell is active if any of its fine sub-cells is valid
         okc = vpad.reshape(nyc, r, nxc, r).any(axis=(1, 3))
         self.okc = okc
+        self.share = vpad.reshape(nyc, r, nxc, r).mean(axis=(1, 3))    # of the cell, inside the grid
         zfx, nf2x, zfy, nf2y = sg.all_faces(t)
         # a side that is FREE on some cells only: the others' sub-edges stand as high as a NoData
         # cell's do (hi), so the coarse edge face passes water over its FREE sub-edges alone
@@ -399,7 +400,7 @@ def _run(d, bk, progress, cancel, say):
         # the mean since the last row: the kernels clear the step's own rate before it can be read
         span = tt - write_mass.last_t
         qout = (vout - write_mass.last_out) / span if span > 0 else 0.0
-        area = float((eng.depth2() > DRY_M).sum()) * eng.dxc * eng.dxc
+        area = float(eng.share[eng.depth2() > DRY_M].sum()) * eng.dxc * eng.dxc
         mass_f.write("{:<12.3f} {:<10.4f} {:<10.4f} {:<12d} {:<12.1f} {:<12.3f} {:<12.4f} "
                      "{:<10.4f} {:<13.4f} {:<14.6f} {:<12.4f} {:<12.4f}\n".format(
                          tt, last_dt, min_dt if steps else last_dt, steps, area, vol, qin,
