@@ -133,6 +133,54 @@ def test_boann_opencl_window_follows_a_narrow_flood():
         shutil.rmtree(d, True)
 
 
+def test_boann_opencl_side_free_in_part_matches_cpu_build():
+    """A side FREE on some cells only, the others walls or at a level, on OpenCL: FV1, FV2, DG2 and the
+    quadtree FV1 (walls only) within 1 cm and 0.1 m/s of the CPU build, the same volume out within
+    0.1 %. The kernels read which cells are FREE past the cells of ok, a longer buffer than the grid."""
+    _need_opencl()
+    from boann.hydro import engine_fvq
+    from test_boann_free_edge import _part_deck
+    d = tempfile.mkdtemp(prefix="boann_ocl_part_")
+    try:
+        walls = [(7, 12, "FREE")]
+        for solver, edge, bci in [(s, e, b) for s in ("fv1", "fv2", "dg2")
+                                  for e, b in (("E", walls), ("N", walls + [(24, 29, "HFIX 11.3")]))] + \
+                [("fvq", "E", walls)]:
+            got = {}
+            for backend in ("cpu", "opencl"):
+                f = os.path.join(d, solver, edge, backend)
+                par, _h = _part_deck(f, edge, bci, sim=60.0)
+                s = engine_fvq.run_par(par, backend=backend) if solver == "fvq" else \
+                    _run(solver, par, backend)
+                assert s["backend"] == backend, (solver, s["backend"])
+                got[backend] = (s["outflow_m3"], [read_asc(os.path.join(f, "res", "run." + e))
+                                                  for e in ("max", "maxVc")])
+            (qa, a), (qb, b) = got["cpu"], got["opencl"]
+            assert qa > 100.0 and abs(qa - qb) < 1e-3 * qa, (solver, edge, qa, qb)
+            off = [float(np.abs(x - y).max()) for x, y in zip(a, b)]
+            assert off[0] < 0.01 and off[1] < 0.1, (solver, edge, off)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_opencl_eddy_viscosity_beside_walls_matches_cpu_build():
+    """DG2 `visc wu` beside a levee, a gate 1 mm off its sill and a crest under water, along rows and
+    along a column, on OpenCL: within 1 cm and 0.02 m/s of the CPU build, and still behind the levee."""
+    _need_opencl()
+    from test_boann_ice_n_visc import _two_lanes
+    d = tempfile.mkdtemp(prefix="boann_ocl_visc_")
+    try:
+        for wall in ("levee", "crack", "low"):
+            for turn in (False, True):
+                a, b = (_two_lanes(os.path.join(d, "{}{}{}".format(wall, turn, k)), wall, turn=turn,
+                                   backend=k) for k in ("cpu", "opencl"))
+                off = [float(np.abs(a[e] - b[e]).max()) for e in (".max", ".maxVc")]
+                assert off[0] < 0.01 and off[1] < 0.02, (wall, turn, off)
+                assert wall != "levee" or float(b[".maxVc"][3:].max()) == 0.0, (wall, turn)
+    finally:
+        shutil.rmtree(d, True)
+
+
 def _subfv_channel_deck(folder, r, sim=120.0):
     """A fine DEM of a channel below a flat floodplain with a start pool over the left end; closed
     walls, 'subgrid r' so the sub-grid FV solver runs on the coarsened grid."""
