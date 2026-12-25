@@ -141,10 +141,12 @@ class Engine:
         self.series, self.steps = inflow + gates, np.union1d(t_in, t_gate)
         n_values = sum(len(s[1]) for s in self.series)
         n_src = len(d.src_cells)
+        # each fine source cell's coarse cell (several in one cell just accumulate)
+        src_at = [(rr // r) * nxc + cc // r for rr, cc, _k in d.src_cells]
         cpack = None
         if self.culverts:
             cpack = cv.kernel_pack(self.culverts, self.cgrid, self.culvert_settings, n_src + 1,
-                                   points=list(d.src_cells))
+                                   points=src_at)
         bblock, bbits = np.zeros(0), []
         if self.bridges:
             bblock, bbits = brg.kernel_pack(self.bridges, self.bridge_settings)
@@ -205,9 +207,8 @@ class Engine:
         okb = a["ok"]
         for c, bit in bbits + zbits:                   # on the cell west / north of the face
             okb[c] |= np.uint8(bit)
-        # map each fine source cell to its coarse cell (several in one cell just accumulate)
-        for i, (rr, cc, k) in enumerate(d.src_cells):
-            a["s_cell"][i] = (rr // r) * nxc + (cc // r)
+        for i, (_r, _c, k) in enumerate(d.src_cells):
+            a["s_cell"][i] = src_at[i]
             a["s_series"][i] = k
         self.src_rc = (np.array([s[0] // r for s in d.src_cells], int),
                        np.array([s[1] // r for s in d.src_cells], int))
