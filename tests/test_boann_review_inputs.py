@@ -342,6 +342,14 @@ def test_boann_review_soil_values_in_range_run_as_before():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_review_runon_at_zero_is_off():
+    valid = np.ones((3, 3), bool)
+    for v in ("0", "0.0", "off", "no", "false", True, "1"):
+        par = dict({k: str(x) for k, x in GA.items()}, losses="greenampt", runon=v)
+        on = losses.from_par(par, ".", valid.shape, valid).runon
+        assert on is (v in (True, "1")), "runon {} gave {}".format(v, on)
+
+
 def test_boann_review_nscale_keeps_the_no_data_cells_of_a_manning_grid():
     need_cpu_build()
     tmp = tempfile.mkdtemp(prefix="boann_rev_")
