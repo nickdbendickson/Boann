@@ -891,12 +891,14 @@ def _run(d, bk, progress, cancel, say):
         def track(tt):
             # depth on the fine grid; velocity = the coarse cell's face discharges over its mean
             # depth (volume / cell area), spread over its fine cells
-            hc = a["V"].reshape(nyc, nxc).astype(np.float64) / (dxc * dxc)
-            qx = a["qx"].reshape(nyc, nxc + 1).astype(np.float64)
-            qy = a["qy"].reshape(nyc + 1, nxc).astype(np.float64)
-            uc, vc = tracker.cell_velocity(qx, qy, hc)
-            upf = lambda x: np.repeat(np.repeat(x, r, axis=0), r, axis=1)[:d.nyf, :d.nxf]  # noqa
-            trk.sample(tt, m.fine_depth(m.eta()), upf(uc), upf(vc), faces=(qx, qy))
+            qx = a["qx"].reshape(nyc, nxc + 1)
+            qy = a["qy"].reshape(nyc + 1, nxc)
+            u = v = None
+            if trk.needs(tt)[0]:
+                hc = a["V"].reshape(nyc, nxc).astype(np.float64) / (dxc * dxc)
+                upf = lambda x: np.repeat(np.repeat(x, r, axis=0), r, axis=1)[:d.nyf, :d.nxf]  # noqa
+                u, v = (upf(x) for x in tracker.cell_velocity(qx, qy, hc))
+            trk.sample(tt, m.fine_depth(m.eta()), u, v, faces=(qx, qy))
 
         if trk is not None:
             if not resumed:

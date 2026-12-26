@@ -779,10 +779,10 @@ def _run(d, bk, progress, cancel, say):
                           d.saveint, restart.frame_sums(resumed[4]) if resumed else ())
 
     def track(t):
-        h = h_now()
+        vel, _faces = trk.needs(t)
         qx, qy = eng.faces()
-        u, v = tracker.cell_velocity(qx, qy, h)
-        trk.sample(t, h, u, v, faces=(qx, qy))
+        u, v = tracker.cell_velocity(qx, qy, h_now()) if vel else (None, None)
+        trk.sample(t, eng.grid("h"), u, v, faces=(qx, qy))
 
     # the batch halts for each product sample due on its way (run_steps)
     halts = dict(due=lambda: trk.next_t, sample=track) if trk is not None else {}
