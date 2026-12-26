@@ -8,6 +8,10 @@ self-consistent manifest, defeating the whole point of shipping hashes. This che
 folder EXCEPT the ones actually built this run against its existing manifest, with the same equality
 gate the loader uses, and fails loudly on a missing manifest, a corrupt manifest, or any mismatch.
 
+It also checks that each folder, the ones built this run too, holds every solver's library for THIS
+source, in single and in double: a library's name carries the hash of the source it was built from, so
+a folder left from an older version lacks them, and a computer with no compiler could not run.
+
     python3 tools/verify_prebuilts.py                 # verify every platform folder
     python3 tools/verify_prebuilts.py --built linux-x64   # skip a folder built fresh this run
 """
@@ -66,6 +70,24 @@ def verify_collected(root, built=()):
     return folders, checked
 
 
+def missing_libraries(root):
+    """{platform folder: [the solvers' specs it has no library of this source for]}, for the folders under
+    `root` that hold any library."""
+    from boann.hydro import backends as be
+    from build_prebuilts import SPECS
+    out = {}
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        d = os.path.join(root, name)
+        have = {n for n in os.listdir(d) if n.endswith(EXTS)} if os.path.isdir(d) else set()
+        if have and not name.startswith("."):
+            ext = be.library_ext(name.split("-")[0])
+            gone = [s.name for s in SPECS
+                    if not have & {be.cpu_library_name(s, ext, omp) for omp in (True, False)}]
+            if gone:
+                out[name] = gone
+    return out
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default=None,
@@ -83,6 +105,14 @@ def main(argv):
         folders, checked = verify_collected(root, built)
     except ValueError as e:
         print("refusing to publish: " + str(e), file=sys.stderr)
+        return 1
+    gone = missing_libraries(root)
+    for name, specs in gone.items():
+        print("refusing to publish: {} has no library of this version's source for {}. On a {} computer run "
+              "tools/build_prebuilts.py and tools/write_prebuilt_hashes.py --platform {}, and commit the "
+              "folder (or remove it, to ship none)".format(name, ", ".join(specs), name, name),
+              file=sys.stderr)
+    if gone:
         return 1
     print("verified {} pre-collected binary(ies) across {} platform folder(s)".format(
         checked, len(folders)))

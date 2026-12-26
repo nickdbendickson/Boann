@@ -357,7 +357,7 @@ class Tracker(object):
                                     np.float64),
               "frame_sums": np.asarray(self.nc.sums if self.nc is not None else [], np.uint32)}
         if self.over_prev is not None:
-            st["over_prev"] = self.over_prev.astype(np.float64)     # as before 16.1.2
+            st["over_prev"] = self.over_prev.astype(np.float64)     # as before 16.1.4
         if self.point_rows:
             st["point_rows"] = np.asarray(self.point_rows, np.float64)
         if self.line_rows:
