@@ -8,8 +8,9 @@ library but could not replace the cached copy".
 - boann_cpu_build_threads_build_once: threads of one process compile as often as one thread does
   and all get the same library.
 - boann_cpu_build_uses_the_copy_another_process_published: where the library cannot be replaced
-  because another process put its own there and has it open, that copy is used; no one-core build,
-  no ".failed" mark.
+  because another process put its own there and has it open, that copy is used: the same library
+  and the same ".failed" marks as a build alone (none, and no one-core build, where the compiler
+  has OpenMP).
 - boann_cpu_build_still_says_when_the_copy_cannot_be_replaced: with nothing usable there, the old
   message stays.
 """
@@ -55,6 +56,10 @@ class _FreshCache:
     def libraries(self):
         return sorted(n for n in os.listdir(self.cache) if n.endswith(mfb.library_ext()))
 
+    def marks(self):
+        """The ".failed" marks: one for OpenMP where this compiler has none, else none."""
+        return sorted(n for n in os.listdir(self.cache) if n.endswith(".failed"))
+
 
 def test_boann_cpu_build_threads_build_once():
     with _FreshCache() as one:
@@ -98,14 +103,16 @@ def _refuse_replace(publish):
 def test_boann_cpu_build_uses_the_copy_another_process_published():
     with _FreshCache() as one:
         alone = os.path.basename(mfb.build_cpu_library(mfb.FV_SPEC))
-        n_alone = len(one.builds)
+        n_alone, marks_alone = len(one.builds), one.marks()
     with _FreshCache() as c:
         os.replace = _refuse_replace(publish=True)
         said = []
         out = mfb.build_cpu_library(mfb.FV_SPEC, log=said.append)
-        assert os.path.basename(out) == alone, (out, alone)         # not the one-core build
+        # the library a build alone gives: not the one-core build where the compiler has OpenMP,
+        # and no ".failed" mark that a build alone does not leave
+        assert os.path.basename(out) == alone, (out, alone)
         assert len(c.builds) == n_alone, (c.builds, n_alone)
-        assert not [n for n in os.listdir(c.cache) if n.endswith(".failed")], os.listdir(c.cache)
+        assert c.marks() == marks_alone, (c.marks(), marks_alone)
         assert mfb._cache_verified(out)
         assert not any("could not replace" in s for s in said), said
 
