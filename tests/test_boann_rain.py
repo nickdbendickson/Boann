@@ -323,6 +323,7 @@ def test_boann_rain_mass_log_is_a_running_total_and_the_csv_reads_it_once():
     rain = ((36.0, 0.0), (36.0, 0.9999), (0.0, 1.0), (0.0, 1.5))
     runs = (("acc", mfe.run_par, ()), ("fv1", engine_fv.run_par, ()),
             ("fv2", lambda p, **k: engine_fv.run_par(p, order=2, **k), ()),
+            ("fv2h", lambda p, **k: engine_fv.run_par(p, order=2, one_stage=True, **k), ()),
             ("nit", engine_nit.run_par, ("subgrid 2",)))
     for name, run, extra in runs:
         d = tempfile.mkdtemp(prefix="rain_mass_" + name + "_")

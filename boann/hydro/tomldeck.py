@@ -58,7 +58,7 @@ writes that .par so it can be read or kept.
     restartfile = "results/run.restart.npz"     # pick a run up from a restart file
 
     [solver]
-    name = "acc"                 # acc, fv, fv2, dg2, subfv, nit (the command line's --solver wins)
+    name = "acc"                 # acc, fv, fv2, fv2h, dg2, subfv, nit (the command line's --solver wins)
     limitslopes = true           # any other key is a .par word: true writes the bare word,
     facerule = "slope"           # false leaves it out, a value writes "word value"
     ndepth = "0.2 0.06 2.0 0.025"  # one depth-varying n curve everywhere (ACC, FV1, DG2; 14.6.0)

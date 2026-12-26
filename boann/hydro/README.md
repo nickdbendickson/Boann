@@ -19,7 +19,7 @@ It reads a `.par` deck (`.par`, `.dem.asc`, `.bci`, `.bdy`, optional `.n.asc`, `
 `.inittm`, `.maxtm`, `.mxe`, `-NNNN.wd`) plus `.mass`, `.discharge` and, only when a breach file is
 set, `.bed` and `.pool`.
 
-On a Mac with a Metal GPU it runs there. On Windows with an Intel Arc, ACC, FV1, FV2, DG2 and
+On a Mac with a Metal GPU it runs there. On Windows with an Intel Arc, ACC, FV1, FV2, `fv2h`, DG2 and
 sub-grid FV run on the Arc through OpenCL (Boann 14.19.0). Everything else runs on the CPU build of
 the same kernels (a C++ compiler, or a prebuilt library); another OpenCL GPU runs when asked for.
 `--backend` or `DAMSAFETY_MF_BACKEND=metal|opencl|cpu` forces one: `cpu` brings back the
@@ -31,7 +31,7 @@ numbers any solver computes in, on the CPU or a GPU:
 | Solver | CPU, `auto` | GPU, `auto` | `single` | `double` |
 |---|---|---|---|---|
 | `acc`, `accq`, `nit` | double | single | CPU, Metal, OpenCL | CPU, OpenCL |
-| `fv`, `fv2`, `dg2`, `fvq`, `subfv` | single | single | CPU, Metal, OpenCL | CPU, OpenCL |
+| `fv`, `fv2`, `fv2h`, `dg2`, `fvq`, `subfv` | single | single | CPU, Metal, OpenCL | CPU, OpenCL |
 
 Single is right for most flood maps. Double is for a small inflow or light rain on deep water, for a
 mass balance that must close, and for checking whether a result depends on rounding. It needs an OpenCL
@@ -55,7 +55,7 @@ compile. (Measured with other programs running: take them as a guide.)
 | `precision.py` | `--precision`: the words, and the double text of the finite-volume kernels, made from their float source. |
 | `fvdeck.py` | The FV family's deck (boundaries through `bc9.py`) and the terrain breach. |
 | `breach_trigger.py` | The breach file's optional level-and-duration start (`trigger_level_m`, `trigger_duration_s`), shared by every solver that cuts the notch. |
-| `engine_fv.py`, `engine_fv2.py`, `engine_dg2.py`, `engine_subfv.py`, `engine_nit.py` | The FV1/FV2/DG2, sub-grid FV and NIT drivers: the same deck and result files. |
+| `engine_fv.py`, `engine_fv2.py`, `engine_fv2h.py`, `engine_dg2.py`, `engine_subfv.py`, `engine_nit.py` | The FV1/FV2/DG2, sub-grid FV and NIT drivers: the same deck and result files. |
 | `culvert.py`, `culvert_cases.py` | Culverts for the ACC, NIT, FV1, FV2 and DG2 engines: the culvert file reader, HDS-5 rating tables, the patches a culvert draws from and feeds, and the test decks (flat channel, closed box, valley with a road fill). See the culverts section below. |
 | `losses.py`, `losses_prep.py` | Rainfall losses for rain on the grid (SCS curve number, Green-Ampt) on ACC, NIT, FV1, FV2 and DG2, and `boann losses`, which writes their grids from land cover and soils. See the rainfall losses section below. |
 | `reservoir.py` | A level-pool reservoir with a breach as a boundary (`reservoirfile`): routes the pool through an overtopping, piping or erosion breach and puts the outflow on the grid as point inflows. See the reservoir section below. |
@@ -79,7 +79,7 @@ compile smoke so a PATH stub without headers is skipped); it is compiled once in
 **As a program of its own (Runner 3.62.0, Boann 1.0.0)** - no QGIS, only Python 3 and numpy:
 
 ```
-python3 boann.py run DECK.par [--solver acc|accq|fv|fv2|fvq|dg2|subfv|nit]
+python3 boann.py run DECK.par [--solver acc|accq|fv|fv2|fv2h|fvq|dg2|subfv|nit]
                               [--backend auto|metal|cpu|opencl]
                               [--precision auto|single|double]
                               [--no-limiter] [--progress] [--quiet] [--stats-json stats.json]
@@ -1768,6 +1768,35 @@ kind, closed-box mass, FREE / HFIX / HVAR / inflow / rain balance, breach cell d
   Apple GPU.
 - Shock-capturing finite-volume scheme for steep dam-break fronts.
 
+## FV2 in one stage (`--solver fv2h`, Boann 16.2.0)
+
+FV2 makes two sweeps of the grid a step (SSP-RK2). `fv2h` makes one: each cell's own state is taken half a
+step ahead with its limited slopes, the bed and the friction (MUSCL-Hancock), and one set of HLLC fluxes
+between those states makes the whole step. The reconstruction, the time step, the walls, the edges and the
+crest, bridge, structure and culvert rules are FV2's; the update is FV1's, one kernel's text (a test guards
+the copy). It takes FV2's decks and options and writes its files, and stops on what FV2 stops on (`visc`,
+`ndepth`). `fv2` itself is unchanged.
+
+- **Speed.** 1.38 times FV2 on the Intel Arc 140T (two dam-break floods of 5 hours on 10 m cells; FV1 is 1.9 times).
+- **Accuracy.** Two North Dakota dam breaks on 10 m cells against DG2 on 5 m: the flooded areas overlap by
+  0.955 and 0.969, FV2's by 0.954 and 0.969. On the same cells `fv2h` and FV2 overlap by 0.998 and 0.999.
+- **Where no half step is taken**, so that part of the step is first order in time: films under 0.01 mm, the
+  cells beside a crest, structure or bridge face (the slopes across one are no flow), and a cell that takes in
+  water from a point source or culvert, with its four neighbours. With a half step there the source cell stood
+  a third too deep, by the length of the step.
+- **Edges.** On these `fv2h` is not FV2. (1) At a FREE edge the outflow floor (the normal-depth speed) stops at
+  the wave speed. Water that is faster leaves at its own speed; lifted while it still speeds up, it left a false
+  spike one cell inside the edge (3 m of water down a slope of 0.4 on 5 m cells: 10.7 m, now 2.95 m, as on a grid
+  that goes on past the edge; FV2 3.3 m, and on a slope of 0.05 6.9 m for 2.65 m). (2) A cell under a water level
+  (HFIX, HVAR) takes no FREE edge's slope when another reach of that side is FREE. (3) A point inflow on a FREE
+  edge whose ground falls outward shortens the step as in FV1, and makes no water.
+- **A sudden inflow on dry ground** (full rate from the first moment) peaks 4 to 9 % above FV2 in the source cell
+  and its neighbours, in the first few steps only. One that rises over some seconds does not.
+- **A small inflow into deep water** in single precision is rounded away less than by the other finite-volume
+  solvers (3 m3/s on a lake 70 m deep, 90 m cells: a tenth lost, FV2 98 %), but a smaller one still is.
+- The slopes are those of the step's start. Taken again from the half-time state the scheme is unstable above
+  a Courant number of 0.35.
+
 ## The shock-capturing FV scheme
 
 The full 2-D shallow-water equations in conserved form (`h`, `hu`, `hv`), first order in space,
@@ -1833,7 +1862,7 @@ forward Euler in time:
   long whatever the inflow. The peak in the source cell was then too high (22 m for 5.3 m on FV1 in
   `test_boann_first_step.py`'s case at `initial_tstep` 10), and the depth clip could make water: on
   FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` less, and most where it then fell at
-  once. Where the source cell is on a FREE edge whose ground falls outward, FV1 and `fvq` count the
+  once. Where the source cell is on a FREE edge whose ground falls outward, FV1, `fv2h` and `fvq` count the
   outflow speed too, also after the inflow stops (several times the steps on a steep edge); on FV2
   and DG2 keep a point inflow a cell or more inside such an edge, or they can make water there.
   Sub-grid FV

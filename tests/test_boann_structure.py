@@ -43,6 +43,7 @@ def _quiet(*_a, **_k):
 RUN = {"acc": lambda p: e9.run_par(p, backend="cpu", log=_quiet),
        "fv1": lambda p: ef.run_par(p, backend="cpu", log=_quiet),
        "fv2": lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=2),
+       "fv2h": lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=2, one_stage=True),
        "nit": lambda p: en.run_par(p, backend="cpu", log=_quiet),
        "dg2": lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=3)}
 
@@ -139,11 +140,11 @@ def test_boann_structure_weir_matches_law():
     gives back the inflow, free (2 m drop behind it) and drowned (tailwater 0.9 H), on ACC and NIT
     within 2 % and FV1 and FV2 within 3 %; mass exact on ACC and NIT."""
     need_cpu_build()
-    for engine, tol in (("acc", 0.02), ("nit", 0.02), ("fv1", 0.03), ("fv2", 0.03)):
+    for engine, tol in (("acc", 0.02), ("nit", 0.02), ("fv1", 0.03), ("fv2", 0.03), ("fv2h", 0.03)):
         for q, zdn in ((1.0, -2.0), (1.0, 0.0)):
             law, s = _weir_case(engine, q, zdn)
             assert abs(law - q) < tol * q, (engine, q, zdn, law)
-            if engine not in ("fv1", "fv2"):
+            if engine not in ("fv1", "fv2", "fv2h"):
                 assert abs(s["mass_error_m3"]) < 1e-6, (engine, s["mass_error_m3"])
             st = s["structures"][0]
             assert st["name"] == "w1" and st["faces"] >= 1 and abs(st["share"] - 1.0) < 1e-9
@@ -153,7 +154,7 @@ def test_boann_structure_gate_submerged_and_closed():
     """A submerged gate (sill 0, opening 0.3 m, tailwater held at 1.2 m) passes the submerged
     gate law at the modelled levels; a closed gate passes nothing (ACC, NIT, FV1, FV2 and DG2)."""
     need_cpu_build()
-    for engine in ("acc", "nit", "fv1", "fv2", "dg2"):
+    for engine in ("acc", "nit", "fv1", "fv2", "fv2h", "dg2"):
         d = tempfile.mkdtemp(prefix="stg_")
         try:
             # W 10 m: NIT at subgrid 2 sloshes in a still 1.6 m pool 8 m wide even with no
@@ -198,7 +199,7 @@ def test_boann_structure_pump_stops_at_off_level():
     on level, stops near the off level (within a cell's draw), and the run's mass is exact
     (ACC, NIT; FV1 and FV2 within 0.5 m3)."""
     need_cpu_build()
-    for engine in ("acc", "nit", "fv1", "fv2"):
+    for engine in ("acc", "nit", "fv1", "fv2", "fv2h"):
         d = tempfile.mkdtemp(prefix="stp_")
         try:
             dx, W, L = 2.0, 8.0, 200.0
@@ -217,7 +218,7 @@ def test_boann_structure_pump_stops_at_off_level():
             s = RUN[engine](par)
             pond = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])[:, xc < 60]
             assert 0.2 < pond.mean() < 0.4, (engine, pond.mean())
-            tol = 0.5 if engine in ("fv1", "fv2") else 1e-6
+            tol = 0.5 if engine in ("fv1", "fv2", "fv2h") else 1e-6
             assert abs(s["mass_error_m3"]) < tol, (engine, s["mass_error_m3"])
             pk = [c for c in s["culverts"] if c["name"] == "p1"][0]
             assert pk["pump"] is True and abs(pk["peak_q_m3s"] - 0.6) < 0.05, (engine, pk)
@@ -258,7 +259,7 @@ def test_boann_structure_lake_at_rest():
     """Still water over a weir crest stays still (no flux between equal levels), and water below
     the crest stays behind it (ACC, NIT, FV1, FV2 and DG2)."""
     need_cpu_build()
-    for engine in ("acc", "nit", "fv1", "fv2", "dg2"):
+    for engine in ("acc", "nit", "fv1", "fv2", "fv2h", "dg2"):
         d = tempfile.mkdtemp(prefix="str_")
         try:
             dx, W, L = 2.0, 8.0, 80.0

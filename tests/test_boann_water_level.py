@@ -35,7 +35,7 @@ from boann.hydro import engine_fv as fve
 from boann.hydro import fvdeck
 from common import Skip, need_cpu_build as _need_cpu_build
 
-SOLVERS = ("acc", "fv1", "fv2", "dg2")
+SOLVERS = ("acc", "fv1", "fv2", "fv2h", "dg2")
 
 
 def _deck(folder, z, bci, bdy=None, h0=None, sim=600.0, dx=10.0, n=0.03, extra=()):
@@ -72,7 +72,8 @@ def _run(par, solver, **env):
         os.environ.update(env)
         if solver == "acc":
             return mfe.run_par(par, backend="cpu")
-        return fve.run_par(par, backend="cpu", order={"fv1": 1, "fv2": 2, "dg2": 3}[solver])
+        return fve.run_par(par, backend="cpu", order={"fv1": 1, "dg2": 3}.get(solver, 2),
+                           one_stage=solver == "fv2h")
     finally:
         for k, v in keep.items():
             if v is None:
@@ -248,7 +249,7 @@ def test_boann_water_level_skips_give_the_same_answer():
                 ("acc", {"DAMSAFETY_MF_TILES": "0", "DAMSAFETY_MF_SKIP": "0"},
                  {"DAMSAFETY_MF_CPU_TILES": "1", "DAMSAFETY_MF_SKIP": "0"})]
         runs += [(s, {"DAMSAFETY_MF_TILES": "0"}, {"DAMSAFETY_MF_CPU_TILES": "1"})
-                 for s in ("fv1", "fv2", "dg2")]
+                 for s in ("fv1", "fv2", "fv2h", "dg2")]
         for k, (sol, off, on) in enumerate(runs):
             pa = _far_edge_deck(os.path.join(d, "a%d" % k))
             pb = _far_edge_deck(os.path.join(d, "b%d" % k))
@@ -301,7 +302,8 @@ def test_boann_water_level_gpu_matches_cpu_build():
             if sol == "acc":
                 sb = mfe.run_par(pb, backend="metal")
             else:
-                sb = fve.run_par(pb, backend="metal", order={"fv1": 1, "fv2": 2, "dg2": 3}[sol])
+                sb = fve.run_par(pb, backend="metal", order={"fv1": 1, "dg2": 3}.get(sol, 2),
+                                 one_stage=sol == "fv2h")
             assert sb["backend"] == "metal"
             diff = np.abs(_res(pa, "max") - _res(pb, "max")).max()
             assert diff < 0.002, (sol, diff)

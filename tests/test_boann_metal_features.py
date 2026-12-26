@@ -253,24 +253,24 @@ def _feature(case, solvers, tol=DEPTH_TOL):
 
 
 def test_boann_metal_culvert_matches_cpu_build():
-    _feature(_culvert, ("acc", "fv", "fv2", "dg2", "subfv"))
+    _feature(_culvert, ("acc", "fv", "fv2", "fv2h", "dg2", "subfv"))
 
 
 def test_boann_metal_culvert_box_matches_cpu_build():
-    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
+    _feature(_culvert_box, ("acc", "nit", "fv", "fv2", "fv2h", "dg2", "subfv"))
 
 
 def test_boann_metal_bridge_matches_cpu_build():
-    _feature(_bridge, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
+    _feature(_bridge, ("acc", "nit", "fv", "fv2", "fv2h", "dg2", "subfv"))
 
 
 def test_boann_metal_weir_matches_cpu_build():
-    _feature(_weir, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
+    _feature(_weir, ("acc", "nit", "fv", "fv2", "fv2h", "dg2", "subfv"))
 
 
 def test_boann_metal_gate_matches_cpu_build():
-    _feature(_gate, ("acc", "nit", "fv", "fv2", "dg2", "subfv"))
+    _feature(_gate, ("acc", "nit", "fv", "fv2", "fv2h", "dg2", "subfv"))
 
 
 def test_boann_metal_breakline_matches_cpu_build():
-    _feature(_breakline, ("acc", "fv", "fv2", "dg2", "subfv", "accq", "fvq"))
+    _feature(_breakline, ("acc", "fv", "fv2", "fv2h", "dg2", "subfv", "accq", "fvq"))

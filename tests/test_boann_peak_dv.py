@@ -31,7 +31,7 @@ from common import Skip
 
 
 OLD_EXTS = ("max", "maxVc", "inittm", "maxtm", "mxe", "mass")
-SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
+SOLVERS = ("acc", "fv", "fv2", "fv2h", "dg2", "subfv", "subli")
 # Result files a Boann change MEANT to move, by the version that moved them: {solver: (version, files)}.
 # They are not held byte-identical to an origin/main older than that version; from the day main has it
 # they are again, with nothing to edit here. A later change that moves results on purpose puts its own
@@ -43,6 +43,8 @@ SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
 # 14.19.1, and by 0.002 m (sub-grid FV) against 16.0.0.
 MOVED = {"acc": ("15.0.0", OLD_EXTS), "subli": ("15.0.0", OLD_EXTS), "subfv": ("16.0.2", OLD_EXTS)}
 MOVED_M = 0.03
+# Solvers a version added: an older origin/main has no results of theirs to compare with.
+ADDED = {"fv2h": "16.2.0"}
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
 ROUND = 0.0005
 
@@ -129,6 +131,13 @@ def test_boann_peak_dv_results_may_differ_from_an_older_main_only():
     assert set(_moved("14.19.1")) == set(_moved("9.0.0")) == {"acc", "subli", "subfv"}
     assert set(_moved("15.0.0")) == set(_moved("15.10.0")) == set(_moved("16.0.1")) == {"subfv"}
     assert _moved("16.0.2") == _moved("16.10.0") == _moved("100.0.0") == {}
+    assert "fv2h" not in _in_main("16.1.1") and set(SOLVERS) - set(_in_main("16.1.1")) == {"fv2h"}
+    assert _in_main("16.2.0") == _in_main("16.10.0") == SOLVERS
+
+
+def _in_main(main):
+    """The solvers an origin/main of version main has."""
+    return tuple(s for s in SOLVERS if s not in ADDED or _version(main) >= _version(ADDED[s]))
 
 
 def _but_outflow(mass):
@@ -153,6 +162,7 @@ def test_boann_peak_dv_leaves_existing_results_identical_to_main():
     line = [ln for ln in main.splitlines() if ln.startswith("BOANN_VERSION")]
     assert line, "origin/main's version.py names no BOANN_VERSION"
     moved = _moved(line[0].split('"')[1])
+    solvers = _in_main(line[0].split('"')[1])
     wt = tempfile.mkdtemp(prefix="boann_dv_main_")
     out = tempfile.mkdtemp(prefix="boann_dv_cmp_")
     try:
@@ -167,8 +177,7 @@ root, dest = sys.argv[1], sys.argv[2]
 sys.path.insert(0, root)
 from boann.hydro import cli
 from boann.hydro.cases import valley_deck
-solvers = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
-for solver in solvers:
+for solver in sys.argv[3].split(","):
     folder = os.path.join(dest, solver)
     par = valley_deck(folder, ny=18, nx=28, dx=20.0, sim_s=400.0, peak_cms=120.0,
                       hole=False, pond=True, nfile=False, gauge=False)
@@ -177,13 +186,13 @@ print("old-ok")
 """
         old_dest = os.path.join(out, "old")
         os.makedirs(old_dest)
-        run = subprocess.run([sys.executable, "-c", script, wt, old_dest],
+        run = subprocess.run([sys.executable, "-c", script, wt, old_dest, ",".join(solvers)],
                              capture_output=True, text=True,
                              env=dict(os.environ, PYTHONPATH=wt, DAMSAFETY_MF_THREADS="1"))
         if run.returncode != 0 or "old-ok" not in run.stdout:
             raise AssertionError("origin/main run failed:\n{}\n{}".format(run.stdout, run.stderr))
         with _env(DAMSAFETY_MF_THREADS="1"):
-            for solver in SOLVERS:
+            for solver in solvers:
                 folder = os.path.join(out, "new", solver)
                 cli.run(_small_deck(folder), solver=solver, backend="cpu", quiet=True)
                 if solver in moved:

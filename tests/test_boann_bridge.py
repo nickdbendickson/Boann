@@ -41,6 +41,10 @@ def _run_fv2(par, **kw):
     return ef.run_par(par, order=2, **kw)
 
 
+def _run_fv2h(par, **kw):
+    return ef.run_par(par, order=2, one_stage=True, **kw)
+
+
 def _b1(q, tail, rules="full", bridge=True, dx=2.0, backend="cpu", sim=2400.0, engine="acc",
         r=1, span=None, at=None, **kw):
     """(upstream depth, downstream depth, stats) next to the bridge at the run's end: the cells
@@ -50,7 +54,7 @@ def _b1(q, tail, rules="full", bridge=True, dx=2.0, backend="cpu", sim=2400.0, e
     try:
         extra = ["bridge_rules " + rules] + (["subgrid {}".format(r)] if engine == "nit" else [])
         par = cc.b1_channel(d, dx=dx, q=q, tail=tail, sim=sim, bridge=bridge, extra=extra, **kw)
-        run = {"acc": e9.run_par, "nit": en.run_par, "fv1": ef.run_par, "fv2": _run_fv2,
+        run = {"acc": e9.run_par, "nit": en.run_par, "fv1": ef.run_par, "fv2": _run_fv2, "fv2h": _run_fv2h,
                "dg2": _run_dg2}[engine]
         s = run(par, backend=backend, log=_quiet)
         h = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])
@@ -330,6 +334,7 @@ def test_boann_bridge_nit_and_fv1_pool_at_rest_and_empty_file():
                                                          log=_quiet)),
                           ("fv1", lambda p: ef.run_par(p, backend="cpu", log=_quiet)),
                           ("fv2", lambda p: _run_fv2(p, backend="cpu", log=_quiet)),
+                          ("fv2h", lambda p: _run_fv2h(p, backend="cpu", log=_quiet)),
                           ("dg2", lambda p: _run_dg2(p, backend="cpu", log=_quiet))):
             f = os.path.join(d, name)
             par = cc.b1_channel(f, dx=2.0, q=0.0, tail=5.0, sim=600.0)

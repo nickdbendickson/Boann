@@ -1151,7 +1151,7 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                          "away, or up: use acc, or --precision double"
                          if (stats.get("scheme"), stats.get("precision")) == ("nit", "float32") or
                          stats.get("precision") != "float64" and
-                         stats.get("scheme") in ("fv", "fv2", "dg2", "fvq") else ""))
+                         stats.get("scheme") in ("fv", "fv2", "fv2h", "dg2", "fvq") else ""))
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")

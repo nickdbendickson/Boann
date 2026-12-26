@@ -106,6 +106,7 @@ def _ridge_deck(folder, sim_s=40.0, h0=1.5):
 # test_boann_acc9.py); the shock-capturing solvers keep TerrainBreach (fvdeck.py), tested here.
 _SOLVERS = (("fv1", lambda par: engine_fv.run_par(par, backend="cpu", order=1)),
             ("fv2", lambda par: engine_fv.run_par(par, backend="cpu", order=2)),
+            ("fv2h", lambda par: engine_fv.run_par(par, backend="cpu", order=2, one_stage=True)),
             ("dg2", lambda par: engine_fv.run_par(par, backend="cpu", order=3)))
 
 

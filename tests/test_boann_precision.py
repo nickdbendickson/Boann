@@ -24,8 +24,8 @@ from boann.hydro.cases import valley_deck
 from common import Skip, grid, need_cpu_build
 from test_boann_acc9 import Case, _need_opencl
 
-FV = (be.FV_SPEC, be.FV2_SPEC, be.DG2_SPEC, be.FVQ_SPEC, sb.SUBFV_SPEC)
-SOLVERS = ("acc", "accq", "nit", "fv", "fv2", "dg2", "fvq", "subfv")
+FV = (be.FV_SPEC, be.FV2_SPEC, be.FV2H_SPEC, be.DG2_SPEC, be.FVQ_SPEC, sb.SUBFV_SPEC)
+SOLVERS = ("acc", "accq", "nit", "fv", "fv2", "fv2h", "dg2", "fvq", "subfv")
 MORE = {"accq": ["qt_maxlevel 2"], "fvq": ["qt_maxlevel 2"], "nit": ["subgrid 2"],
         "subfv": ["subgrid 2"]}
 
@@ -169,7 +169,7 @@ def test_boann_precision_opencl_double_matches_the_cpu():
     need_cpu_build()
     d = tempfile.mkdtemp(prefix="boann_prec_")
     try:
-        for s in ("acc", "fv", "fv2"):
+        for s in ("acc", "fv", "fv2", "fv2h"):
             a, b = _deck(os.path.join(d, s, "a"), s), _deck(os.path.join(d, s, "b"), s)
             sa = cli.run(a, solver=s, backend="cpu", quiet=True, products="none", precision="double")
             sb_ = cli.run(b, solver=s, backend="opencl", quiet=True, products="none", precision="double")
@@ -185,7 +185,7 @@ def test_boann_precision_double_keeps_a_small_inflow_on_deep_water():
     into 200 m of still water, to a millionth."""
     need_cpu_build()
     z = np.zeros((12, 12))
-    for s in ("fv", "fv2", "dg2"):
+    for s in ("fv", "fv2", "fv2h", "dg2"):
         c = Case(z, dx=30.0, start=z + 200.0, sim=600.0, n=0.03,
                  rain="c\n2 seconds\n1 0\n1 1e6\n", extra="precision double\n")
         try:
@@ -281,7 +281,7 @@ def test_boann_precision_double_takes_a_sudden_step_whole():
              "lone": (block(3600.0, 3700.0, 2e-5), 7.2, 3800.0, 20000.0)}
     d = tempfile.mkdtemp()
     try:
-        for solver in ("fv", "fv2", "dg2", "fvq", "subfv"):
+        for solver in ("fv", "fv2", "fv2h", "dg2", "fvq", "subfv"):
             for name, (series, massint, sim, want) in cases.items():
                 if solver != "fv" and name == "tenth":
                     continue
@@ -328,7 +328,7 @@ def test_boann_precision_engine_command_lines_take_the_word():
     need_cpu_build()
     import importlib
     seen = []
-    for mod in ("engine_fv", "engine_fv2", "engine_dg2", "engine_fvq", "engine_accq"):
+    for mod in ("engine_fv", "engine_fv2", "engine_fv2h", "engine_dg2", "engine_fvq", "engine_accq"):
         m = importlib.import_module("boann.hydro." + mod)
         was = m.run_par
         m.run_par = lambda p, **kw: seen.append((p, kw["backend"], kw["precision"])) or {"wall_s": 0.0}
