@@ -252,6 +252,101 @@ def test_boann_prep_deck_does_not_write_a_culvert_the_run_refuses():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _hand_edited(path, **props):
+    """A shared culvert file of one 10 m culvert with these properties, as a hand edit leaves it."""
+    p = dict({"name": "c1", "barrels": 1, "invert_up_ft": 3.0, "invert_dn_ft": 2.9}, **props)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": p, "geometry": {
+                "type": "LineString", "coordinates": [[15.0, 20.5], [25.0, 20.5]]}}]}, f)
+
+
+def _prep_rc(argv):
+    """(exit code, stderr, what it said) of `boann prep` with these words."""
+    import contextlib
+    import io
+
+    from boann.grid import prep
+    err, said = io.StringIO(), []
+    with contextlib.redirect_stderr(err):
+        rc = prep.main(argv, say=said.append)
+    return rc, err.getvalue(), said
+
+
+def test_boann_prep_reads_the_shape_whatever_its_case_and_refuses_an_unknown_one():
+    """"Pipe" is a pipe, as it is in a .culvert file: it was written as a box without a word. A
+    shape that is neither is refused by name, not made a box; a row without one is still a box."""
+    from boann.grid import crossings as X
+    from boann.hydro import culvert as CV
+    row = {"name": "c1", "barrel_line": [(0.0, 0.0), (10.0, 0.0)], "width_m": 0.9, "height_m": 0.9}
+    d = tempfile.mkdtemp()
+    try:
+        gj, cf = os.path.join(d, "c.geojson"), os.path.join(d, "c.culvert")
+        for word, want in (("Pipe", "pipe"), ("PIPE", "pipe"), (" pipe ", "pipe"),
+                           ("pipe", "pipe"), ("Box", "box"), ("box", "box"), (None, "box"),
+                           ("", "box")):
+            _hand_edited(gj, shape=word, span_ft=3.0, rise_ft=3.0)
+            rc, err, _ = _prep_rc(["deck", gj, cf])
+            assert (rc, err) == (0, ""), (word, rc, err)
+            assert CV.read_culverts(cf)[0].shape == want, word
+            assert X.to_feature(dict(row, shape=word))["properties"]["shape"] == want, word
+            os.remove(cf)
+        for word in ("arch", "Round", "pipe-arch", 3):
+            want = "culvert c1: shape must be box or pipe, not {!r}".format(word)
+            _hand_edited(gj, shape=word, span_ft=3.0, rise_ft=3.0)
+            rc, err, _ = _prep_rc(["deck", gj, cf])
+            assert rc == 1 and err.startswith("ERROR: " + want), (word, rc, err)
+            assert not os.path.exists(cf), word
+            try:
+                X.to_feature(dict(row, shape=word))
+            except ValueError as e:
+                assert str(e).startswith(want), e
+            else:
+                raise AssertionError("to_feature took shape {!r}".format(word))
+        # with one size the word still decides: a "Pipe" 3 ft high is not a 3.9 x 3 ft box
+        got = X.to_feature(dict(row, shape="Pipe", width_m=None))["properties"]
+        assert (got["shape"], got["span_ft"]) == ("pipe", got["rise_ft"]), got
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_prep_deck_and_check_read_a_culvert_with_one_size():
+    """A pipe's one size is its diameter, in feet or metres, absent or null. A box needs both, and
+    a row without the sizes it needs stops with its name; both ended in a KeyError traceback."""
+    from boann.grid import prep
+    from boann.hydro import culvert as CV
+    d = tempfile.mkdtemp()
+    real = prep._read_dem
+    try:
+        gj, cf = os.path.join(d, "c.geojson"), os.path.join(d, "c.culvert")
+        # 40 x 40 m of flat ground at 0.8 m in 1 m cells, without a file (so without GDAL)
+        prep._read_dem = lambda path: (np.full((40, 40), 0.8), 0.0, 40.0, 1.0, "")
+        for sizes, want in (({"rise_ft": 3.0}, 0.9144), ({"span_ft": 3.0}, 0.9144),
+                            ({"span_ft": None, "rise_ft": 3.0}, 0.9144),
+                            ({"span_m": 0.6, "rise_m": None}, 0.6), ({"rise_m": 0.6}, 0.6)):
+            _hand_edited(gj, shape="pipe", **sizes)
+            rc, err, _ = _prep_rc(["deck", gj, cf])
+            assert (rc, err) == (0, ""), (sizes, rc, err)
+            c = CV.read_culverts(cf)[0]
+            assert c.shape == "pipe" and c.span == c.rise == want, (sizes, c.span, c.rise)
+            rc, err, said = _prep_rc(["check", gj, "dem.tif"])
+            assert (rc, err) == (0, ""), (sizes, rc, err, said)
+            os.remove(cf)
+        for shape, sizes, miss in (("box", {"rise_ft": 3.0}, "span is"),
+                                   ("box", {"span_ft": 3.0, "rise_ft": None}, "rise is"),
+                                   ("box", {}, "span and rise are"),
+                                   ("pipe", {}, "span or rise (its diameter) is")):
+            _hand_edited(gj, shape=shape, **sizes)
+            for argv in (["deck", gj, cf], ["check", gj, "dem.tif"]):
+                rc, err, _ = _prep_rc(argv)
+                assert rc == 1 and err == "ERROR: culvert c1: {} needed for a {}\n".format(
+                    miss, shape), (argv[0], shape, sizes, rc, err)
+            assert not os.path.exists(cf), (shape, sizes)
+    finally:
+        prep._read_dem = real
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_prep_guess_crossings_bbox_skip_finds_the_same_rows():
     from boann.grid import crossings as X
     rng = np.random.default_rng(3)
