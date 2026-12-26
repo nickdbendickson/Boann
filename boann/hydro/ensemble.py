@@ -375,6 +375,10 @@ def _would_run(path, member, solver, precision=None):
     if solver == "subfv":
         for refuse in (fvdeck.refuse_rain, fvdeck.refuse_breach, fvdeck.refuse_levels):
             refuse(d, "sub-grid FV")
+    if solver == "nit" and d.culvert_path:          # its Model reads them, and places them on its own grid
+        from . import culvert
+        culvert.Settings.from_par(par)
+        culvert.read_culverts(d.culvert_path)
     if solver in ("accq", "fvq"):
         from . import qtbuild
         module.refuse(d)

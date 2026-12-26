@@ -925,9 +925,9 @@ w = (w[:i] + 'AXIS["ellipsoidal height (h)",up,ORDER[3],LENGTHUNIT["metre",1]],'
      if "USAGE" in w[i:] else w[:i] + 'AXIS["ellipsoidal height (h)",up,ORDER[3],LENGTHUNIT["metre",1]]]')
 crest("METRE3D", dem, named("mix.tif", w), 1.0, "--fine-z-unit", "m")
 b.ImportFromEPSG(2265)
-w = 'COMPD_CS["both",{},VERT_CS["",VERT_DATUM["Ellipsoid",2002],UNIT["metre",1],AXIS["Up",UP]]]'
+w = 'COMPD_CS["both",{},VERT_CS["",VERT_DATUM["unknown",2005],UNIT["metre",1],AXIS["Up",UP]]]'
 from boann.grid import crest as C
-a.ImportFromWkt(w.format(b.ExportToWkt()))
+assert a.ImportFromWkt(w.format(b.ExportToWkt())) == 0 and a.GetAttrValue("VERT_CS") == ""
 print("UNNAMED", C._height_unit(a), C._height_unit(b))
 del osr.CoordinateTransformation.GetInverse                         # some GDAL has none
 crest("NOINVERSE", dem, fine, 1.0)

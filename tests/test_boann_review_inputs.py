@@ -628,6 +628,14 @@ def test_boann_review_an_ensemble_names_the_members_own_files_and_the_bci_line()
             got = _stopped(case, out, "bdyfile", "Give bdyfile only", vary=["bdyfile=q100.bdy,q500.bdy"],
                            solver=solver)
             assert "the case itself" not in got, got
+        # a member's culvert no run would take, on NIT too, which reads the file later than the others
+        pipe = _deck(os.path.join(tmp, "pipe"), _slope(16, 24), rain=RAIN, sim=60)
+        for n, span in (("good", 1.2), ("bad", 3.0)):
+            with open(os.path.join(tmp, "pipe", n + ".culvert"), "w") as f:
+                f.write("c 85 85 145 85 shape=pipe span={} rise=1.2 inv_up=100.5 inv_dn=100.4\n".format(span))
+        for solver in ("acc", "nit"):
+            _stopped(pipe, out, "member m002", "a pipe is round", vary=["culvertfile=good.culvert,bad.culvert"],
+                     solver=solver)
         # a file the case lacks is no excuse for a fault it has nothing to do with
         bad = _deck(os.path.join(tmp, "bad"), _slope(16, 24), rain=RAIN, sim=600, extra=["losses scs"])
         write_asc(os.path.join(tmp, "bad", "n1.asc"), np.full((16, 24), 0.05), 0.0, 0.0, 10.0, fmt="%.3f")

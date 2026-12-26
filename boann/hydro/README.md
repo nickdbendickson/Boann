@@ -410,7 +410,8 @@ members run in order, so a later one may start from an earlier one's result (`st
 of `<out>/<name>/results/run.max`): that file is read when its turn comes. A `restartfile` only goes on
 with the case that wrote it, so a member that differs from the one it resumes is refused, for a changed input file only at its turn. A member that
 takes any other input from an earlier one's results is not checked before the first run, and NIT finds an
-inflow point off the grid, or a culvert, structure or bridge it cannot place, only at that member's turn. A `cfl` above 0.7 on ACC, `accq`
+inflow point off the grid, a culvert it cannot place, or a structure or bridge it cannot read or place,
+only at that member's turn. A `cfl` above 0.7 on ACC, `accq`
 or NIT, which run it as 0.7, is named in a warning.
 
 Every ensemble now also writes `ensemble_hazard_ge_H3 / H4 / H5 / H6.tif`, the share of members
