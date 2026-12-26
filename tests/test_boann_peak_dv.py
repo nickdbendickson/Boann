@@ -16,6 +16,7 @@ part of the checkpoint key.
 #   hecras_stage_drops_the_boann_peak_dv_raster
 #   rerun_clears_a_kept_lisflood_dv_copy
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,10 +32,17 @@ from common import Skip
 
 OLD_EXTS = ("max", "maxVc", "inittm", "maxtm", "mxe", "mass")
 SOLVERS = ("acc", "fv", "fv2", "dg2", "subfv", "subli")
-# Result files a Boann change MEANT to move, so they are not held byte-identical to origin/main.
-# Empty: this checkout's boann/ is main's, so every older output stays byte-identical. Name a
-# solver here only while a branch changes its outputs on purpose.
-MOVED = {}
+# Result files a Boann change MEANT to move, by the version that moved them: {solver: (version, files)}.
+# They are not held byte-identical to an origin/main older than that version; from the day main has it
+# they are again, with nothing to edit here. A later change that moves results on purpose puts its own
+# version here. 15.0.0: ACC and NIT ("subli" is NIT's old name) hold their step through events, so every
+# step time, and with it every file, moves a little. 16.0.2: sub-grid FV shortens a step whose inflow
+# would more than double the water in the source cell; in this deck one step does (6.2 to 5.8 s, 12 s
+# into the run). No other finite-volume solver may move. While a solver's files may differ its peak
+# depths stay within MOVED_M of main's: they move by 0.026 m (ACC) and 0.022 m (NIT) at most against
+# 14.19.1, and by 0.002 m (sub-grid FV) against 16.0.0.
+MOVED = {"acc": ("15.0.0", OLD_EXTS), "subli": ("15.0.0", OLD_EXTS), "subfv": ("16.0.2", OLD_EXTS)}
+MOVED_M = 0.03
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
 ROUND = 0.0005
 
@@ -106,6 +114,23 @@ def test_boann_peak_dv_is_the_concurrent_value_on_every_solver():
         shutil.rmtree(d, True)
 
 
+def _version(text):
+    """"14.19.1" -> (14, 19, 1), so that 9.0.0 is older than 14.0.0."""
+    return tuple(int(x) for x in re.findall(r"\d+", text))
+
+
+def _moved(main):
+    """{solver: files} that may differ from an origin/main of version main."""
+    return {s: files for s, (since, files) in MOVED.items() if _version(main) < _version(since)}
+
+
+def test_boann_peak_dv_results_may_differ_from_an_older_main_only():
+    """The exception for results a version moved ends by itself once origin/main is that version."""
+    assert set(_moved("14.19.1")) == set(_moved("9.0.0")) == {"acc", "subli", "subfv"}
+    assert set(_moved("15.0.0")) == set(_moved("15.10.0")) == set(_moved("16.0.1")) == {"subfv"}
+    assert _moved("16.0.2") == _moved("16.10.0") == _moved("100.0.0") == {}
+
+
 def _but_outflow(mass):
     """A .mass log without its outflow column: subfv's held 0 or one step's rate at random rows
     until 14.19.1, and the mean since the last row from then on."""
@@ -123,6 +148,11 @@ def test_boann_peak_dv_leaves_existing_results_identical_to_main():
     if probe.returncode != 0:
         raise Skip("no git origin/main to compare against ({})".format(
             probe.stderr.strip() or probe.returncode))
+    main = subprocess.run(["git", "-C", root, "show", "origin/main:boann/hydro/version.py"],
+                          capture_output=True, text=True).stdout
+    line = [ln for ln in main.splitlines() if ln.startswith("BOANN_VERSION")]
+    assert line, "origin/main's version.py names no BOANN_VERSION"
+    moved = _moved(line[0].split('"')[1])
     wt = tempfile.mkdtemp(prefix="boann_dv_main_")
     out = tempfile.mkdtemp(prefix="boann_dv_cmp_")
     try:
@@ -156,8 +186,15 @@ print("old-ok")
             for solver in SOLVERS:
                 folder = os.path.join(out, "new", solver)
                 cli.run(_small_deck(folder), solver=solver, backend="cpu", quiet=True)
+                if solver in moved:
+                    a, b = (read_asc(os.path.join(p, "results", "run.max"))
+                            for p in (os.path.join(old_dest, solver), folder))
+                    assert ((a == -9999.0) == (b == -9999.0)).all(), solver
+                    most = float(np.abs(a - b).max())
+                    print("  {}: peak depths within {:.3f} m of origin/main's".format(solver, most))
+                    assert most < MOVED_M, (solver, most)
                 for ext in OLD_EXTS:
-                    if ext in MOVED.get(solver, ()):
+                    if ext in moved.get(solver, ()):
                         continue
                     a = _bytes(os.path.join(old_dest, solver), ext)
                     b = _bytes(folder, ext)

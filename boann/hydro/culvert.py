@@ -57,6 +57,7 @@ INLETS = {
     "pipe_cmp_mitered": (1, 0.0210, 1.33, 0.0463, 0.75, 0.7, 0.7),
     "pipe_cmp_projecting": (1, 0.0340, 1.50, 0.0553, 0.54, -0.5, 0.9),
 }
+PIPE_ROUND_TOL = 0.01      # a pipe's span and rise may differ by this share of the rise (rounding)
 DEFAULT_INLET = {"box": "box_wingwall_30_75", "pipe": "pipe_concrete_square_headwall"}
 
 NH, NT = 96, 48               # rating-table nodes: headwater, tailwater (square-root spaced)
@@ -170,11 +171,24 @@ class Culvert:
                  barrels=1, length=None, n=0.013, ke=None, inlet=None, wall=0.15, br=None,
                  tr=None, bm=None):
         self.name = str(name)
+        for key, v in (("x_up", x_up), ("y_up", y_up), ("x_dn", x_dn), ("y_dn", y_dn),
+                       ("span", span), ("rise", rise), ("inv_up", inv_up), ("inv_dn", inv_dn),
+                       ("barrels", barrels), ("br", br), ("tr", tr)):
+            if v is not None and not math.isfinite(float(v)):
+                raise CulvertError("{}: {} must be a finite number, not {!r}".format(
+                    self.name, key, float(v)))
         self.up = (float(x_up), float(y_up))
         self.dn = (float(x_dn), float(y_dn))
         self.sec = Section(shape, span, rise)
         self.shape = shape
-        self.span, self.rise = float(span), float(rise)
+        # (the 1e-9 lets a span exactly 1 % off pass however its decimals round)
+        if shape == "pipe" and (abs(float(span) - float(rise))
+                                > PIPE_ROUND_TOL * float(rise) * (1.0 + 1e-9)):
+            raise CulvertError("{}: a pipe is round, so its span must equal its rise (the "
+                               "diameter), not span {:g} m and rise {:g} m".format(
+                                   self.name, float(span), float(rise)))
+        # a pipe's span is its diameter, so the opening's width and its hydraulics are one pipe's
+        self.span, self.rise = self.sec.B, self.sec.D
         self.inv_up, self.inv_dn = float(inv_up), float(inv_dn)
         self.barrels = int(barrels)
         if self.barrels < 1:
@@ -190,6 +204,15 @@ class Culvert:
                 self.name, self.inlet, ", ".join(sorted(INLETS))))
         self.ke = float(ke) if ke is not None else INLETS[self.inlet][6]
         self.wall = float(wall)
+        # written so that NaN, which compares False, is refused too
+        for key, v in (("length", self.length), ("n", self.n)):
+            if not 0.0 < v < math.inf:
+                raise CulvertError("{}: {} must be a finite number above 0, not {!r}".format(
+                    self.name, key, v))
+        for key, v in (("ke", self.ke), ("wall", self.wall)):
+            if not 0.0 <= v < math.inf:
+                raise CulvertError("{}: {} must be a finite number, 0 or more, not {!r}".format(
+                    self.name, key, v))
         # blockage scenario (10.12.0): None = the deck's culvert_blockage / _trigger words
         self.br = None if br is None else float(br)
         self.tr = None if tr is None else float(tr)
@@ -373,11 +396,11 @@ BLOCKAGE_METHODS = ("area", "energy")
 def read_culverts(path):
     """Culverts from a culvert file: one per line,
         name x_up y_up x_dn y_dn key=value ...
-    keys shape (box|pipe), span, rise, inv_up, inv_dn (m) required; barrels, length (m; default
-    the distance between the ends), n (barrel Manning, 0.013), ke (entrance loss; default by
-    inlet type), inlet (HDS-5 inlet type), wall (m between barrels, 0.15), br (blockage ratio,
-    0 to below 1), tr (blockage trigger, headwater / rise) and bm (blockage method, area or
-    energy) optional. '#' starts a comment.
+    keys shape (box|pipe), span, rise, inv_up, inv_dn (m) required, a pipe's span equal to its
+    rise (the diameter); barrels, length (m; default the distance between the ends), n (barrel
+    Manning, 0.013), ke (entrance loss; default by inlet type), inlet (HDS-5 inlet type), wall (m
+    between barrels, 0.15), br (blockage ratio, 0 to below 1), tr (blockage trigger, headwater /
+    rise) and bm (blockage method, area or energy) optional. '#' starts a comment.
     Upstream end first."""
     out = []
     with open(path) as f:

@@ -83,6 +83,49 @@ def test_boann_return_flow_lifts_the_flow_between_two_bursts():
             shutil.rmtree(d, True)
 
 
+def test_boann_return_flow_lands_on_deep_water_in_float32():
+    """15.0.0: what comes back in a loss interval is a few micrometres, less than half the spacing of
+    float32 numbers at 150 m, and every interval of it was rounded away and booked nowhere (at 70 m a
+    tenth too much came back, or a quarter of it). It is owed to the cell until it lands."""
+    need_cpu_build()
+    from boann.hydro import engine_accq as eq
+    from boann.hydro import engine_fv, engine_fvq, engine_nit
+    from boann.hydro import engine_acc9 as e9
+    from test_boann_acc9 import Case
+    from test_boann_accq import MIXED
+    from boann.hydro import qtmesh
+    lev = {"levels": qtmesh.balance(MIXED)}
+    ny, nx = (n * qtmesh.TILE for n in MIXED.shape)
+    engines = [("acc", e9.run_par, {"backend": "cpu32"}, ""), ("accq", eq.run_par, dict(lev, backend="cpu32"), ""),
+               ("nit", engine_nit.run_par, {"backend": "cpu", "precision": "f32"}, "subgrid 2\n"),
+               ("fv1", engine_fv.run_par, {"backend": "cpu"}, ""),
+               ("fvq", engine_fvq.run_par, dict(lev, backend="cpu"), "")]
+    z = np.zeros((ny, nx))
+    area = z.size * 90.0 ** 2
+    for depth, mm, lossint in ((150.0, 1.0, 60), (70.0, 3.0, 10)):
+        rises = []
+        for name, run, kw, extra in [("float64", e9.run_par, {"backend": "cpu"}, "")] + engines:
+            c = Case(z, dx=90.0, start=z + depth, n=0.03, sim=21600.0,
+                     rain="c\n4 seconds\n{0} 0\n{0} 10800\n0 10800\n0 1e6\n".format(mm),
+                     extra=extra + "losses greenampt\nga_ks 5\nga_psi 110\nga_dtheta 0.3\nreturn_frac 0.8\n"
+                                   "return_k_h 48\nlossint {}\n".format(lossint))
+            try:
+                s = run(c.par, **kw)
+            finally:
+                c.close()
+            rise = (s["final_volume_m3"] - s.get("initial_volume_m3", s.get("start_volume_m3"))) / area
+            assert abs(s["return_m3"] / area - rise) < 1e-7, (name, depth, s["return_m3"] / area, rise)
+            whole = (s["return_m3"] + s["soil_store_m3"]) / (0.8 * s["loss_m3"])
+            assert abs(whole - 1.0) < 1e-6, (name, depth, whole)
+            rises.append((name, rise))
+        want = rises[0][1]
+        assert 5e-5 < want < 1e-3, want
+        for name, rise in rises[1:]:
+            # half a spacing of float32 numbers is still owed; an interval of FV's starts at a step past it
+            far = 0.5 * float(np.spacing(np.float32(depth))) + (0.1 if name in ("fv1", "fvq") else 1e-3) * want
+            assert abs(rise - want) < far, (name, depth, rise, want)
+
+
 def test_boann_return_flow_zero_writes_the_same_files():
     """return_frac 0 is off: the run writes the same depth, mass and infiltration files as a
     deck without the words."""
@@ -154,3 +197,27 @@ def test_boann_return_flow_refusals():
             assert word in str(e), (par, e)
         else:
             raise AssertionError("not refused: {}".format(par))
+
+
+def test_boann_return_flow_alone_is_water_the_run_held():
+    """16.0.0: 3 mm/h on dry ground that takes 5 all soak in, and half of it comes back: the only water there.
+    The volume error was held against the rain left on the grid, 3e-13 m3, and correct runs warned of errors of
+    up to 511288218 %."""
+    need_cpu_build()
+    import json
+    from boann.hydro import cli
+    from test_boann_acc9 import Case
+    y, x = np.mgrid[0:14, 0:14].astype(float)
+    c = Case(30.0 * (0.05 * np.abs(x - 7.0) + 0.02 * y), dx=30.0, n=0.03, sim=3600.0,
+             rain="c\n2 seconds\n3 0\n3 1e6\n",
+             extra="losses greenampt\nga_ks 5\nga_psi 50\nga_dtheta 0.2\nreturn_frac 0.5\nreturn_k_h 0.3\n")
+    try:
+        for solver in ("acc", "accq", "nit", "fv", "fv2", "dg2", "fvq"):
+            s = cli.run(c.par, solver=solver, backend="cpu", quiet=True, products="none")
+            assert s["return_m3"] > 100.0 and s["rain_m3"] < 1e-3, (solver, s["return_m3"], s["rain_m3"])
+            with open(os.path.join(c.d, "res", "run_run.json"), encoding="utf-8") as f:
+                r = json.load(f)
+            assert not [w for w in r["warnings"] if "volume error" in w], (solver, r["warnings"])
+            assert abs(r["mass_balance"]["error_pct"]) < 1e-4, (solver, r["mass_balance"])
+    finally:
+        c.close()

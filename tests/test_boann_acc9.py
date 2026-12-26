@@ -7,12 +7,14 @@ breach-in-terrain outputs, gauges, CPU threads 1 == N bit for bit, and the float
 
 # boann9_acc_dry_tile_skip_changes_nothing is not decorated in DamSafety_Runner (it is only in
 # that file's __main__ list); it is a test here.
+import json
 import os
 import shutil
 import tempfile
 
 import numpy as np
 
+from boann.hydro import acc9_backend as ab
 from boann.hydro import engine_acc9 as e9
 from common import Skip, need_cpu_build
 
@@ -118,6 +120,602 @@ def test_boann9_acc_closed_box_dam_break_conserves_mass():
         assert s["clipped_m3"] < 1e-9 * s["initial_volume_m3"], s
     finally:
         c.close()
+
+
+def _pool_deck(depth=5.0):
+    """A pool (depth m, level 9 m) between steep sides under a flat plateau at 12 m; walls at the rim."""
+    z = np.full((22, 21), 12.0)
+    z[8:18, :] = 9.0 - depth
+    z[0] = z[-1] = 20.0
+    z[:, 0] = z[:, -1] = 20.0
+    return z, np.where(z == 9.0 - depth, depth, 0.0)
+
+
+def test_boann9_acc_runoff_into_a_deep_pool_keeps_its_level():
+    """15.0.0: rain running off steep sides into a deep pool, a snapshot a minute: the pool rises
+    by the runoff (22 cm) and no more. Steps cut to land on the snapshots pumped short waves: the
+    same deck read metres too high, at theta 1 and below. This one rang only at the default cfl; with
+    interleaved events (next test) cfl 0.3 rang as well."""
+    need_cpu_build()
+    z, h = _pool_deck()
+    rain = "c\n2 hours\n50 0\n50 100\n"
+    c = Case(z, start=h, rain=rain, sim=2700.0, n=0.04, saveint=60.0)
+    try:
+        for extra in ("", "theta 0.8\n", "cfl 0.3\n"):
+            s = c.run(extra=extra, res="r")
+            top = np.nanmax((c.out(".max", res="r") + z)[8:18, 1:20])
+            assert top < 9.3, (extra, top)
+            assert abs(s["mass_error_m3"]) < 1e-9 * s["initial_volume_m3"], s
+    finally:
+        c.close()
+
+
+def test_boann9_acc_small_waves_on_deep_water_do_not_grow():
+    """15.0.0: 2 cm waves on 5 m of still water, a snapshot a minute: they stay centimetres, at
+    theta 1 and under the [A12] weighting (they reached 9 m; the weight's floor, a9_theta, keeps the
+    short ones bounded at theta 0.7). The long one is still there at the end: nothing damps what
+    the grid carries."""
+    need_cpu_build()
+    ny, nx = 12, 21
+    x, y = (np.arange(nx) + 0.5) / nx, (np.arange(ny) + 0.5) / ny
+    for mx, my in ((2, 1), (10, 6), (20, 11)):
+        a = 0.02 * np.cos(np.pi * mx * x)[None, :] * np.cos(np.pi * my * y)[:, None]
+        for extra in ("", "theta 0.7\n"):
+            c = Case(np.zeros((ny, nx)), start=5.0 + a, sim=1200.0, n=0.03, saveint=60.0,
+                     extra=extra)
+            try:
+                c.run()
+                assert np.nanmax(c.out(".max")) < 5.2, (mx, my, extra, np.nanmax(c.out(".max")))
+                if (mx, extra) == (2, ""):
+                    snaps = sorted(f for f in os.listdir(os.path.join(c.d, "res"))
+                                   if f.endswith(".wd"))
+                    last = [_read(os.path.join(c.d, "res", f)) for f in snaps[-4:]]
+                    assert max(np.ptp(w) for w in last) > 0.01, [np.ptp(w) for w in last]
+            finally:
+                c.close()
+
+
+def _knots(first, every, sim, rate):
+    """A rain file: rate (mm/h), with a knot at first, first + every, ... that a step must land on."""
+    t = [0.0] + list(np.arange(first, sim + every, every))
+    return "c\n{} seconds\n".format(len(t)) + "".join(
+        "{:g} {:g}\n".format(rate + 0.001 * (i % 2), x) for i, x in enumerate(t))
+
+
+def test_boann9_acc_interleaved_events_do_not_pump_a_deep_pool():
+    """15.0.0: runoff into a deep pool with two series of events that interleave: a snapshot a
+    minute, and rain knots every 10 s from 3 s or every 20 s from 7 s. The pool rises by the runoff
+    (17 to 20 cm), and no result depends on how the run is cut into batches. Steps cut to land on
+    each event pumped it to 10 or 20 m; steps made equal up to the next one still set it 0.3 m
+    (90 m cells) to 0.8 m (30 m cells) too high, and rising."""
+    need_cpu_build()
+    keep = e9.BATCH_STEPS
+    try:
+        for dx, depth, first, every in ((30.0, 5.0, 3.0, 10.0), (90.0, 10.0, 3.0, 10.0),
+                                        (90.0, 10.0, 7.0, 20.0)):
+            z, h = _pool_deck(depth)
+            c = Case(z, dx=dx, start=h, rain=_knots(first, every, 7200.0, 50.0), sim=7200.0,
+                     n=0.04, saveint=60.0)
+            try:
+                for extra in ("", "theta 0.8\n"):
+                    e9.BATCH_STEPS = keep
+                    s = c.run(extra=extra, res="r")
+                    top = c.out(".max", res="r")
+                    assert np.nanmax((top + z)[8:18, 1:20]) < 9.23, (
+                        dx, first, extra, np.nanmax(top))
+                    assert abs(s["mass_error_m3"]) < 1e-9 * s["initial_volume_m3"], s
+                    for n in (7, 1):
+                        e9.BATCH_STEPS = n
+                        s2 = c.run(extra=extra, res="n")
+                        assert s2["steps"] == s["steps"], (n, s2["steps"], s["steps"])
+                        assert np.array_equal(c.out(".max", res="n"), top, equal_nan=True), n
+            finally:
+                c.close()
+    finally:
+        e9.BATCH_STEPS = keep
+
+
+def test_boann9_acc_batch_size_does_not_move_a_float32_shock():
+    """15.0.0: dam breaks over rough ground at theta 1 amplify a rounding to decimetres, so the time
+    to the next event is counted down in the state (S_TO), not worked out from each batch's own
+    clock: in float32, the GPU builds' precision, a run in batches of 1, 7 or 512 steps is the same
+    bit for bit (0.5 m apart from the batch's clock, metres with the old cut steps)."""
+    need_cpu_build()
+    keep = e9.BATCH_STEPS
+    try:
+        for seed in range(4):
+            g = np.random.default_rng(seed)
+            z = g.uniform(0, 1.5, (30, 40))
+            h = np.where(np.arange(40) < 12, g.uniform(3, 12), 0.0) * np.ones((30, 1))
+            c = Case(z, start=h, sim=600.0, n=0.04, saveint=g.uniform(3, 20))
+            try:
+                got = []
+                for n in (512, 7, 1):
+                    e9.BATCH_STEPS = n
+                    c.run(backend="cpu32")
+                    got.append(c.out(".max"))
+                    assert np.array_equal(got[0], got[-1], equal_nan=True), (
+                        seed, n, np.nanmax(np.abs(got[0] - got[-1])))
+            finally:
+                c.close()
+    finally:
+        e9.BATCH_STEPS = keep
+
+
+def _swing_deck(period, swing, sim):
+    """2 cm waves on a 5 m pool; behind a wall, a pit whose level a series swings, and the wave limit
+    of the whole grid with it. (bed, start depth, .bci points, .bdy, for 10 m cells)"""
+    ny, nx = 16, 25
+    z = np.zeros((ny, nx))
+    z[:, 21] = 30.0
+    h = np.where(z == 0.0, 5.0, 0.0)
+    h[:, :21] += 0.02 * np.random.default_rng(0).uniform(-1, 1, (ny, 21))
+    t = np.arange(0.0, sim + period, period / 2)
+    bdy = "x\nlv\n{} seconds\n".format(len(t)) + "".join(
+        "{:g} {:g}\n".format(5.0 + swing * (i % 2), x) for i, x in enumerate(t))
+    bci = "".join("P {:g} {:g} HVAR lv\n".format((c + 0.5) * 10.0, (ny - r - 0.5) * 10.0)
+                  for r in range(6, 10) for c in range(22, 25))
+    return z, h, bci, bdy
+
+
+def test_boann9_acc_a_swinging_wave_limit_does_not_pump_a_pool():
+    """15.0.0: where the wave limit itself swings, the held step has to change again and again. The
+    step before each change goes half way, which takes out more than the change can put in: 2 cm
+    waves stay centimetres (metres without it, at the swings that take the limit up by a fifth). The
+    last deck has a rain knot every 0.35 s, so that events split the half-way steps too."""
+    need_cpu_build()
+    for period, swing, knots in ((60.0, 0.6, 0), (31.0, 1.5, 0), (60.0, 4.0, 0), (31.0, 6.0, 0),
+                                 (31.0, 6.0, 0.35)):
+        z, h, bci, bdy = _swing_deck(period, swing, 3600.0)
+        c = Case(z, start=h, bci=bci, bdy=bdy, sim=3600.0, n=0.04, saveint=60.0,
+                 rain=_knots(0.2, knots, 3600.0, 0.001) if knots else None)
+        try:
+            c.run()
+            top = np.nanmax(c.out(".max")[:, :21])
+            assert top < 5.1, (period, swing, knots, top)
+        finally:
+            c.close()
+
+
+def _seiche_deck(every, periods=12, wave=20, ny=6, nx=60):
+    """A long wave (10 cm, `wave` cells) on 10 m of water in a closed channel of 90 m cells whose level
+    rises 0.6 m, so the held step has to change; rain knots every `every` s (0: none).
+    (bed, start depth, rain, sim, the wave's height in a depth grid over its start height)"""
+    dx = 90.0
+    x = np.arange(nx) + 0.5
+    cos = np.cos(2 * np.pi * x / wave)
+    period = wave * dx / np.sqrt(9.81 * 10.0)
+    sim = round(periods * period)
+    t = np.arange(0.0, sim + every, every) if every else np.array([0.0, 1e7])
+    rate = 0.6 / sim * 3.6e6
+    rain = "c\n{} seconds\n".format(len(t)) + "".join("{:.9g} {:g}\n".format(rate, v) for v in t)
+
+    def height(w):
+        w = np.asarray(w).reshape(ny, -1, nx, w.shape[1] // nx).mean((1, 3))
+        e = w[3] - w[3].mean()
+        return abs(2 * np.mean(e * np.exp(2j * np.pi * x / wave))) / 0.1
+    return np.zeros((ny, nx)), np.tile(10.0 + 0.1 * cos, (ny, 1)), rain, sim, period, height
+
+
+def _wave_left(folder, height, last):
+    """the tallest the wave is in the last `last` snapshots"""
+    snaps = sorted(f for f in os.listdir(folder) if f.endswith(".wd"))
+    return max(height(_read(os.path.join(folder, f))) for f in snaps[-last:])
+
+
+def test_boann9_acc_dense_events_do_not_damp_a_resolved_wave():
+    """15.0.0: events closer together than the step split it, and no more: a long wave on a rising pool
+    is as tall after 12 periods with a rain knot every second or two, or a snapshot every 2 s, as
+    without. The step before a change of the held one goes half way once, not again at each event
+    until the limit happens to come back: that took it down to a tenth."""
+    need_cpu_build()
+    got = {}
+    for every, save in ((0, 0), (1, 0), (2, 0), (0, 2)):
+        z, h, rain, sim, period, height = _seiche_deck(every)
+        c = Case(z, dx=90.0, start=h, rain=rain, sim=sim, n=1e-4, saveint=save or round(period / 8))
+        try:
+            c.run()
+            got[every, save] = _wave_left(os.path.join(c.d, "res"), height,
+                                          int(period / save) if save else 9)
+        finally:
+            c.close()
+    assert got[0, 0] > 0.9, got
+    assert max(abs(v - got[0, 0]) for v in got.values()) < 0.06, got
+
+
+def _front_peaks(run, up, down, slope, dx, extra=""):
+    """Peak depth 5, 15 and 30 cells behind a dam-break front (120 cells, the dam at the 40th)."""
+    nx = 120
+    z = (slope * dx * (nx - 1 - np.arange(nx)))[None, :] * np.ones((8, 1))
+    h = np.full((8, nx), float(down))
+    h[:, :40] = up - (z[:, :40] - z[0, 39])
+    return run(z, h, dx, float(round(dx * 70 / np.sqrt(9.81 * up))), extra)[3][[45, 55, 70]]
+
+
+def test_boann9_acc_dam_break_peaks_do_not_depend_on_the_snapshots():
+    """15.0.0: the peaks behind a dam-break front are the same with a snapshot every second as with none
+    (2.5 to 3.5 m lower when each event damped the step again), and at the default cfl they are the
+    scheme's own small-step ones, not lowered by a half-way step at every other step where the wave
+    limit flutters (0.6 to 1.6 m)."""
+    need_cpu_build()
+
+    def run(z, h, dx, sim, extra):
+        c = Case(z, dx=dx, start=h, sim=sim, n=0.03, extra=extra)
+        try:
+            c.run()
+            return c.out(".max")
+        finally:
+            c.close()
+    deck = (run, 15.0, 2.0, 0.001, 90.0)
+    want = _front_peaks(*deck)
+    for extra, tol in (("saveint 1\n", 0.4), ("saveint 5\n", 0.4), ("cfl 0.1\n", 0.4)):
+        got = _front_peaks(*deck, extra=extra)
+        assert np.abs(got - want).max() < tol, (extra, got, want)
+
+
+def _rain_pool(ny, nx):
+    """A pool 40 m deep (90 m cells) in a plateau a metre above it, all inside a wall."""
+    z = np.full((ny, nx), 21.0)
+    z[8:18] = -20.0
+    z[0] = z[-1] = z[:, 0] = z[:, -1] = 60.0
+    return z, np.where(z == -20.0, 40.0, 0.0)
+
+
+def test_boann9_acc_float32_rain_keeps_its_volume():
+    """15.0.0: the GPUs' arithmetic adds all the rain. At a constant step every cell of a deep pool
+    rounded the same few micrometres the same way each step, and 2 to 4 % of the rain was lost or made
+    (14.16.2 too). Without and with losses, whose cells each get a share."""
+    need_cpu_build()
+    z, h = _rain_pool(22, 21)
+    for every, extra, most in ((60.0, "", 5e-4), (7.0, "", 5e-4),
+                               (7.0, "losses scs\ncn 80\n", 4e-3)):
+        c = Case(z, dx=90.0, start=h, rain="c\n2 seconds\n20 0\n20 1e6\n", sim=7200.0, n=0.04,
+                 saveint=every, extra=extra)
+        try:
+            s = c.run(backend="cpu32")
+            assert abs(s["mass_error_m3"]) < most * s["rain_m3"], (
+                every, extra, s["mass_error_m3"], s["rain_m3"])
+            exact = 0.04 * z.size * 90.0 ** 2      # with losses rain_m3 is what they leave of it
+            assert extra or 0.0 <= s["rain_m3"] - exact * (1 - 1e-7) < 1e-4 * exact, (s["rain_m3"], exact)
+        finally:
+            c.close()
+
+
+def _deep_rain(backend):
+    """ACC and its quadtree in float32 on closed ground: every deck's grid holds the water booked, to the
+    spacing of float32 numbers at its depth (what a cell can have left over is half of that)."""
+    from boann.hydro import engine_accq as eq
+
+    def off(depth, rate, area, dx, what, tops=1, **kw):
+        c = Case(kw.pop("z"), dx=dx, **kw)
+        try:
+            for run in (e9.run_par, eq.run_par):
+                s = run(c.par, backend=backend)
+                assert s["injected_m3"] > 0.0
+                most = (np.spacing(np.float32(depth)) * area + 1e-3 * s["injected_m3"])
+                assert abs(s["mass_error_m3"]) < most, (run.__module__, backend, what, depth, dx, rate,
+                                                        s["mass_error_m3"], s["injected_m3"])
+        finally:
+            c.close()
+    rain = "c\n2 seconds\n{0:g} 0\n{0:g} 1e6\n"
+    for depth in (70.0, 150.0, 300.0):
+        for dx, sim in ((10.0, 900.0), (90.0, 7200.0)):
+            for rate in (2.0, 5.0, 20.0):
+                z = np.zeros((6, 6))
+                off(depth, rate, 36 * dx * dx, dx, "a still pool", z=z, start=z + depth, sim=sim, n=0.03,
+                    rain=rain.format(rate))
+    # ... and with the runoff of its banks, which the flow between cells spreads in as small amounts
+    z, h = _rain_pool(22, 21)
+    for depth, theta in ((40.0, 0.7), (150.0, 1.0), (150.0, 0.7)):
+        off(depth, 5.0, z.size * 8100.0, 90.0, "a pool with banks, theta %g" % theta,
+            z=np.where(h > 0.0, 20.0 - depth, z), start=np.where(h > 0.0, depth, 0.0), sim=7200.0,
+            n=0.04, rain=rain.format(5.0), extra="theta %g\n" % theta)
+    # ... and an inflow at one cell of a lake
+    z = np.zeros((20, 20))
+    for theta in (1.0, 0.7):
+        off(70.0, 0.5, z.size * 8100.0, 90.0, "an inflow, theta %g" % theta, z=z, start=z + 70.0,
+            sim=3600.0, n=0.03, bci="P 945 945 QVAR in\n",
+            bdy="c\nin\n2 seconds\n{0:.9g} 0\n{0:.9g} 1e6\n".format(5.0 / 90.0),
+            extra="theta %g\n" % theta)
+
+
+def test_boann9_acc_float32_adds_all_the_water_at_any_depth():
+    """15.0.0: ACC and its quadtree in the GPUs' arithmetic lost all of a light rain on more than 64 m of
+    water, a step of it being less than half the spacing of float32 numbers there, and up to 90 % of what
+    ran off into a deep pool or in at a point of it at theta 0.7 (up to 63 % at theta 1 on 300 m). Each
+    cell keeps what rounding leaves over for its next step."""
+    need_cpu_build()
+    _deep_rain("cpu32")
+
+
+def test_boann9_acc_opencl_adds_all_the_water_at_any_depth():
+    """the same through OpenCL"""
+    need_cpu_build()
+    _need_opencl()
+    _deep_rain("opencl")
+
+
+def _need_metal():
+    from boann.hydro import backends as be
+    ok, why = be.metal_available()
+    if not ok:
+        raise Skip("no Metal GPU ({})".format(why))
+
+
+def test_boann9_acc_metal_adds_all_the_water_at_any_depth():
+    """the same on an Apple GPU"""
+    _need_metal()
+    _deep_rain("metal")
+
+
+def test_boann9_events_a_rounding_apart_are_one():
+    """15.0.0: 3 x 33.3 s is a rounding below 99.9 s. A run lands once on such a pair, and each kind of
+    event finds its own time there; times apart by more stay apart."""
+    a, b = 3 * 33.3, 99.9
+    assert a < b
+    for one, two in ((a, b), (b, a)):
+        ev, on = e9.event_clock(dict(bed=[0.0, one, 200.0], gates=[two], snaps=[250.0]), 300.0)
+        assert ev.tolist() == [a, 200.0, 250.0, 300.0], ev
+        assert on == dict(bed=[0.0, a, 200.0], gates=[a], snaps=[250.0]), on
+    # at a day and more the run loop's tolerance is wider than nine decimals
+    t = 33.3333333333 * 3600.0
+    ev, on = e9.event_clock(dict(bed=[t], losses=[120000.0], series=[120000.1]), 2e5)
+    assert t < 120000.0 and ev.tolist() == [t, 120000.1, 2e5] and on["losses"] == on["bed"] == [t], (ev, on)
+    # a rounding past the end is the end, and what is later is not run
+    ev, on = e9.event_clock(dict(snaps=np.arange(1, 4) * 0.1, bed=[0.4]), 0.3)
+    assert 3 * 0.1 > 0.3 and ev.tolist() == [0.1, 0.2, 0.3] == on["snaps"] and not on["bed"], (ev, on)
+    ev, on = e9.event_clock(dict(series=[np.nextafter(0.0, 1.0), 5.0]), 10.0)
+    assert ev.tolist() == [5.0, 10.0], ev
+    # at the tolerance itself the run loop's own test decides: a bed update at 231.000000231 s, which the
+    # loop takes as done at the snapshot of 231 s, was an event of its own that no step landed on
+    ev, on = e9.event_clock(dict(snaps=np.arange(1, 10) * 77.0 / 3, bed=77.0 * (1 + 3e-9) + np.arange(3) * 77.0),
+                            231.5)
+    assert ev[-2] == on["bed"][-1] == on["snaps"][-1] == 231.0, (ev, on)
+    rng = np.random.default_rng(1)
+    for t, k in zip(rng.uniform(1.0, 1e5, 60000), rng.normal(size=60000)):
+        ev = e9.event_clock(dict(a=[t], b=[t + 1e-9 * t * (1.0 + 1e-6 * k)]), 2e5)[0]
+        assert not (ev[1:] <= ev[:-1] + 1e-9 * np.maximum(1.0, ev[:-1])).any(), ev.tolist()
+
+
+def test_boann9_a_loss_interval_begins_at_its_time_or_a_rounding_before():
+    """15.0.0: a series knot at 33.3333333333 h lies 0.4 microseconds before the loss interval that begins at
+    120000 s, and the run lands on the first of the two. The interval planned there had no length, so its
+    shares were 1, and all the rain of the next minute ran off."""
+    from boann.hydro.losses import Losses
+    lo = Losses.__new__(Losses)
+    lo.lossint, lo.thaw = 60.0, 0.0
+    t = 33.3333333333 * 3600.0
+    assert 0.0 < 120000.0 - t < 1e-6
+    assert lo.next_time(t) == lo.next_time(120000.0) == 120060.0
+    assert lo.next_time(119999.0) == 120000.0 and lo.next_time(0.0) == 60.0
+
+
+def _losses_deck(mm):
+    """24 h of steady rain, mm in all, on flat ground of one curve number: the cells' share of it
+    changes every minute."""
+    return Case(np.zeros((8, 8)), dx=30.0, sim=86400.0, n=0.03,
+                rain="c\n2 seconds\n{0} 0\n{0} 1e6\n".format(mm / 24.0),
+                extra="losses scs\ncn 80\n")
+
+
+def _losses_keep_the_rain(run_par, backend):
+    for mm in (20.0, 22.0, 24.0, 25.0):
+        c = _losses_deck(mm)
+        try:
+            s = run_par(c.par, backend=backend)
+            assert s["rain_m3"] > 0.0 and abs(s["mass_error_m3"]) < 1e-3 * s["rain_m3"], (
+                backend, mm, s["mass_error_m3"], s["rain_m3"])
+        finally:
+            c.close()
+
+
+def test_boann9_acc_float32_losses_keep_the_rain():
+    """15.0.0: a day of gentle rain with losses, whose cells' shares change every minute, in the GPUs'
+    arithmetic: the grid holds the rain booked. A share rounded to 2^-18 m at each change put 3.7 % less
+    (20 mm) or 7.5 % more (22 mm) on it, over the 1 % that warns and the 5 % that drops a run from an
+    ensemble."""
+    need_cpu_build()
+    for _name, run, _fine, _extra in _three_engines()[:2]:
+        _losses_keep_the_rain(run, "cpu32")
+
+
+def test_boann9_acc_opencl_losses_keep_the_rain():
+    """the same through OpenCL"""
+    _need_opencl()
+    for _name, run, _fine, _extra in _three_engines()[:2]:
+        _losses_keep_the_rain(run, "opencl")
+
+
+def test_boann9_acc_metal_losses_keep_the_rain():
+    """the same on an Apple GPU"""
+    _need_metal()
+    for _name, run, _fine, _extra in _three_engines()[:2]:
+        _losses_keep_the_rain(run, "metal")
+
+
+def _three_engines():
+    """[(name, run_par, fine cells per cell, extra .par lines)] of ACC, its quadtree and NIT."""
+    from boann.hydro import engine_accq as eq
+    from boann.hydro import engine_nit as en
+    return (("acc", e9.run_par, 1, ""), ("accq", eq.run_par, 1, ""),
+            ("nit", en.run_par, 2, "subgrid 2\n"))
+
+
+def _tide_deck(noise, point=False, breach=False, fine=1, extra="", sim=7200.0):
+    """A 10 m deep channel of 90 m cells up to a dike, its west end held at a gauge's record: a 1.5 m
+    surge over two hours and a `noise` finer than the step, a reading a second. (the deck, the highest
+    level between the edge and the dike)"""
+    dx, ny, nx = 90.0, 3, 40
+    z = np.zeros((ny, nx))
+    z[:, 30:] = 5.0
+    z[:, 30] = 13.5
+    h = np.where(np.arange(nx) < 30, 10.0, 0.0) * np.ones((ny, 1))
+    t = np.arange(0.0, 7201.0)
+    v = 10.0 + 1.5 * np.sin(np.pi * t / 7200.0) ** 2 + noise(t)
+    bdy = "x\ntide\n{} seconds\n".format(len(t)) + "".join(
+        "{:.6f} {:g}\n".format(a, b) for a, b in zip(v, t))
+    bci = "".join("P 45 {:g} HVAR tide\n".format((r + 0.5) * dx) for r in range(ny)) if point \
+        else "W 0 {:g} HVAR tide\n".format(ny * dx)
+
+    def cut(d):
+        _asc(os.path.join(d, "mask.asc"), (h > 0.0).astype(float), dx)
+        with open(os.path.join(d, "run.breach.json"), "w", encoding="utf-8") as f:
+            json.dump(dict(version=1, start_s=10.0, formation_s=600.0, invert_start_m=13.5,
+                           invert_final_m=5.0, bottom_width_final_m=90.0, side_slope_h=1.0,
+                           update_s=10.0, trigger_level_m=12.2, trigger_duration_s=0.0,
+                           pool_mask="mask.asc",
+                           cells=[[1, 30, 0.0]]), f)
+    k = np.ones((fine, fine))
+    c = Case(np.kron(z, k), dx=dx / fine, start=np.kron(h, k), bci=bci, bdy=bdy, sim=sim, n=0.03,
+             breach=cut if breach else None, extra=extra)
+    return c, lambda: np.nanmax(c.out(".mxe")[:, fine:30 * fine])
+
+
+def test_boann9_a_level_series_finer_than_the_step_is_not_aliased():
+    """15.0.0: a tide gauge's record a second apart with 0.5 m of swell of 6.2 or 7 s in it, at a step of
+    about 6 s, on a level edge or point levels: the channel sees the surge, a few centimetres
+    of the swell, and as much at cfl 0.1. The edge's faces, updated once a step from one reading of
+    it, folded the swell into slow waves 1.4 m high; a breach 0.7 m above the surge fired."""
+    need_cpu_build()
+    for name, run, fine, extra in _three_engines():
+        got = {}
+        for period in (None, 6.2, 7.0):
+            for point in (False, True):
+                c, top = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / period) if period
+                                    else 0.0 * t, point, fine=fine, extra=extra)
+                try:
+                    run(c.par, backend="cpu")
+                    got[period, point] = top()
+                finally:
+                    c.close()
+        assert abs(got[None, False] - 11.53) < 0.05, (name, got)
+        assert max(abs(v - got[None, False]) for v in got.values()) < 0.15, (name, got)
+    from boann.hydro import engine_accq as eq
+    for period in (6.2, 7.0):
+        c, _top = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / period), breach=True)
+        try:
+            for run in (e9.run_par, eq.run_par):
+                s = run(c.par, backend="cpu")
+                assert s["breach_trigger"]["triggered_at_s"] is None, (period, s["breach_trigger"])
+        finally:
+            c.close()
+
+
+def test_boann9_a_point_level_between_close_knots_takes_its_water_evenly():
+    """15.0.0: a point level's cell goes straight to the level its full step ends at, however often a
+    knot stops it on the way: the .mass rows' inflow rate stays that of the surge and what is left of the
+    swell. Jumping to a level in the last sliver of a step, it was 5.9 million m3/s in ACC."""
+    need_cpu_build()
+    for name, run, fine, extra in _three_engines():
+        c, _top = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / 6.2), True, fine=fine,
+                             extra=extra + "massint 10\n")
+        try:
+            run(c.par, backend="cpu")
+            with open(os.path.join(c.d, "res", "run.mass"), encoding="utf-8") as f:
+                head = f.readline().split()
+                rows = np.loadtxt(f)
+            rate = max(np.abs(rows[:, head.index(k)]).max() for k in ("Qin", "Qout"))
+            assert len(rows) > 700 and 400.0 < rate < 3000.0, (name, rate, len(rows))
+        finally:
+            c.close()
+
+
+def test_boann9_events_beside_a_level_edge_do_not_pump_a_pool():
+    """15.0.0: 2 cm waves on 20 m of water beside an edge held at its level, with rain knots 1.3 or 2.6
+    steps apart: they stay centimetres. A level edge's faces too are updated once a full step: updating
+    them at every event, which would follow a fine series as well, took these to 0.6 m."""
+    need_cpu_build()
+    step = 0.98 * 0.7 * 10.0 / np.sqrt(9.81 * 20.0)
+    h = 20.0 + 0.02 * np.random.default_rng(0).uniform(-1, 1, (6, 8))
+    for apart in (1.3, 2.6):
+        t = np.arange(0.0, 7200.0, apart * step)
+        c = Case(np.zeros((6, 8)), start=h, sim=7200.0, n=0.001, bci="W 0 60 HFIX 20\n",
+                 rain="c\n{} seconds\n".format(len(t)) + "".join(
+                     "{:g} {:.9g}\n".format(1e-4 * (i % 2), x) for i, x in enumerate(t)))
+        try:
+            c.run()
+            top = np.nanmax(c.out(".max"))
+            assert top < 20.06, (apart, top)
+        finally:
+            c.close()
+
+
+def _landing_decks():
+    """(z, start, dx, sim_time, saveint): runoff into a pool, over many cell sizes and event times."""
+    z = np.full((24, 24), 12.0)
+    z[8:18] = 4.0
+    z[0] = z[-1] = z[:, 0] = z[:, -1] = 20.0
+    h = np.where(z == 4.0, 5.0, 0.0)
+    for dx in (4.0, 5.0, 7.0, 10.0):
+        for sim, every in ((1200.0, 1200.0), (1200.0, 600.0), (600.0, 300.0), (900.0, 7.3)):
+            yield z, h, dx, sim, every
+
+
+def test_boann9_acc_float32_lands_on_every_event():
+    """15.0.0: no snapshot is passed by in the GPUs' arithmetic. The time left to an event is counted
+    down in float32; a sliver of it left when the clock was there made the run skip the event, its last
+    snapshot most often, and a bed update of a breach just as well."""
+    need_cpu_build()
+    for z, h, dx, sim, every in _landing_decks():
+        c = Case(z, dx=dx, start=h, rain="c\n2 seconds\n50 0\n50 1e6\n", sim=sim, n=0.04,
+                 saveint=every)
+        try:
+            c.run(backend="cpu32")
+            got = len([f for f in os.listdir(os.path.join(c.d, "res")) if f.endswith(".wd")])
+            assert got == int(sim / every + 1e-9) + 1, (dx, sim, every, got)
+        finally:
+            c.close()
+
+
+def _jump_deck():
+    """Half a metre of water, and behind a wall a pit whose level jumps to 20 m between two rain knots."""
+    z = np.zeros((16, 25))
+    z[:, 21] = 40.0
+    return (z, np.where(z == 0.0, 0.5, 0.0), "P 235 75 HVAR lv\n",
+            "x\nlv\n5 seconds\n0.5 0\n0.5 40\n20 41\n20 300\n0.5 301\n",
+            _knots(3.0, 5.0, 400.0, 0.1))
+
+
+def test_boann9_acc_no_step_passes_the_wave_limit():
+    """15.0.0: a held step, and the rest of one, never run on past the wave limit when it falls: a
+    pit's level jumps from 0.5 to 20 m between two rain knots. Each step is at most 1.05 of the limit
+    (cfl 0.7) of the state it starts from."""
+    need_cpu_build()
+    z, h, bci, bdy, rain = _jump_deck()
+    c = Case(z, start=h, bci=bci, bdy=bdy, rain=rain, sim=400.0, n=0.04)
+    keep, batch, seen = e9.BATCH_STEPS, e9.Engine.batch, []
+
+    def one(self, *a):
+        smax = float(self.bk.arrays["st"][ab.S_SMAX])
+        out = batch(self, *a)
+        if smax > 0.0:
+            seen.append(float(self.bk.arrays["st"][ab.S_LASTDT]) * smax / c.dx)
+        return out
+    try:
+        e9.BATCH_STEPS, e9.Engine.batch = 1, one
+        c.run()
+        assert len(seen) > 100 and max(seen) <= 0.7 * 1.05 * (1 + 1e-9), (len(seen), max(seen))
+    finally:
+        e9.BATCH_STEPS, e9.Engine.batch = keep, batch
+        c.close()
+
+
+def test_boann9_acc_wave_the_grid_cannot_carry_does_not_grow():
+    """15.0.0: 30 cm waves two and three cells long (0.6 m from trough to crest), which the grid
+    cannot carry, are under half that after 20 minutes (they grew to metres)."""
+    need_cpu_build()
+    ny, nx = 12, 21
+    x, y = (np.arange(nx) + 0.5) / nx, (np.arange(ny) + 0.5) / ny
+    for a in (0.3 * (-1.0) ** np.add.outer(np.arange(ny), np.arange(nx)),
+              0.3 * np.cos(np.pi * 14 * x)[None, :] * np.cos(np.pi * 8 * y)[:, None]):
+        c = Case(np.zeros((ny, nx)), start=5.0 + a, sim=1200.0, n=0.03, saveint=60.0)
+        try:
+            c.run()
+            snaps = sorted(f for f in os.listdir(os.path.join(c.d, "res")) if f.endswith(".wd"))
+            left = np.ptp(_read(os.path.join(c.d, "res", snaps[-1])))
+            assert left < 0.3, left
+        finally:
+            c.close()
 
 
 def test_boann9_acc_inflow_balance_and_breach_cell_ignores_cfl():
@@ -318,8 +916,7 @@ def test_boann9_acc_float32_cpu_build_matches_float64():
     _gpu_vs_cpu("cpu32")
 
 
-def test_boann9_acc_opencl_matches_float64():
-    need_cpu_build()
+def _need_opencl():
     from boann.hydro import opencl_backend as ob
     try:
         if not ob.devices():
@@ -328,6 +925,11 @@ def test_boann9_acc_opencl_matches_float64():
         raise
     except Exception as e:
         raise Skip("no OpenCL ({})".format(e))
+
+
+def test_boann9_acc_opencl_matches_float64():
+    need_cpu_build()
+    _need_opencl()
     _gpu_vs_cpu("opencl")
 
 

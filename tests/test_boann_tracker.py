@@ -4,7 +4,7 @@
 - boann_tracker_threshold_times_exact: arrival, duration (trapezoid between samples) and
   recession from hand-made samples, cell by cell.
 - boann_tracker_maps_equal_the_whole_grid_rule: the maps are updated only in the box round the
-  cells over a threshold (Boann 14.19.2); on random moving water they equal, bit for bit, the rule
+  cells over a threshold (Boann 16.1.2); on random moving water they equal, bit for bit, the rule
   applied to every cell, also with no-data cells, a threshold of 0 and a restart in between.
 - boann_tracker_restart_keeps_every_threshold: the box is rebuilt from all the depths on a restart.
 - boann_tracker_needs: velocities are asked for only when a frame or a point reads them.
@@ -72,7 +72,7 @@ def test_boann_tracker_threshold_times_exact():
 
 
 class _WholeGrid(object):
-    """The threshold maps by the plain rule, every cell at every sample (as before 14.19.2)."""
+    """The threshold maps by the plain rule, every cell at every sample (as before 16.1.2)."""
 
     def __init__(self, thresholds, valid):
         n = (len(thresholds),) + valid.shape
@@ -347,6 +347,47 @@ def test_boann_sampling_changes_no_result():
                     assert dep.max() > 0.1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _due_samples(backend):
+    """ACC takes each sample at the first step end at or after its time, however long its batches, and its
+    own files are byte for byte those of the run without products."""
+    from boann.hydro import engine_acc9
+    tmp = tempfile.mkdtemp(prefix="boann_due_")
+    try:
+        for save, every in (("0", 60.0), ("0", 10.0), ("300", 45.0), ("300", 0.5)):
+            extra = ["saveint " + save, "sampleint {:g}".format(every), "crs EPSG:26914",
+                     "initial_tstep 10", "massint 0"]
+            a, b = (valley_deck(os.path.join(tmp, "{}_{}_{:g}".format(k, save, every)), ny=18, nx=28,
+                                dx=20.0, sim_s=900.0, peak_cms=120.0, nfile=False, gauge=False,
+                                extra=extra) for k in "ab")
+            engine_acc9.run_par(a, backend=backend)
+            st = cli.run(b, solver="acc", backend=backend, quiet=True, products="tif,nc")
+            # no step of this deck is over 5 s once the flood is on; the first, on dry ground, are 10
+            assert st["sample_gap_max_s"] <= every + 10.0, (save, every, st["sample_gap_max_s"])
+            assert st["samples"] >= min(900.0 / every, st["steps"]) - 1, (save, every, st["samples"])
+            ra, rb = (os.path.join(os.path.dirname(p), "results") for p in (a, b))
+            for n in os.listdir(ra):
+                with open(os.path.join(ra, n), "rb") as f, open(os.path.join(rb, n), "rb") as g:
+                    assert f.read() == g.read(), (backend, save, every, n)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_acc_samples_are_taken_when_they_are_due():
+    """15.0.0: a batch of ACC's steps runs to the next event or .mass row, minutes away with few of them.
+    Samples waited for its end: 5 in 600 s at sampleint 60, up to 168 s apart."""
+    _need_cpu_build()
+    for backend in ("cpu", "cpu32"):
+        _due_samples(backend)
+
+
+def test_boann_acc_samples_are_taken_when_they_are_due_through_opencl():
+    """the same on a GPU's build"""
+    from test_boann_acc9 import _need_opencl
+    _need_cpu_build()
+    _need_opencl()
+    _due_samples("opencl")
 
 
 def test_boann_tracker_input_errors():

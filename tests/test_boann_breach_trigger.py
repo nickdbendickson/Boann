@@ -429,3 +429,182 @@ def test_breach_trigger_below_the_riverside_ground_fires():
         for mm_h in (0.0, 5.0):
             tr, _o = _rain_run(kind, (z, h, cells, pool, spec, sim), mm_h)
             assert tr["triggered_at_s"] == 0.0, (kind, mm_h, tr)
+
+
+def _pool_dam(folder, free, rain, sim, extra, start_s=3.0, update_s=10.0, dx=30.0, depth=20.0):
+    """A deep pool `free` m under a dam crest at 20 m, with a plateau at 21 m that drains into it.
+    Snapshots a minute, and a breach whose trigger is the crest, checked every update_s from start_s:
+    two series of events that interleave."""
+    ny, nx = 30, 31
+    z = np.full((ny, nx), 21.0)
+    z[10:20] = 20.0 - depth
+    z[10:20, 20] = 20.0
+    h = np.zeros_like(z)
+    h[10:20, 1:20] = depth - free
+    z[0] = z[-1] = 40.0
+    z[:, 0] = z[:, -1] = 40.0
+    h[z == 40.0] = 0.0
+    cells = [[r, 20, (r - 12) * dx] for r in range(12, 18)]
+    spec = dict(version=1, start_s=start_s, formation_s=600.0, invert_start_m=20.0,
+                invert_final_m=19.0, bottom_width_final_m=20.0, side_slope_h=1.0,
+                update_s=update_s, trigger_level_m=20.0, trigger_duration_s=0.0, cells=cells)
+    par = _deck(folder, z, h, cells, np.zeros_like(h), spec, sim, dx)
+    with open(os.path.join(folder, "run.rain"), "w", encoding="utf-8") as f:
+        f.write("c\n2 hours\n{0} 0\n{0} 100\n".format(rain))
+    with open(par, "a", encoding="utf-8") as f:
+        f.write("rainfall run.rain\nsaveint 60\ninitial_tstep 10\n" + extra)
+    return par, z
+
+
+def _dam_run(kind, free, rain, sim, extra="", **k):
+    from boann.hydro import engine_accq as eaq
+    from boann.hydro import qtmesh
+    d = tempfile.mkdtemp(prefix="btr_dam_")
+    try:
+        par, z = _pool_dam(d, free, rain, sim, extra, **k)
+        kw = {"levels": np.zeros(qtmesh.tiles_of(*z.shape), int)} if kind == "accq" else {}
+        st = (eaq if kind == "accq" else e9).run_par(par, backend="cpu",
+                                                     log=lambda *_a, **_k: None, **kw)
+        return st["breach_trigger"], (_grid(_out(d)[".max"]) + z)[10:20, 1:20].max()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_breach_trigger_is_not_met_by_a_deep_pool_the_time_step_sets_ringing():
+    """15.0.0: a 10 m pool 0.6 m under the crest, light rain, the trigger checked every 10 s from 3 s
+    (or 20 s from 7 s) and a snapshot a minute. The pool rises 3 cm. Steps cut at those events pumped
+    its short waves over the crest (fired at 993 s), and steps made equal up to the next one still did
+    (9293 s): the dam was breached by a flood that never came."""
+    _need_cpu_build()
+    for kind in ("acc", "accq"):
+        for start, every in ((3.0, 10.0), (7.0, 20.0)):
+            tr, top = _dam_run(kind, 0.6, 5.0, 12000.0, start_s=start, update_s=every, dx=90.0,
+                               depth=10.0)
+            assert tr["triggered_at_s"] is None, (kind, start, tr)
+            assert abs(tr["peak_checked_level_m"] - 19.4) < 0.1 and top < 19.5, (kind, tr, top)
+
+
+def test_breach_trigger_is_met_when_a_deep_pool_really_overtops():
+    """The same dam with the pool 0.1 m under the crest and 50 mm/h: the runoff lifts it over, and the
+    breach starts when it does at cfl 0.3 (within two checks), not before the rain alone could fill it."""
+    _need_cpu_build()
+    want, _top = _dam_run("acc", 0.1, 50.0, 5400.0, "cfl 0.3\n")
+    assert want["triggered_at_s"] is not None and want["triggered_at_s"] > 900.0, want
+    for kind in ("acc", "accq"):
+        tr, _top = _dam_run(kind, 0.1, 50.0, 5400.0)
+        assert tr["triggered_at_s"] is not None, (kind, tr)
+        assert abs(tr["triggered_at_s"] - want["triggered_at_s"]) <= 20.0, (kind, tr, want)
+
+
+def test_breach_trigger_is_met_however_often_it_is_checked():
+    """15.0.0: a 5.4 km reservoir, 10 m deep, whose water swings 0.4 m as the inflow lifts it: the crest
+    is overtopped after 42 minutes. The breach starts then with a check every 1, 2 or 60 s. A held step
+    whose half-way step came round again at each check damped the swing away, and the dam was never
+    breached with a check every 1 or 2 s."""
+    _need_cpu_build()
+    from boann.hydro import engine_accq as eaq
+    from boann.hydro import qtmesh
+    dx, crest = 90.0, 20.8
+    z = np.full((14, 66), 40.0)
+    z[4:10, 1:65] = 10.0
+    z[4:10, 61] = crest
+    h = np.zeros_like(z)
+    h[4:10, 1:61] = 10.0 + 0.4 * np.cos(2 * np.pi * (np.arange(60) + 0.5) / 20)
+    cells = [[r, 61, (r - 5) * dx] for r in range(5, 9)]
+    got = {}
+    for kind, every, extra in (("acc", 60.0, "cfl 0.3\n"), ("acc", 60.0, ""), ("acc", 1.0, ""),
+                               ("acc", 2.0, ""), ("acc", 2.0, "cfl 0.3\n"), ("accq", 2.0, "")):
+        spec = dict(version=1, start_s=0.0, formation_s=600.0, invert_start_m=crest,
+                    invert_final_m=crest - 1.0, bottom_width_final_m=20.0, side_slope_h=1.0,
+                    update_s=every, trigger_level_m=crest, trigger_duration_s=0.0, cells=cells)
+        d = tempfile.mkdtemp(prefix="btr_often_")
+        try:
+            par = _deck(d, z, h, cells, np.zeros_like(h), spec, 2700.0, dx)
+            q = 600.0 / 3.6e6 * 60 * dx            # 0.6 m/h over the reservoir, at six cells
+            with open(os.path.join(d, "run.bci"), "w", encoding="utf-8") as f:
+                f.write("".join("P {:g} {:g} QVAR in\n".format(30.5 * dx, (13.5 - r) * dx)
+                                for r in range(4, 10)))
+            with open(os.path.join(d, "run.bdy"), "w", encoding="utf-8") as f:
+                f.write("x\nin\n2 seconds\n{0:.9g} 0\n{0:.9g} 1e7\n".format(q))
+            with open(par, "a", encoding="utf-8") as f:
+                f.write("bcifile run.bci\nbdyfile run.bdy\ninitial_tstep 10\nfpfric 0.01\n" + extra)
+            kw = {"levels": np.zeros(qtmesh.tiles_of(*z.shape), int)} if kind == "accq" else {}
+            st = (eaq if kind == "accq" else e9).run_par(par, backend="cpu",
+                                                         log=lambda *_a, **_k: None, **kw)
+            got[kind, every, extra] = st["breach_trigger"]["triggered_at_s"]
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    for (kind, every, extra), t in got.items():
+        assert t is not None and abs(t - 2538.0) <= 10.0 + (every if every > 2.0 else 0.0), got
+
+
+def _reservoir_rain(backend):
+    """12.5 mm/h on a closed reservoir 90 m deep: a trigger 0.02 m above it is met after 96 minutes."""
+    from boann.hydro import engine_accq as eaq
+    from boann.hydro import engine_fv as ef
+    from boann.hydro import engine_fvq as efq
+    from boann.hydro import qtmesh
+    z, h = np.zeros((10, 10)), np.full((10, 10), 90.0)
+    cells = [[5, 5, 0.0]]
+    spec = dict(version=1, start_s=10.0, formation_s=600.0, invert_start_m=95.0, invert_final_m=94.0,
+                bottom_width_final_m=30.0, side_slope_h=1.0, update_s=300.0, trigger_level_m=90.02,
+                trigger_duration_s=0.0, cells=cells)
+    runs = {"acc": e9.run_par, "accq": eaq.run_par, "fvq": efq.run_par,
+            "fv": ef.run_par, "fv2": lambda p, **k: ef.run_par(p, order=2, **k),
+            "dg2": lambda p, **k: ef.run_par(p, order=3, **k)}
+    for kind, run in runs.items():
+        if kind[:2] in ("fv", "dg") and backend == "cpu32":
+            continue                            # they compute in float32 on every backend
+        d = tempfile.mkdtemp(prefix="btr_deep_")
+        try:
+            par = _deck(d, z, h, cells, np.ones_like(h), spec, 7200.0, 30.0)
+            if kind[:2] in ("fv", "dg"):        # they take no pool mask in the rain
+                with open(os.path.join(d, "run.breach.json"), "w", encoding="utf-8") as f:
+                    json.dump(spec, f)
+            with open(os.path.join(d, "run.rain"), "w", encoding="utf-8") as f:
+                f.write("c\n2 seconds\n12.5 0\n12.5 1e7\n")
+            with open(par, "a", encoding="utf-8") as f:
+                f.write("rainfall run.rain\nfpfric 0.03\n")
+            kw = {"levels": np.zeros(qtmesh.tiles_of(*z.shape), int)} if kind.endswith("q") else {}
+            st = run(par, backend=backend, log=lambda *_a, **_k: None, **kw)
+            rise = (st["final_volume_m3"] - st["initial_volume_m3"]) / (h.size * 900.0)
+            assert abs(rise - 0.025) < 5e-5, (kind, backend, rise)
+            tr = st.get("breach_trigger") or st["breach"]
+            assert tr["triggered_at_s"] in (5710.0, 6010.0), (kind, backend, tr)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_in_float32():
+    """15.0.0: in float32 ACC and its quadtree lost all rain on more than 64 m of water. A reservoir 90 m
+    deep rose 0 m in 300 mm of it, and its breach never fired, with no warning of either. 16.0.0: the
+    same in FV1, FV2, DG2 and the quadtree FV1."""
+    _need_cpu_build()
+    for backend in ("cpu", "cpu32"):
+        _reservoir_rain(backend)
+
+
+def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_through_opencl():
+    """the same on a GPU's build"""
+    from test_boann_acc9 import _need_opencl
+    _need_cpu_build()
+    _need_opencl()
+    _reservoir_rain("opencl")
+
+
+def test_breach_trigger_is_met_by_rain_on_a_deep_reservoir_on_metal():
+    """the same on an Apple GPU"""
+    from test_boann_acc9 import _need_metal
+    _need_metal()
+    _reservoir_rain("metal")
+
+
+def test_breach_trigger_duration_is_met_a_rounding_before_its_end():
+    """15.0.0: a check may land a rounding of the clock before its own time (engine_acc9.event_clock). The
+    level has then stood for the duration all the same, not one bed update more."""
+    tr = btr.LevelTrigger(5.0, 3600.0)
+    t = 33.3333333333 * 3600.0
+    assert not tr.observe(116400.0, 5.1)
+    assert t - 116400.0 < 3600.0 - 1e-7 and tr.observe(t, 5.1) and tr.fired_at == t
+    tr = btr.LevelTrigger(5.0, 3600.0)
+    assert not tr.observe(116400.0, 5.1) and not tr.observe(119999.9, 5.1) and tr.observe(120000.0, 5.1)

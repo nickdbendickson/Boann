@@ -343,6 +343,14 @@ def test_boann_opencl_copy_modes_agree():
         print("  {:<5} copy modes identical: {}".format(solver, ", ".join(used)))
 
 
+def test_boann_opencl_nit_rain_on_deep_water_keeps_its_volume():
+    """15.0.0: light rain on deep pools is all there on the OpenCL device too (test_boann_nit.py has the
+    why)."""
+    _need_opencl_device()
+    from test_boann_nit import _deep_rain_keeps_its_volume
+    _deep_rain_keeps_its_volume(lambda deck: _run("nit", deck, "opencl"), sim=1800.0)
+
+
 def test_boann_opencl_copy_modes_agree_with_a_breach():
     """The in-terrain breach reads the maxima at the notch and lowers z between batches: the same
     result files, byte for byte, in every way the grids reach the GPU (ACC, FV1)."""

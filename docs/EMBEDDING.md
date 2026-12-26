@@ -24,7 +24,14 @@ passes `cli.run` makes.
 Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
 `metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it). `auto` takes a Metal GPU on a
 Mac; on Windows an Intel Arc for `acc`, `fv`, `fv2`, `dg2` and `subfv` (Boann 14.19.0); else the CPU.
-An embedder that needs the float64 ACC on every computer passes `cpu`.
+An embedder that needs the float64 ACC on every computer passes `cpu`, or `precision="double"`.
+
+**Precision** (Boann 16.1.0): `cli.run(..., precision=)` and every engine's `run_par(..., precision=)` take
+`single`, `double` or `auto` (also the deck word `precision`, and `DAMSAFETY_MF_PRECISION`; the argument wins,
+then the deck, then the environment). `auto` is double for `acc`, `accq` and `nit` on the CPU and single
+otherwise, as before. The stats and `run.json` record what ran (`"precision": "float32"` or `"float64"`).
+Metal has no double: `metal` with `double` raises, `auto` with `double` runs on the CPU build. `cpu32` is
+`cpu` with `single`. A restart file only resumes in the precision that wrote it.
 
 **Optional external solver** (`--solver external` / `plugin` / `optional`): this package does not
 ship third-party binaries. To bind one (including a LISFLOOD / `NDBREACH_LISFLOOD` installation),
@@ -84,7 +91,8 @@ document is the place that does.
   `begins_s` holds no samples from before that time (s): the run was resumed there and had not been
   asked for them before. `warnings` says so in every later session.
 - Time series on FV1, FV2, DG2, `fvq` and `subfv` are read once per solver step, which on dry ground is
-  `initial_tstep` long: one-minute rain data with `initial_tstep` 60 can lose 4 % of a short storm.
+  `initial_tstep` long (shorter where a point inflow enters it): one-minute rain data
+  with `initial_tstep` 60 can lose 4 % of a short storm.
   Their stats say what was taken: `series_m3` holds, for `rain` and `inflow` (absent with
   water-level edges), the volume taken, the series' exact integral, and that integral without regard to
   sign; `skipped_s`, `skipped_m3` and `skipped_share` hold the time passed over before events, the
@@ -118,6 +126,6 @@ cutting a release (the package tests check it). Tag a release with prebuilt libr
 ```bash
 git checkout main && git pull
 ./tools/publish_release.sh          # build this platform, tag v*, gh release create
-# or, after building prebuilts on each OS:
+# or, when every platform's prebuilt/ folder is on main already:
 ./tools/publish_release.sh --skip-build
 ```

@@ -118,6 +118,31 @@ def opening_times(placed):
                                            if hasattr(getattr(s, "opening", None), "ts")])
 
 
+SUDDEN_S = 10.0         # a gate that moves this fast is sudden (sudden_times)
+SUDDEN_SHARE = 0.1
+
+
+def sudden_times(placed):
+    """The knots (s) of the gate openings at which a gate moves suddenly: by over a tenth of its largest
+    opening within 10 s either side. ACC and NIT end their full step there (15.0.0); a gate that
+    moves slower acts from the next one, a step late at most."""
+    out = [np.zeros(0)]
+    for s in (placed.rows if placed else ()):
+        op = getattr(s, "opening", None)
+        if not hasattr(op, "ts"):
+            continue
+        ts, vs = np.asarray(op.ts, float), np.asarray(op.vs, float)
+        big = SUDDEN_SHARE * float(np.max(vs, initial=0.0))
+        hit = []
+        for t in np.unique(ts):
+            near = np.concatenate([np.interp([t - SUDDEN_S, t + SUDDEN_S], ts, vs),
+                                   vs[(ts >= t - SUDDEN_S) & (ts <= t + SUDDEN_S)]])
+            if np.ptp(near) > big:
+                hit.append(t)
+        out.append(np.asarray(hit, float))
+    return np.concatenate(out)
+
+
 class Structure:
     """One structure from the file."""
 

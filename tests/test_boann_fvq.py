@@ -29,9 +29,9 @@ from boann.hydro.culvert_cases import _asc
 from common import Skip
 
 HERE = os.path.dirname(os.path.abspath(mfb.__file__))
-COPIED = ("mf_vel", "mf_mm", "mf_froude", "mf_srm_bed", "mf_srm", "mf_crest", "mf_hllc",
+COPIED = ("mf_vel", "mf_add", "mf_book", "mf_booked", "mf_mm", "mf_froude", "mf_srm_bed", "mf_srm", "mf_crest", "mf_hllc",
           "mf_ghost_wall", "mf_free_un", "mf_ghost_level", "mf_series", "mf_free_und",
-          "mf_edge_face", "mf_crest_cap",
+          "mf_edge_face", "mf_crest_cap", "mf_src_dt",
           # Boann 12.4.0: the culvert link
           "mf_ctab", "mf_patch_eta", "mf_patch_depth", "mf_culvert_clear", "mf_pump",
           "mf_culvert_rate", "mf_culvert_apply",

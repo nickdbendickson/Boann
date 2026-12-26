@@ -256,6 +256,7 @@ def test_boann_water_budget_does_not_count_the_rain_twice():
     mixed = {"injected_m3": 1200.0, "rain_m3": 200.0, "initial_volume_m3": 300.0}
     assert o.water_budget_m3(mixed) == 1500.0                     # not 1700
     assert o.water_budget_m3({"start_volume_m3": 50.0, "injected_m3": 10.0}) == 60.0   # nit
+    assert o.water_budget_m3({"injected_m3": 3e-13, "return_m3": 190.0}) > 189.0   # 16.0.0: return flow
     assert o.water_budget_m3({}) == 0.0 and o.water_budget_m3({"injected_m3": None}) == 0.0
     # a gate water_budget_m3 actually feeds: the clipped-water warning fires when the clipped
     # volume is over 0.1 % of the water held. 12 m3 is 0.15 % of the 8000 m3 the rain-only run
@@ -265,6 +266,162 @@ def test_boann_water_budget_does_not_count_the_rain_twice():
     st = dict(rain_only, clipped_m3=12.0)
     hit = [w for w in o.manifest_warnings(st, 0.0, None) if "was clipped" in w]
     assert hit and "0.15%" in hit[0], hit
+
+
+def test_boann_a_volume_error_is_held_against_the_rain_too():
+    """15.0.0: DG2 lost all of a 100 mm/h storm on a 90 m deep pool, and run.json gave an error of -0.056 %
+    of the water with no warning. A volume error over 5 % of the rain is named, unless it is under 0.01 % of the
+    water, or the rain is most of the water and the 1 % warning speaks. Where losses take most of the rain
+    the error is held against all that fell: the rest is no measure of a dam break's ordinary error."""
+    def named(err, rain, start, scheme="dg2", fell=None):
+        st = {"initial_volume_m3": start, "injected_m3": rain, "rain_m3": rain, "mass_error_m3": err,
+              "scheme": scheme}
+        if fell is not None:
+            st["rain_gross_m3"] = fell
+        return [w for w in o.manifest_warnings(st, 100.0 * err / (start + rain), None) if "of rain" in w]
+    lost = named(-720.0, 720.0, 1296000.0)
+    assert len(lost) == 1 and "720 m3 less" in lost[0] and "100% of the 720 m3" in lost[0], lost
+    assert "too low" in lost[0], lost
+    made = named(300.0, 720.0, 1296000.0, scheme="nit")
+    assert len(made) == 1 and "more" in made[0] and "too high" in made[0], made
+    assert not named(-30.0, 720.0, 100000.0)                 # 4 % of the rain
+    assert not named(-100.0, 720.0, 1296000.0)               # 0.008 % of the water
+    assert not named(-0.8, 0.0, 1000.0) and not named(-60.0, 720.0, 0.0)
+    # measured dam breaks of 1000 m3 on 1 m cells whose losses take all, or nearly all, of the rain
+    assert not named(-0.1634, 5.624e-14, 999.6, fell=18.4)
+    assert not named(-0.1681, 0.3653, 999.5, fell=46.1)
+    assert not named(-0.1634, 0.05, 999.6, fell=1.2)
+    assert named(-400.0, 420.0, 1296000.0, fell=720.0)       # what the losses left, lost in the pool
+    assert not o.manifest_warnings({"initial_volume_m3": 5.0, "injected_m3": 0.0}, 0.0, "EPSG:26914")
+
+
+def test_boann_a_volume_error_is_held_against_the_inflow_too():
+    """16.0.0: FV1, FV2, DG2 and fvq lost 96 to 100 % of 3 m3/s into a lake 70 m deep with no warning, for it is
+    0.05 % of the water. An error over 5 % of the inflow is named, under the rain's other conditions and where
+    it is more than the rounding of the outflow's booking can explain."""
+    def named(err, flow, start, **more):
+        st = dict({"initial_volume_m3": start, "injected_m3": flow, "mass_error_m3": err, "scheme": "fv"}, **more)
+        return [w for w in o.manifest_warnings(st, 100.0 * err / (start + flow), None) if "flowed in" in w]
+    rained = dict(initial_volume_m3=1000.0, injected_m3=100.0, rain_m3=100.0, mass_error_m3=-9.0, scheme="acc")
+    assert any("rain that fell" in w for w in o.manifest_warnings(rained, 0.8, None))
+    assert not any("rain that fell" in w or "flowed in" in w for w in
+                   o.manifest_warnings(dict(rained, outflow_rounding_m3=9.5), 0.8, None))
+    lost = named(-123786.0, 129602.0, 226800000.0)
+    assert len(lost) == 1 and "less" in lost[0] and "96% of the 1.296e+05 m3" in lost[0], lost
+    assert "too low" in lost[0] and "use acc" in lost[0], lost
+    made = named(9000.0, 129600.0, 64800000.0, scheme="nit")
+    assert len(made) == 1 and "too high" in made[0] and "use acc" not in made[0], made
+    assert not named(-3157.0, 129607.0, 64800000.0)              # 2 % of the inflow
+    assert not named(-0.0435, 0.897, 896.0)                      # a dam break's ordinary error, 0.005 %
+    assert not named(-0.45, 0.197, 93.3, outflow_rounding_m3=8.5)    # booked wrong at the edge, not lost
+    assert not named(-60.0, 720.0, 0.0) and not named(-5.0, -20.0, 1000.0) and not named(-5.0, 0.0, 1000.0)
+    # with rain the share is of both, and one loss is named once
+    assert not named(-30.0, 820.0, 100000.0, rain_m3=720.0)
+    both = named(-700.0, 820.0, 1296000.0, rain_m3=720.0)
+    assert not both
+
+
+def test_boann_run_json_names_an_inflow_a_solver_lost():
+    """3 m3/s for three hours into a lake 70 m deep: FV1, FV2, DG2 and fvq round nearly all of it away (they compute
+    in float32, and without rain as in 15.0.0) and run.json says so. ACC keeps it."""
+    _need_cpu_build()
+    from boann.hydro import cli
+    tmp = tempfile.mkdtemp(prefix="boann_inflow_lost_")
+    try:
+        for name, v in (("dem", 0.0), ("start", 70.0)):
+            with open(os.path.join(tmp, name + ".asc"), "w") as f:
+                f.write("ncols 20\nnrows 20\nxllcorner 0\nyllcorner 0\ncellsize 90\nNODATA_value -9999\n")
+                np.savetxt(f, np.full((20, 20), v))
+        for name, text in (("run.bci", "P 945 945 QVAR q\n"),
+                           ("run.bdy", "c\nq\n2 seconds\n{0:.9g} 0\n{0:.9g} 1e6\n".format(3.0 / 90.0)),
+                           ("run.par", "DEMfile dem.asc\nstartfile start.asc\nresroot run\ndirroot results\n"
+                                       "sim_time 10800\ninitial_tstep 10\nmassint 600\nsaveint 10800\n"
+                                       "fpfric 0.03\nbcifile run.bci\nbdyfile run.bdy\n")):
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(text)
+        for solver in ("fv", "fv2", "dg2", "fvq", "acc"):
+            s = cli.run(os.path.join(tmp, "run.par"), solver=solver, backend="cpu", quiet=True, products="none")
+            with open(os.path.join(tmp, "results", "run_run.json")) as f:
+                said = [w for w in json.load(f)["warnings"] if "flowed in" in w]
+            off = s["mass_error_m3"] / s["injected_m3"]
+            if solver == "acc":
+                assert not said and abs(off) < 1e-6, (off, said)
+            else:
+                assert len(said) == 1 and off < -0.5, (solver, off, said)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _thin_spill(backend):
+    """A pond spills 0.003 m3/s over an open edge 60 cells wide: too little a cell for the GPU's sum of the
+    outflow (steps of 1e-4 m3/s). No water is lost, so nothing may be said of the inflow or the levels."""
+    from boann.hydro import cli
+    tmp = tempfile.mkdtemp(prefix="boann_thin_spill_")
+    try:
+        x = np.tile(np.arange(30.0), (60, 1))
+        bed = np.where(x < 26, 9.0, 10.0 - 0.01 * (x - 26))
+        for name, a in (("dem", bed), ("start", np.where(x < 26, 1.004, 0.004))):
+            with open(os.path.join(tmp, name + ".asc"), "w") as f:
+                f.write("ncols 30\nnrows 60\nxllcorner 0\nyllcorner 0\ncellsize 5\nNODATA_value -9999\n")
+                np.savetxt(f, a)
+        for name, text in (("run.bci", "E 0 1e9 FREE\nP 12.5 152.5 QVAR q\n"),
+                           ("run.bdy", "c\nq\n2 seconds\n0.0006 0\n0.0006 1e6\n"),
+                           ("run.par", "DEMfile dem.asc\nstartfile start.asc\nresroot run\ndirroot results\n"
+                                       "sim_time 28800\ninitial_tstep 10\nmassint 7200\nsaveint 28800\n"
+                                       "fpfric 0.03\nbcifile run.bci\nbdyfile run.bdy\n")):
+            with open(os.path.join(tmp, name), "w") as f:
+                f.write(text)
+        for solver in ("acc", "accq"):
+            s = cli.run(os.path.join(tmp, "run.par"), solver=solver, backend=backend, quiet=True, products="none")
+            with open(os.path.join(tmp, "results", "run_run.json")) as f:
+                said = [w for w in json.load(f)["warnings"] if "flowed in" in w]
+            off = abs(s["mass_error_m3"])
+            assert s["injected_m3"] * 0.05 < off < s["outflow_rounding_m3"], (solver, off, s["outflow_rounding_m3"])
+            assert not said, (solver, off, said)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_a_thin_spill_on_a_gpu_is_no_lost_inflow_opencl():
+    _need_cpu_build()
+    from test_boann_acc9 import _need_opencl
+    _need_opencl()
+    _thin_spill("opencl")
+
+
+def test_boann_a_thin_spill_on_a_gpu_is_no_lost_inflow_metal():
+    from test_boann_acc9 import _need_metal
+    _need_metal()
+    _thin_spill("metal")
+
+
+def test_boann_run_json_names_no_storm_every_solver_keeps():
+    """20 mm/h for half an hour on a pool 70 m deep: every solver gains it all (16.0.0; the finite-volume ones
+    lost it whole in 15.0.0, and run.json said so), and run.json has nothing to say. That it speaks where rain
+    is lost is the test above."""
+    _need_cpu_build()
+    from boann.hydro import cli
+    for solver in ("fv", "fv2", "dg2", "fvq", "acc"):
+        tmp = tempfile.mkdtemp(prefix="boann_rain_lost_")
+        try:
+            for name, v in (("dem", 0.0), ("start", 70.0)):
+                with open(os.path.join(tmp, name + ".asc"), "w") as f:
+                    f.write("ncols 12\nnrows 12\nxllcorner 0\nyllcorner 0\ncellsize 10\n"
+                            "NODATA_value -9999\n")
+                    np.savetxt(f, np.full((12, 12), v))
+            with open(os.path.join(tmp, "run.rain"), "w") as f:
+                f.write("c\n2 seconds\n20 0\n20 1e6\n")
+            par = os.path.join(tmp, "run.par")
+            with open(par, "w") as f:
+                f.write("DEMfile dem.asc\nstartfile start.asc\nresroot run\ndirroot results\nsim_time 1800\n"
+                        "initial_tstep 10\nmassint 600\nsaveint 1800\nfpfric 0.03\nrainfall run.rain\n")
+            s = cli.run(par, solver=solver, backend="cpu", quiet=True, products="none")
+            with open(os.path.join(tmp, "results", "run_run.json")) as f:
+                said = [w for w in json.load(f)["warnings"] if "of rain" in w]
+            off = abs(s["mass_error_m3"]) / s["rain_m3"]
+            assert not said and off < 0.005, (solver, off, said)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_boann_run_json_carries_the_runon_subgrid_count():

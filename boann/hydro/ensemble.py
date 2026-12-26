@@ -447,7 +447,7 @@ def _in_common(said):
 
 
 def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None,
-        depths=None, quiet=False, log=print, dists=(), sample=0, seed=1):
+        depths=None, quiet=False, log=print, dists=(), sample=0, seed=1, precision=None):
     from . import cli
     say = (lambda m: None) if quiet else log
     case = os.path.abspath(case)
@@ -517,7 +517,8 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         folder = os.path.join(out_dir, m["name"])
         p = cases[k]
         say("member {}/{}: {}".format(k + 1, len(members), m["name"]))
-        st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none")
+        st = cli.run(p, solver=solver, backend=backend, quiet=True, products="none",
+                     precision=precision)
         own = _member_warnings(folder)
         said.append((m["name"], [w for w in own if w not in warned]))
         # Boann 14.13.2: a member that wrote no readable peak-depth grid (an external plugin that

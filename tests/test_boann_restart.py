@@ -99,6 +99,104 @@ def test_boann_restart_resumes_bit_for_bit():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_restart_inside_a_split_step_resumes_bit_for_bit():
+    """15.0.0: ACC and NIT hold their full step through events, so a restart file can be written with
+    part of one still to move. A run resumed from there writes the uninterrupted run's results."""
+    _need_cpu_build()
+    from boann.hydro import acc9_backend as ab
+    from boann.hydro import nit_backend as nb
+    from boann.hydro import restart
+    from test_boann_acc9 import Case, _knots, _pool_deck, _tide_deck
+    z, h = _pool_deck()
+    save, copies = restart.Checkpoints.save, []
+    for solver, tide in (("acc", ""), ("nit", ""), ("acc", "edge"), ("nit", "edge"),
+                         ("acc", "point"), ("nit", "point")):
+        k = 2 if solver == "nit" else 1
+        more = "z_units metres\nxy_units metres\n" + ("subgrid 2\n" if k == 2 else "")
+        if tide:                # a level finer than the step, whose mean a split step sees
+            c = _tide_deck(lambda t: 0.5 * np.sin(2 * np.pi * t / 6.2), tide == "point", fine=k,
+                           extra=more, sim=900.0)[0]
+        else:
+            c = Case(np.kron(z, np.ones((k, k))), dx=10.0 / k, start=np.kron(h, np.ones((k, k))),
+                     rain=_knots(3.0, 10.0, 900.0, 30.0), sim=900.0, n=0.04, saveint=60.0, extra=more)
+        del copies[:]
+
+        def keep(self, t, arrays, *a, **kw):
+            save(self, t, arrays, *a, **kw)
+            left = arrays["st"][ab.S_PART] if solver == "acc" else arrays["cst"][nb.C["PART"]]
+            copies.append((os.path.join(c.d, "ck{}.npz".format(len(copies))), float(left)))
+            shutil.copy(self.path, copies[-1][0])
+        try:
+            a, b = os.path.join(c.d, "a.par"), os.path.join(c.d, "b.par")
+            with open(c.par, encoding="utf-8") as f:
+                text = f.read()
+            for p, res, more in ((a, "ra", ""), (b, "rb", "restartint 97\n")):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text.replace("dirroot res", "dirroot " + res) + more)
+            cli.run(a, solver=solver, backend="cpu", quiet=True)
+            restart.Checkpoints.save = keep
+            cli.run(b, solver=solver, backend="cpu", quiet=True)
+            restart.Checkpoints.save = save
+            ra, rb = os.path.join(c.d, "ra"), os.path.join(c.d, "rb")
+            assert not _compare(ra, rb), (solver, "checkpoints moved a result", _compare(ra, rb))
+            mid = [p for p, left in copies if left > 0.0]
+            assert mid, (solver, "no restart file inside a step", copies)
+            for p in mid[:2]:
+                cli.run(b, solver=solver, backend="cpu", quiet=True, restart_from=p)
+                assert not _compare(ra, rb), (solver, "resumed run differs", _compare(ra, rb))
+        finally:
+            restart.Checkpoints.save = save
+            c.close()
+
+
+def test_boann_restart_keeps_the_rain_still_to_fall_in_float32():
+    """15.0.0: in float32 each NIT cell keeps the part of its rain too small to add for its next step, and
+    each ACC cell what rounding left over of its depth (16.0.0: FV1, FV2 and DG2 cells too). A restart
+    file holds it: a run resumed from there writes the uninterrupted run's results."""
+    _need_cpu_build()
+    from boann.hydro import engine_acc9, engine_fv, engine_nit, restart
+    from test_boann_acc9 import _rain_pool
+    from test_boann_nit import _deck
+    z, h = _rain_pool(22, 21)
+    fine = np.ones((2, 2))
+    decks = {"nit": (np.kron(z, fine), 45.0, np.kron(h, fine), ("subgrid 2",), "a__src", "a__V"),
+             "acc": (z, 90.0, h, (), "a__inq", "a__h"),
+             "fv": (z, 90.0, h, (), "a__vmax", "a__h"), "fv2": (z, 90.0, h, (), "a__vmax", "a__h"),
+             "dg2": (z, 90.0, h, (), "a__vmax", "a__hmax")}
+    runs = {"nit": lambda p: engine_nit.run_par(p, backend="cpu", precision="f32"),
+            "acc": lambda p: engine_acc9.run_par(p, backend="cpu32"),
+            "fv": lambda p: engine_fv.run_par(p, backend="cpu", order=1),
+            "fv2": lambda p: engine_fv.run_par(p, backend="cpu", order=2),
+            "dg2": lambda p: engine_fv.run_par(p, backend="cpu", order=3)}
+    tmp = tempfile.mkdtemp(prefix="boann_restart_r32_")
+    try:
+        for solver, extra in ((s, e) for s in runs for e in ((), ("losses scs", "cn 80"))):
+            zz, dx, hh, own, carry, water = decks[solver]
+            run, res = {}, {}
+            for k, more in (("a", ()), ("b", ("restartint 1700",))):
+                f = os.path.join(tmp, solver + k + str(len(extra)))
+                run[k] = _deck(f, zz, dx, 3600.0, start=hh, n=0.04,
+                               rain="c\n2 seconds\n30 0\n30 1e6\n", extra=own + extra + more)
+                res[k] = os.path.join(f, "results")
+                runs[solver](run[k])
+            ck = os.path.join(res["b"], "run.restart.npz")
+            with np.load(ck) as f:
+                n = f[water].size
+                # vmax: peak speed, peak depth x speed, then what is left over
+                left = f[carry][2 * n:3 * n] if carry == "a__vmax" else f[carry][n:]
+                assert left.size == n and left.max() > 0.0, (solver, extra, left.size)
+            assert not _compare(res["a"], res["b"]), (solver, extra, "restart files moved a result")
+            keep = os.path.join(tmp, "ck.npz")
+            shutil.copy(ck, keep)
+            restart.RESUME = keep
+            runs[solver](run["b"])
+            restart.RESUME = None
+            assert not _compare(res["a"], res["b"]), (solver, extra, _compare(res["a"], res["b"]))
+    finally:
+        restart.RESUME = None
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_boann_restart_refuses_a_different_case():
     _need_cpu_build()
     tmp = tempfile.mkdtemp(prefix="boann_restart_bad_")
