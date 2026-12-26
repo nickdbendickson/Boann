@@ -28,8 +28,8 @@ An embedder that needs the float64 ACC on every computer passes `cpu`, or `preci
 
 **Precision** (Boann 16.1.0): `cli.run(..., precision=)` and every engine's `run_par(..., precision=)` take
 `single`, `double` or `auto` (also the deck word `precision`, and `DAMSAFETY_MF_PRECISION`; the argument wins,
-then the deck, then the environment). `auto` is double for `acc`, `accq` and `nit` on the CPU and single
-otherwise, as before. The stats and `run.json` record what ran (`"precision": "float32"` or `"float64"`).
+then the deck, then the environment). `auto` leaves it to the next of them; where none says, it is double for
+`acc`, `accq` and `nit` on the CPU and single otherwise, as before. The stats and `run.json` record what ran (`"precision": "float32"` or `"float64"`).
 Metal has no double: `metal` with `double` raises, `auto` with `double` runs on the CPU build. `cpu32` is
 `cpu` with `single`. A restart file only resumes in the precision that wrote it.
 

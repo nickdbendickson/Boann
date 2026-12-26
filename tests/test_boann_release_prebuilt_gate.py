@@ -91,6 +91,33 @@ def test_empty_tree_is_a_noop():
     assert vp.verify_collected(root) == ([], 0)
 
 
+def test_a_folder_without_this_versions_libraries_is_refused():
+    """A folder left from an older version is whole by its own HASHES.json, and a computer with no compiler could
+    not run from it (16.1.3)."""
+    from boann.hydro import backends as be
+    from build_prebuilts import SPECS
+    root = _tree({"linux-x64": ("fv_cpu_0ldsource0_omp.so", b"L")})
+    try:
+        assert vp.main(["x", "--root", root]) == 1
+        assert vp.main(["x", "--root", root, "--built", "linux-x64"]) == 1
+        assert len(vp.missing_libraries(root)["linux-x64"]) == len(SPECS)
+        shutil.rmtree(os.path.join(root, "linux-x64"))
+        for plat, ext in (("windows-x64", ".dll"), ("macos-arm64", ".dylib")):
+            d = os.path.join(root, plat)
+            os.makedirs(d)
+            names = [be.cpu_library_name(s, ext, i % 2 == 0) for i, s in enumerate(SPECS)]
+            for n in names:
+                with open(os.path.join(d, n), "wb") as f:
+                    f.write(n.encode())
+            with open(os.path.join(d, "HASHES.json"), "w") as f:
+                json.dump({n: _sha(os.path.join(d, n)) for n in names}, f)
+        assert vp.missing_libraries(root) == {} and vp.main(["x", "--root", root]) == 0
+        os.remove(os.path.join(root, "windows-x64", be.cpu_library_name(SPECS[0], ".dll", True)))
+        assert vp.missing_libraries(root) == {"windows-x64": [SPECS[0].name]}
+    finally:
+        shutil.rmtree(root, True)
+
+
 def _plain_env():
     """This environment without PYTHONPATH: a checkout's tools must find boann themselves."""
     return {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -99,7 +126,8 @@ def _plain_env():
 def test_tools_find_boann_in_a_plain_checkout():
     away = tempfile.mkdtemp(prefix="boann_relgate_cwd_")
     try:
-        for tool, args in (("verify_prebuilts.py", ()), ("build_prebuilts.py", ("--help",)),
+        # (an empty root: a platform folder of the last release is stale here once a kernel changes)
+        for tool, args in (("verify_prebuilts.py", ("--root", away)), ("build_prebuilts.py", ("--help",)),
                            ("padapt_gpu_check.py", ("--help",))):
             got = subprocess.run([sys.executable, os.path.join(ROOT, "tools", tool)] + list(args),
                                  capture_output=True, text=True, cwd=away, env=_plain_env())

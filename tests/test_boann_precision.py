@@ -234,8 +234,9 @@ def test_boann_precision_wrong_words_stop_the_run():
 
 def test_boann_precision_word_leaves_the_grid_tools_alone():
     """DAMSAFETY_MF_PRECISION is the solvers': the terrain conditioner's fill gives the same grid."""
-    need_cpu_build()
     from boann.grid import fill
+    if not be.cpu_available(fill.SPEC):         # a release ships no library for the grid tools
+        raise Skip("no C++ compiler for the grid tools' CPU build")
     z = np.random.default_rng(3).random((40, 50)).astype(np.float32) * 5.0
     out = []
     for w in (None, "double"):
@@ -246,3 +247,154 @@ def test_boann_precision_word_leaves_the_grid_tools_alone():
             r = fill.fill_dem(z, backend="cpu")
             out.append(np.asarray(r[0] if isinstance(r, tuple) else r))
     assert np.array_equal(out[0], out[1])
+
+
+def _box(d, name, series, massint, sim, solver, dt0=10.0):
+    """A flat closed box of 12 x 12 cells of 10 m with one inflow series (m2/s over a 10 m cell); the deck's path."""
+    os.makedirs(os.path.join(d, name))
+    np.savetxt(os.path.join(d, name, "dem.asc"), np.full((12, 12), 10.0), fmt="%.1f", comments="", header=(
+        "ncols 12\nnrows 12\nxllcorner 0\nyllcorner 0\ncellsize 10\nNODATA_value -9999"))
+    with open(os.path.join(d, name, "b.bci"), "w") as f:
+        f.write("P 65 65 QVAR q\n")
+    with open(os.path.join(d, name, "b.bdy"), "w") as f:
+        f.write("c\nq\n{} seconds\n".format(len(series)) + "".join(
+            "{!r} {!r}\n".format(float(q), float(t)) for t, q in series))
+    p = os.path.join(d, name, "run.par")
+    with open(p, "w") as f:
+        f.write("DEMfile dem.asc\nresroot run\ndirroot res\nsim_time {!r}\ninitial_tstep {!r}\nmassint {!r}\n"
+                "saveint {!r}\nfpfric 0.03\nbcifile b.bci\nbdyfile b.bdy\n{}\n".format(
+                    sim, dt0, massint, sim, "\n".join(MORE.get(solver, ()))))
+    return p
+
+
+def test_boann_precision_double_takes_a_sudden_step_whole():
+    """An output time a rounding before a sudden step of the inflow (massint 7.2 adds up to a hair less than
+    7200), a step written over a microsecond, or over 1 ms at 11.6 days (16.1.3): the solver step from there on
+    takes the rate after it, in double as in single. It took the rate before: 16000 m3 of 18000."""
+    need_cpu_build()
+
+    def block(a, b, w=0.0, q=20.0):
+        return [(0, 0), (a, 0), (a + w, q), (b, q), (b + w, 0), (1e8, 0)]
+    cases = {"massint": (block(7200.0, 7290.0), 7.2, 7400.0, 18000.0),
+             "tenth": (block(100.0, 130.0), 0.1, 160.0, 6000.0),
+             "microsecond": (block(3600.0, 3700.0, 1e-6), 300.0, 3800.0, 20000.0),
+             "lone": (block(3600.0, 3700.0, 2e-5), 7.2, 3800.0, 20000.0)}
+    d = tempfile.mkdtemp()
+    try:
+        for solver in ("fv", "fv2", "dg2", "fvq", "subfv"):
+            for name, (series, massint, sim, want) in cases.items():
+                if solver != "fv" and name == "tenth":
+                    continue
+                p = _box(d, solver + name, series, massint, sim, solver)
+                s = cli.run(p, solver=solver, backend="cpu", quiet=True, products="none", precision="double")
+                assert abs(s["injected_m3"] - want) < 1e-3 * want, (solver, name, s["injected_m3"], want)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_precision_step_knots_in_double():
+    """Every clock that next_step counts as on a sudden step reads the value after it, and one a solver step
+    before it the value before; single precision's knots are what they were."""
+    from boann.hydro import bc9
+    from boann.hydro import fvdeck as fd
+    for ts in (0.5, 7200.0, 1.1e6):
+        tol = bc9.side_tol(ts)
+        for w in (0.0, 0.5 * tol, 3.0 * tol, 6.0 * tol, 1e3 * tol):
+            tv = [0.0, ts, ts + w, 3.0 * ts, 4.0 * ts]
+            (_n, tk, vk), = fd.step_knots([("q", tv, [1.0, 1.0, 5.0, 5.0, 5.0])], gap=ts, real=np.float64)[0]
+            times = fd.step_knots([("q", tv, [1.0, 1.0, 5.0, 5.0, 5.0])], gap=ts, real=np.float64)[1]
+            assert np.all(np.diff(tk) >= 0.0) and len(times), (ts, w, tk)
+            for k in np.linspace(-1.0, 1.0, 9):
+                clock = float(times[-1]) + 0.999 * k * tol
+                assert not np.isfinite(fd.next_step(times, clock)) or w == 0.0
+                assert np.interp(clock, tk, vk) == 5.0, (ts, w, k, np.interp(clock, tk, vk))
+            assert np.interp(ts - 4.0 * tol, tk, vk) == 1.0, (ts, w)
+    # a surge written every millisecond after days is a record, each knot of it kept, not one step
+    for base, dt in ((3e5, 1e-3), (2.6e6, 1e-2)):
+        tv = np.concatenate([[0.0], base + dt * np.arange(2001), [2.0 * base]])
+        qv = np.concatenate([[1.0], 1.0 + 2.0 * np.sin(np.pi * np.arange(2001) / 2000.0), [1.0]])
+        series, times = fd.step_knots([("w", tv, qv)], gap=10.0, real=np.float64)
+        assert len(series[0][1]) == tv.size and abs(np.max(series[0][2]) - 3.0) < 1e-9 and not len(times)
+    same = [("q", [0.0, 7200.0, 7200.0, 9000.0], [0.0, 0.0, 20.0, 20.0])]
+    (_n, tk, vk), = fd.step_knots(same)[0]
+    s = np.float32(7200.0)
+    assert list(tk) == [0.0, s - np.spacing(s), s, 9000.0] and list(vk) == [0.0, 0.0, 20.0, 20.0]
+    ramp = [("q", [0.0, 100.0, 200.0], [0.0, 5.0, 0.0])]                # no step: as it was given
+    assert list(fd.step_knots(ramp, real=np.float64)[0][0][1]) == [0.0, 100.0, 200.0]
+
+
+def test_boann_precision_engine_command_lines_take_the_word():
+    """python -m boann.hydro.engine_fv --precision double DECK, in either order; they dropped it."""
+    need_cpu_build()
+    import importlib
+    seen = []
+    for mod in ("engine_fv", "engine_fv2", "engine_dg2", "engine_fvq", "engine_accq"):
+        m = importlib.import_module("boann.hydro." + mod)
+        was = m.run_par
+        m.run_par = lambda p, **kw: seen.append((p, kw["backend"], kw["precision"])) or {"wall_s": 0.0}
+        try:
+            for argv in (["--precision", "double", "a.par"], ["a.par", "--precision=double"],
+                         ["-backend", "cpu", "a.par", "-precision", "double"], ["a.par"]):
+                assert m.main([mod] + argv) == 0
+            _raises(SystemExit, ("--precision needs",), m.main, [mod, "a.par", "--precision"])
+            _raises(SystemExit, ("a.par",), m.main, [mod, "--precision", "a.par"])
+            assert pr.from_argv(["x", "--precision", "double", "a.par", "--precision=single"]) == (
+                "single", ["x", "a.par"])
+        finally:
+            m.run_par = was
+        assert seen == [("a.par", "auto", "double"), ("a.par", "auto", "double"), ("a.par", "cpu", "double"),
+                        ("a.par", "auto", None)], (mod, seen)
+        del seen[:]
+
+
+def test_boann_precision_messages():
+    """A bare 64 in a TOML case; the restart refusal names the flag; NIT's lost inflow points to double; members
+    that set the precision beside --precision."""
+    need_cpu_build()
+    from boann.hydro import ensemble, outputs
+    assert pr.word("64.0") == "double" and pr.word("32.0") == "single"
+    lost = {"scheme": "nit", "precision": "float32", "final_volume_m3": 1e6, "initial_volume_m3": 1e6,
+            "injected_m3": 1e4, "mass_error_m3": -1e4}
+    said = " ".join(outputs.manifest_warnings(lost, 1.0, "EPSG:26913"))
+    assert "too low" in said and "--precision double" in said, said
+    assert "--precision" not in " ".join(outputs.manifest_warnings(dict(lost, precision="float64"), 1.0,
+                                                                   "EPSG:26913"))
+    d = tempfile.mkdtemp()
+    try:
+        p = _deck(d, "fv", extra=["restartint 600"])
+        cli.run(p, solver="fv", backend="cpu", quiet=True, products="none", precision="double")
+        rst = [os.path.join(r, f) for r, _d, fs in os.walk(d) for f in fs if f.endswith(".restart.npz")]
+        assert rst, os.listdir(d)
+        _raises(Exception, ("--precision double",), cli.run, p, solver="fv", backend="cpu", quiet=True,
+                products="none", restart_from=rst[0])
+        _raises(ensemble.EnsembleError, ("--precision double",), ensemble.run, p,
+                vary=["precision=single,double"], solver="fv", backend="cpu", quiet=True, precision="double",
+                out_dir=os.path.join(d, "ens"))
+        ensemble.run(p, vary=["precision=single,double"], solver="fv", backend="cpu", quiet=True,
+                     out_dir=os.path.join(d, "ens"))
+        with open(os.path.join(d, "ens", "ensemble.json")) as f:
+            assert [m["precision"] for m in json.load(f)["members"]] == ["float32", "float64"]
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_precision_outflow_allowance_goes_over_a_restart():
+    """ACC books the flow over the grid's edge in units of 1e-4 m3/s on a GPU in single: what that can be off by
+    stays with the run when the CPU finishes it."""
+    need_cpu_build()
+    from boann.hydro import engine_acc9 as e9
+    d = tempfile.mkdtemp()
+    was = e9.outflow_rounding
+    try:
+        p = _deck(d, "acc", extra=["restartint 1000"])
+        e9.outflow_rounding = lambda dk, kind, t, real=np.float32: 2.0 * t         # as on a GPU
+        s = cli.run(p, solver="acc", backend="cpu", quiet=True, products="none", precision="single")
+        assert abs(s["outflow_rounding_m3"] - 3600.0) < 1e-6, s["outflow_rounding_m3"]
+        rst = [os.path.join(r, f) for r, _d, fs in os.walk(d) for f in fs if f.endswith(".restart.npz")]
+        e9.outflow_rounding = was
+        s = cli.run(p, solver="acc", backend="cpu", quiet=True, products="none", precision="single",
+                    restart_from=rst[0])
+        assert 2000.0 <= s["outflow_rounding_m3"] < 2100.0, s["outflow_rounding_m3"]
+    finally:
+        e9.outflow_rounding = was
+        shutil.rmtree(d, True)
