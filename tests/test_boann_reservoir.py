@@ -349,3 +349,66 @@ def test_boann_hazard_arr_classes():
     # the engine's own depth x speed peak wins over the product of the peaks
     c2 = hazard.arr_classes(np.array([0.4]), np.array([1.0]), np.array([0.2]))
     assert c2.tolist() == [2]
+
+
+def _let_out(tab):
+    q = tab["breach_m3s"] + tab["spillway_m3s"]
+    return float(np.sum(0.5 * (q[1:] + q[:-1]) * np.diff(tab["t_s"])))
+
+
+def test_boann_reservoir_empty_pool_lets_out_no_more_than_it_holds():
+    """16.1.6: a pool is empty at the first level of its storage table. Where the breach bottom or
+    a spillway rating reaches below that level the flow laws went on for ever on the head left
+    there, and a 450 000 m3 pool let out 9.1 million m3 in a day with a mass balance of 0 %. An
+    empty pool passes its inflow and no more, in every breach mode, and the run is told."""
+    day = 24 * 3600.0
+    table = [[304.0, 60000.0], [310.0, 120000.0]]             # 450 000 m3 below 309 m
+    for mode, more in (("overtopping", {}), ("piping", {}),
+                       ("erosion", {"kd_cm3_per_Ns": 200.0, "width": 40.0})):
+        for q_in in (0.0, 5.0):
+            r = _res(area=table, start_level=309.0, crest=308.8, inflow_cms=q_in,
+                     breach=dict({"mode": mode, "bottom": 302.0, "width": 20.0, "hours": 0.5,
+                                  "side_slope": 1.0}, **more))
+            held = r.storage.volume(309.0)
+            assert abs(held - 450000.0) < 1e-6, held
+            tab = r.route(day)
+            out, left = _let_out(tab), float(tab["volume_m3"][-1])
+            # (the table's 2 s steps over an erosion breach's sharp peak: 0.3 %, as it is for a
+            # table that reaches the breach bottom)
+            tol = 1e-2 if mode == "erosion" else 1e-3
+            assert abs(out - (held - left + q_in * day)) < tol * held, (mode, q_in, out, left)
+            assert left < 1e-6 * held, (mode, q_in, left)             # it does empty
+            assert abs(tab["breach_m3s"][-1] - q_in) < 1e-9, (mode, q_in, tab["breach_m3s"][-1])
+            assert tab["level_m"][-1] == 304.0, (mode, tab["level_m"][-1])
+            assert len(r.warnings) == 1 and "302 m" in r.warnings[0] \
+                and "304 m" in r.warnings[0], r.warnings
+    # a prism whose floor is above the breach bottom, and a spillway rating that still flows at
+    # the pool's first level with the breach shut: the same
+    r = _res(floor=105.0, start_level=108.0, breach={"bottom": 104.0})
+    tab = r.route(day)
+    assert abs(_let_out(tab) - 3.0e5) < 1e-3 * 3.0e5 and len(r.warnings) == 1, _let_out(tab)
+    r = _res(spillway=[[99.0, 4.0], [108.0, 40.0]], breach={"start_h": 1e6})
+    tab = r.route(day)
+    assert abs(_let_out(tab) - 8.0e5) < 1e-3 * 8.0e5 and tab["spillway_m3s"][-1] == 0.0, tab
+    assert not r.warnings
+    # a table that reaches the breach bottom is not warned about
+    assert not _res(area=[[302.0, 40000.0]] + table, start_level=309.0, crest=308.8,
+                    breach={"bottom": 302.0}).warnings
+
+
+def test_boann_reservoir_run_is_told_when_the_breach_reaches_below_the_table():
+    """The warning reaches run.json, and the grid takes in no more than the pool held plus what
+    flowed into it."""
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_res_low_")
+    try:
+        case = _case(tmp, extra_res={"bottom": 298.0, "width": 20.0, "hours": 0.25})
+        st = cli.run(case, solver="acc", backend="cpu", quiet=True)
+        held = np.interp(310.5, [300.0, 305.0, 312.0], [0.0, 500000.0, 3300000.0])
+        assert st["reservoir_outflow_m3"] <= held + 5.0 * 7200.0 + 1e-3 * held, (st, held)
+        assert len(st["reservoir_warnings"]) == 1
+        with open(os.path.join(os.path.dirname(case), "results", "run_run.json")) as f:
+            warned = json.load(f)["warnings"]
+        assert any("breach bottom (298 m)" in w and "(300 m)" in w for w in warned), warned
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

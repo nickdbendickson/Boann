@@ -547,7 +547,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             # hv is positive toward increasing row (south); v is north
             trk.sample(tt, h, np.where(wet, hu / hs, 0.0), np.where(wet, -hv / hs, 0.0),
                        faces=(np.asarray(a["fxh"], np.float64).reshape(ny, nx + 1),
-                              np.asarray(a["fyh"], np.float64).reshape(ny + 1, nx)))
+                              np.asarray(a["fyh"], np.float64).reshape(ny + 1, nx)),
+                       z=None if br is None else br.final_bed())    # the notch as cut so far
 
         if trk is not None and not resumed:
             track(0.0)

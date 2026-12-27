@@ -642,3 +642,57 @@ def test_boann_breach_gpu_matches_itself_and_the_cpu_build():
             open(os.path.join(cpu, "results", "run.bed"), "rb").read()
     finally:
         shutil.rmtree(d, True)
+
+
+def test_breach_cell_water_level_stands_on_the_bed_as_cut():
+    """16.1.6: the water surface in _points.csv and in the NetCDF frames was the depth on the bed
+    the run began with, so at a breach cell it stood too high by the depth cut (2 m here), above
+    the pool that feeds it. It stands on the bed as cut at the time of the sample (ACC, FV1, FV2
+    and DG2); a cell the breach does not touch is as it was."""
+    _need_cpu()
+    try:
+        from scipy.io import netcdf_file
+    except ImportError:
+        netcdf_file = None
+    for solver in ("acc", "fv1", "fv2", "dg2"):
+        d = tempfile.mkdtemp(prefix="breach_wse_" + solver + "_")
+        try:
+            z, cells, pool = _ridge_deck(d, sim_s=40.0)
+            with open(os.path.join(d, "pts.csv"), "w") as f:
+                # the notch's middle cell (row 6, column 8) and a pool cell (row 6, column 4)
+                f.write("name,x,y\nnotch,85,55\npool,45,55\n")
+            with open(os.path.join(d, "run.par"), "a") as f:
+                f.write("pointfile pts.csv\nsampleint 10\n")
+            par = _write_breach(d, _spec(cells), pool=pool)
+            cli.run(par, solver=solver, backend="cpu", quiet=True, products="all")
+            res = os.path.join(d, "results")
+            pt = np.genfromtxt(os.path.join(res, "run_points.csv"), delimiter=",", names=True)
+            names = pt.dtype.names
+            col = lambda who, what: pt[[n for n in names if who in n and n.endswith(what)][0]]
+            t = pt[names[0]]
+            assert 40.0 <= t[-1] < 42.0 and len(t) >= 5, (solver, t)   # FV samples at step ends
+            bed = read_asc(os.path.join(res, "run.bed"))
+            assert abs(bed[6, 8] - 10.0) < 1e-3, (solver, bed[6, 8])
+            # the notch is cut in steps of update_s (10 s): 12 m at the start, 11 m at 10 s and
+            # 10 m from 20 s on. A wet sample stands on the bed the engine holds at that time:
+            # 11 m, then 10 m (which of the two near 20 s is the engine's order of sample and cut)
+            hn, wn = col("notch", "depth_m"), col("notch", "wse_m")
+            wet = hn > 0.001
+            assert wet[-1] and wet.sum() >= 3, (solver, hn)
+            under = (wn - hn)[wet]
+            assert np.minimum(np.abs(under - 11.0), np.abs(under - 10.0)).max() < 2e-3, \
+                (solver, t, under)
+            assert (np.diff(under) < 1e-3).all() and abs(under[-1] - 10.0) < 2e-3, (solver, under)
+            assert (under[t[wet] > 25.0] < 10.002).all(), (solver, t, under)
+            # the notch's water is below the pool's (it stood 1.4 m above it)
+            assert wn[-1] < col("pool", "wse_m")[-1] + 0.05, (solver, wn[-1])
+            assert np.abs(col("pool", "wse_m") - col("pool", "depth_m") - 10.0).max() < 2e-3
+            if netcdf_file is not None:
+                with netcdf_file(os.path.join(res, "run_results.nc"), "r", mmap=False) as nc:
+                    k = len(nc.variables["time"][:]) - 1
+                    wse = nc.variables["wse"][k].astype(np.float64)
+                    dep = nc.variables["depth"][k].astype(np.float64)
+                assert abs(wse[6, 8] - dep[6, 8] - 10.0) < 2e-3, (solver, wse[6, 8], dep[6, 8])
+                assert abs(wse[6, 4] - dep[6, 4] - 10.0) < 2e-3, (solver, wse[6, 4], dep[6, 4])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)

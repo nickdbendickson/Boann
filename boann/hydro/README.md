@@ -61,7 +61,7 @@ compile. (Measured with other programs running: take them as a guide.)
 | `reservoir.py` | A level-pool reservoir with a breach as a boundary (`reservoirfile`): routes the pool through an overtopping, piping or erosion breach and puts the outflow on the grid as point inflows. See the reservoir section below. |
 | `hazard.py` | ARR 2019 hazard classes H1-H6 from a run's peak depth, speed and depth x speed (`<resroot>_hazard_arr.tif`, and the ensemble's hazard maps). |
 | `case_template.py` | `boann init`: a commented starting TOML case with the recommended settings (everyday = ACC on 4 m cells, final = FV1 on 4 m cells for a result you sign, screen = ACC on 10 m cells). |
-| `tomldeck.py` | The TOML case file: tables `[domain]`, `[time]`, `[sources]`, `[output]`, `[solver]` (see its docstring), translated to a `.par` deck and run as one. |
+| `tomldeck.py` | The TOML case file: tables `[domain]`, `[time]`, `[sources]`, `[output]`, `[solver]` (see its docstring), translated to a `.par` deck and run as one. In `[solver]`, `false` or `0` turns an on/off word off (Boann 16.1.6: `nitcrests = false` writes `nitcrests 0`; `nolimitslopes = 0` leaves the word out), and a whole number is written as typed (`subgrid = 4`). |
 | `deckwords.py` | The words of a `.par` deck: stops on a misspelt one, names the others a run did not use. See the deck words section below. |
 | `bc9.py` | The boundary loader (edges, points, series, gauges, breach notch), written fresh from the Boann 9 spec. |
 | `cases.py` | Synthetic valley decks for the tests and the speed test. |
@@ -310,7 +310,7 @@ The quadtree engines (`accq`, `fvq`) and the sub-grid FV do not sample.
 |---|---|
 | `<resroot>_arrival_<d>m.tif`, `_duration_<d>m.tif`, `_recession_<d>m.tif` | For each depth d of `arrival_depths` (default 0.001 0.3 0.6 m): first time at or over d, time spent at or over d (trapezoid between samples), and the time it fell back under d for the last time (NODATA while still over at the end); hours. |
 | `<resroot>_results.nc` | With `nc`: depth, water surface, east and north velocity every `ncint` s (default `saveint`, else about 96 frames), plus the peak grids; CF-1.8. |
-| `<resroot>_points.csv` | `pointfile` (`name, x, y` per line): depth, water surface, u, v and speed at each point's cell. |
+| `<resroot>_points.csv` | `pointfile` (`name, x, y` per line): depth, water surface, u, v and speed at each point's cell. At a cell an in-terrain breach has cut, the water surface here and in the NetCDF frames stands on the bed as cut at that time (Boann 16.1.6; before, on the bed the run began with, so too high by the depth cut). |
 | `<resroot>_flowlines.csv` | `flowlines` (GeoJSON LineStrings with a `name`, or text lines `name x1 y1 x2 y2 ...`): discharge across each line, positive from its left to its right as drawn. The line is snapped to cell edges and sums the engine's own face fluxes, so it books the water the engine moves (on the test valley it matches the engine's section gauge within 0.2 %). NIT's lines follow its coarse cells. |
 
 Velocity is the cell's discharge over its depth (none under 1 cm); NIT's is the coarse cell's,
@@ -446,6 +446,13 @@ law eps = kd (tau - tau_c), tau from the opening's flow at critical depth (erosi
 mode has no headcut or slope failure, so its timing rests on kd, which varies by orders of
 magnitude between soils: sweep it with `boann ensemble --dist res_kd=...`. The full equations
 are in `reservoir.py`'s notes.
+
+The pool holds no water below the first level of its storage table (or the prism's `floor`), so
+start the table at the breach bottom or lower. Where the breach bottom, or a spillway rating, is
+below that level, the pool empties at the table's first level and then passes only its inflow
+(Boann 16.1.6; before, the flow laws went on at that head for ever, and a 450 000 m3 pool with a
+breach bottom 2 m below its table let out 9.1 million m3 in a day with the mass balance at 0 %).
+The run says so in its warnings and in `run.json`.
 
 `<resroot>.reservoir.csv` holds the routed pool every step (time, level, volume, inflow, breach
 and spillway flow, tailwater, breach invert and bottom width), written once the run has finished
@@ -965,7 +972,9 @@ The cover is fixed for the run: no break-up, jams or thermal growth. Run stats g
 **Depth-varying Manning n** (roughness.py; ACC, FV1, DG2). One curve everywhere,
 `ndepth Y1 N1 Y2 N2`, or a curve per land-cover class: `nclassfile` (a class grid on the DEM's grid)
 with `ndepthfile`, a text table of `CLASS Y1 N1 Y2 N2` lines (`#` comments and a header row
-allowed). n is N1 at or below depth Y1, N2 at or above Y2 and linear between; cells whose class is
+allowed; the header is the first row, when it does not begin with a number, and any other row
+that is not numbers stops the run: Boann 16.1.6, before which a first row with a slip in it, or
+after a byte-order mark, was dropped as a header and its class ran on the deck's n). n is N1 at or below depth Y1, N2 at or above Y2 and linear between; cells whose class is
 not in the table keep the deck's n. A kernel recomputes each cell's n from its depth at the start of
 every step (k_ndep, k_ndep_fv, k_ndep_dg2), so there is no lag. Under an ice cover the curve's n is
 composed with the cover as above. FV2, NIT, sub-grid FV and the quadtree solvers stop with a message.
@@ -1640,6 +1649,10 @@ DEM cells.
   shallow water a coarse cell holds behind face sills higher than its own low ground (David &
   Schmalz 2021: sub-grid cells of 10 m or more delay rain runoff); for rain-on-grid ACC or FV1 at
   5 m or finer stay the first choice.
+- **Rain** falls on a coarse cell's valid fine cells only (Boann 16.1.6). Before, a coarse cell
+  that is partly no-data, or partly past the grid's edge where the grid is not a multiple of
+  `subgrid`, took rain over its whole area: 19 % too much on a round 48-cell-wide watershed at
+  r 4, with the mass balance at 0 %. A grid of whole coarse cells is unchanged.
 - **Hidden barriers** (on; `nitcrests 0` turns it off): a road or levee crest a sub-cell path
   climbs over between two coarse cells is raised into the face sills when it stands 0.15 m or more
   above the lowest path (`nitcrestheight`).
@@ -1703,7 +1716,8 @@ DEM cells.
   and every other file are unchanged, and the downscaled map does not hold the run's volume.
   `boann downscale COARSE.asc FINE_DEM.asc OUT.asc [--coarse-dem DEM.asc] [--method ...]` does the
   same for any coarse result (a depth grid with its coarse DEM, or a water-surface grid) on any
-  fine DEM. Checked against FV1 at the fine cell (CSI at 0.1 ft): NIT Soukup ravine 16 m 0.577 ->
+  fine DEM. Fine ground past the coarse grid's edge stays dry (Boann 16.1.6; before, `bilinear`
+  and `costgrow` ran the edge cells' level over it as far as the fine DEM went). Checked against FV1 at the fine cell (CSI at 0.1 ft): NIT Soukup ravine 16 m 0.577 ->
   0.598, 32 m 0.378 -> 0.385; Absaraka 30 / 60 / 90 m 0.728 / 0.683 / 0.689 -> 0.732 / 0.691 /
   0.701 (`costgrow` 0.593 at Soukup 16 m, but lower than `.max` on Absaraka, which over-wets).
   Plain ACC on block-mean DEMs, blocky coarse depth -> `boann downscale`: Absaraka 30 m 0.531 ->
