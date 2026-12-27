@@ -1834,8 +1834,15 @@ forward Euler in time:
   `test_boann_first_step.py`'s case at `initial_tstep` 10), and the depth clip could make water: on
   FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` less, and most where it then fell at
   once. Where the source cell is on a FREE edge whose ground falls outward, FV1 and `fvq` count the
-  outflow speed too, also after the inflow stops (several times the steps on a steep edge); on FV2
-  and DG2 keep a point inflow a cell or more inside such an edge, or they can make water there.
+  outflow speed too, also after the inflow stops (several times the steps on a steep edge); FV2 needs
+  no such step from 16.1.5 where one side is open and the ground falls straight to it, as its outflow
+  floor there stops at the wave speed; in a corner between two open sides, or where the ground also
+  falls along the edge, it can still make some water at a large `initial_tstep` (the mass error shows
+  it): keep the inflow well inside, or `initial_tstep` at 0.5 s or less. On DG2 keep a point
+  inflow a cell or more inside such an edge, or it can make water there. A water level (HFIX / HVAR)
+  lets water in no faster than its own waves in FV2 (16.1.5), so the stage of a supercritical flood
+  wave lets in too little water there: give such a wave as a discharge. FV1 and DG2 have no such limit: a level
+  along the side of a slope that drains out of an open edge can run away in them, on 0.2 % already.
   Sub-grid FV
   takes the rule by volume, on the wet part of the cell, and for the largest inflow in the step
   (`mf_src_dt_sub`, `mf_series_max`); while its source cell is still dry it takes short steps from
