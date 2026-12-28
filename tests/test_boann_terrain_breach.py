@@ -106,6 +106,7 @@ def _ridge_deck(folder, sim_s=40.0, h0=1.5):
 # test_boann_acc9.py); the shock-capturing solvers keep TerrainBreach (fvdeck.py), tested here.
 _SOLVERS = (("fv1", lambda par: engine_fv.run_par(par, backend="cpu", order=1)),
             ("fv2", lambda par: engine_fv.run_par(par, backend="cpu", order=2)),
+            ("fv2h", lambda par: engine_fv.run_par(par, backend="cpu", order=2, one_stage=True)),
             ("dg2", lambda par: engine_fv.run_par(par, backend="cpu", order=3)))
 
 
@@ -654,7 +655,7 @@ def test_breach_cell_water_level_stands_on_the_bed_as_cut():
         from scipy.io import netcdf_file
     except ImportError:
         netcdf_file = None
-    for solver in ("acc", "fv1", "fv2", "dg2"):
+    for solver in ("acc", "fv1", "fv2", "fv2h", "dg2"):
         d = tempfile.mkdtemp(prefix="breach_wse_" + solver + "_")
         try:
             z, cells, pool = _ridge_deck(d, sim_s=40.0)

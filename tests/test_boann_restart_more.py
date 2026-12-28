@@ -21,7 +21,7 @@ from boann.hydro.cases import valley_deck
 from common import need_cpu_build
 from test_boann_restart import _compare, _frames
 
-SOLVERS = ("acc", "fv", "fv2", "dg2", "nit")
+SOLVERS = ("acc", "fv", "fv2", "fv2h", "dg2", "nit")
 NY, NX = 24, 36
 
 

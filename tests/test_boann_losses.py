@@ -28,6 +28,7 @@ def _engines():
     return (("acc", mfe.run_par, ()), ("fv1", engine_fv.run_par, ()),
             ("nit", engine_nit.run_par, ("subgrid 2",)),
             ("fv2", lambda p, **k: engine_fv.run_par(p, order=2, **k), ()),
+            ("fv2h", lambda p, **k: engine_fv.run_par(p, order=2, one_stage=True, **k), ()),
             ("dg2", lambda p, **k: engine_fv.run_par(p, order=3, **k), ()))   # Boann 14.8.0 / 14.10.0
 
 
@@ -130,7 +131,7 @@ def test_boann_losses_curve_number_grid_per_cell():
     cn = np.full(z.shape, 98.0)
     cn[:, 11:] = 60.0
     cn[0, 0] = -9999.0                                  # takes cn 75 below
-    for name, run, extra in [e for e in _engines() if e[0] in ("acc", "fv1", "fv2")]:   # NIT's coarse cells would straddle the wall
+    for name, run, extra in [e for e in _engines() if e[0] in ("acc", "fv1", "fv2", "fv2h")]:   # NIT's coarse cells would straddle the wall
         d = tempfile.mkdtemp(prefix="loss_grid_" + name + "_")
         try:
             _write_grid(os.path.join(d, "cn.asc"), cn)
@@ -176,7 +177,7 @@ def test_boann_losses_slope_runs_off_less_and_balances():
     """The open-edge slope of test_boann_rain with CN 70: less runs off than without losses, the
     lost volume is gross - net, and the balance closes."""
     need_cpu_build()
-    for name, run, extra in [e for e in _engines() if e[0] in ("acc", "fv1", "fv2")]:
+    for name, run, extra in [e for e in _engines() if e[0] in ("acc", "fv1", "fv2", "fv2h")]:
         d0, d1 = tempfile.mkdtemp(), tempfile.mkdtemp()
         try:
             st0 = run(_deck(d0, _slope(), free="E", extra=extra), backend="cpu")

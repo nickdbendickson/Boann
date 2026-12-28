@@ -89,6 +89,7 @@ def test_boann_standalone_copy_runs_bit_for_bit():
     _need_cpu_build()
     from boann.hydro import engine_nit, engine_subfv
     runners = {"acc": mf.run_par, "fv": mf.run_par_fv, "fv2": mf.run_par_fv2,
+               "fv2h": mf.run_par_fv2h,
                "dg2": mf.run_par_dg2, "subfv": engine_subfv.run_par,
                "nit": engine_nit.run_par}
     tmp = tempfile.mkdtemp(prefix="boann_cli_")
@@ -124,7 +125,7 @@ def test_boann_standalone_copy_runs_bit_for_bit():
 
 
 def test_boann_cli_solver_words_and_sgc_retired():
-    for word, key in (("gpu", "acc"), ("GPU-FV", "fv"), ("gpu-fv2", "fv2"), ("gpu-dg2", "dg2"),
+    for word, key in (("gpu", "acc"), ("GPU-FV", "fv"), ("gpu-fv2", "fv2"), ("gpu-fv2h", "fv2h"), ("gpu-dg2", "dg2"),
                       ("gpu-subfv", "subfv"), ("gpu-subli", "nit"), ("nit", "nit"),
                       ("shock", "fv")):
         assert cli.solver_key(word) == key, (word, cli.solver_key(word))

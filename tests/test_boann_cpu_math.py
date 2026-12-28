@@ -107,7 +107,7 @@ def test_boann_cpu_tile_skip_is_on_by_default():
     need_cpu_build()
     keep = os.environ.get("DAMSAFETY_MF_CPU_TILES")
     try:
-        for spec in (mfb.FV_SPEC, mfb.FV2_SPEC, mfb.DG2_SPEC):
+        for spec in (mfb.FV_SPEC, mfb.FV2_SPEC, mfb.FV2H_SPEC, mfb.DG2_SPEC):
             os.environ.pop("DAMSAFETY_MF_CPU_TILES", None)
             assert mfb.CpuBackend(spec).tiles, spec
             os.environ["DAMSAFETY_MF_CPU_TILES"] = "0"

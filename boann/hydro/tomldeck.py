@@ -58,7 +58,7 @@ writes that .par so it can be read or kept.
     restartfile = "results/run.restart.npz"     # pick a run up from a restart file
 
     [solver]
-    name = "acc"                 # acc, fv, fv2, dg2, subfv, nit (the command line's --solver wins)
+    name = "acc"                 # acc, fv, fv2, fv2h, dg2, subfv, nit (the command line's --solver wins)
     nolimitslopes = true         # any other key is a .par word: true writes the bare word,
     facerule = "slope"           # a value writes "word value", and false leaves the word out,
     nitcrests = false            # or writes "word 0" for a word read by its value (nitcrests,

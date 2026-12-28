@@ -61,6 +61,7 @@ def _box(d, h, z=None, dx=5.0, line=None, crest=None, sim=600.0, extra=()):
 def _run(par, engine, backend="cpu"):
     run = {"acc": e9.run_par, "fv1": ef.run_par,
            "fv2": lambda p, **kw: ef.run_par(p, order=2, **kw),
+           "fv2h": lambda p, **kw: ef.run_par(p, order=2, one_stage=True, **kw),
            "dg2": lambda p, **kw: ef.run_par(p, order=3, **kw)}[engine]
     s = run(par, backend=backend, log=_quiet)
     d = os.path.dirname(par)
@@ -73,7 +74,7 @@ def test_boann_breakline_snap_is_watertight():
     """A line at any angle becomes a connected staircase of cell edges: a diagonal crest holds
     the water on its side of the box with not a drop through."""
     need_cpu_build()
-    for engine in ("acc", "fv1", "fv2"):
+    for engine in ("acc", "fv1", "fv2", "fv2h"):
         d = tempfile.mkdtemp(prefix="blw_")
         try:
             ny = nx = 24
@@ -107,7 +108,7 @@ def test_boann_breakline_holds_still_water_and_keeps_a_lake_at_rest():
     xc = (np.arange(nx) + 0.5) * dx
     half = np.tile(np.where(xc < 100.0, 1.0, 0.0), (ny, 1))
     line = [(100.0, -5.0), (100.0, ny * dx + 5.0)]
-    for engine, backend in (("acc", "cpu"), ("acc", "cpu32"), ("fv1", "cpu"), ("fv2", "cpu"),
+    for engine, backend in (("acc", "cpu"), ("acc", "cpu32"), ("fv1", "cpu"), ("fv2", "cpu"), ("fv2h", "cpu"),
                             ("dg2", "cpu")):
         for h, crest, want in ((half, 1.5, "held"), (np.ones((ny, nx)), 0.5, "rest"),
                                (half, 0.5, "over")):
@@ -138,7 +139,7 @@ def test_boann_breakline_below_ground_changes_nothing():
     xc = (np.arange(nx) + 0.5) * dx
     h = np.tile(np.where(xc < 60.0, 1.0, 0.0), (ny, 1))
     z = np.tile(0.002 * xc, (ny, 1))
-    for engine in ("acc", "fv1", "fv2", "dg2"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2"):
         outs = []
         for line in (None, [(75.0, -5.0), (75.0, 40.0)]):
             d = tempfile.mkdtemp(prefix="bln_")
@@ -223,6 +224,7 @@ def _fill_series(engine, dx, breakline):
         par, xc = _fill_case(d, dx, breakline)
         {"acc": e9.run_par, "fv1": ef.run_par,
          "fv2": lambda p, **kw: ef.run_par(p, order=2, **kw),
+         "fv2h": lambda p, **kw: ef.run_par(p, order=2, one_stage=True, **kw),
          "dg2": lambda p, **kw: ef.run_par(p, order=3, **kw)}[engine](par, backend="cpu",
                                                                       log=_quiet)
         t, up, dn = [], [], []
@@ -246,7 +248,7 @@ def test_boann_breakline_road_fill_gate_g5():
     grid drains the pool half a metre too low. DG2 holds it too (err 3 cm, arrival within 13 %),
     and FV2 (Boann 14.10.0: err 2.9 cm, arrival 14 % early)."""
     need_cpu_build()
-    for engine in ("acc", "fv1", "fv2", "dg2"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2"):
         ref, t_ref = _fill_series(engine, 1.0, False)
         with_bl, t_bl = _fill_series(engine, 10.0, True)
         without, _t = _fill_series(engine, 10.0, False)
@@ -267,7 +269,7 @@ def test_boann_breakline_steady_weir_head_on_acc_and_fv1():
     nx, ny = int(L / dx), int(W / dx)
     xc = (np.arange(nx) + 0.5) * dx
     weir = 1.0 + (q / 1.7046) ** (2.0 / 3.0)
-    for engine in ("acc", "fv1", "fv2"):
+    for engine in ("acc", "fv1", "fv2", "fv2h"):
         d = tempfile.mkdtemp(prefix="blw_")
         try:
             _asc(os.path.join(d, "dem.asc"), np.zeros((ny, nx)), dx)
@@ -285,7 +287,8 @@ def test_boann_breakline_steady_weir_head_on_acc_and_fv1():
                                    "sim_time 5400", "saveint 5400", "massint 60",
                                    "fpfric 0.01", "dirroot res", "resroot run"]) + "\n")
             {"acc": e9.run_par, "fv1": ef.run_par,
-             "fv2": lambda p, **kw: ef.run_par(p, order=2, **kw)}[engine](
+             "fv2": lambda p, **kw: ef.run_par(p, order=2, **kw),
+             "fv2h": lambda p, **kw: ef.run_par(p, order=2, one_stage=True, **kw)}[engine](
                 os.path.join(d, "run.par"), backend="cpu", log=_quiet)
             h = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])
             up = float(h[:, (xc > 110.0) & (xc < 140.0)].mean())

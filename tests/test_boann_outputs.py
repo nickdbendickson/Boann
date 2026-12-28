@@ -323,7 +323,8 @@ def test_boann_a_volume_error_is_held_against_the_inflow_too():
 
 def test_boann_run_json_names_an_inflow_a_solver_lost():
     """3 m3/s for three hours into a lake 70 m deep: FV1, FV2, DG2 and fvq round nearly all of it away (they compute
-    in float32, and without rain as in 15.0.0) and run.json says so. ACC keeps it."""
+    in float32, and without rain as in 15.0.0) and run.json says so. ACC keeps it. FV2 in one stage (fv2h) loses
+    about a tenth, 1 mm of level: under the 0.01 % of the water that is named."""
     _need_cpu_build()
     from boann.hydro import cli
     tmp = tempfile.mkdtemp(prefix="boann_inflow_lost_")
@@ -339,13 +340,15 @@ def test_boann_run_json_names_an_inflow_a_solver_lost():
                                        "fpfric 0.03\nbcifile run.bci\nbdyfile run.bdy\n")):
             with open(os.path.join(tmp, name), "w") as f:
                 f.write(text)
-        for solver in ("fv", "fv2", "dg2", "fvq", "acc"):
+        for solver in ("fv", "fv2", "fv2h", "dg2", "fvq", "acc"):
             s = cli.run(os.path.join(tmp, "run.par"), solver=solver, backend="cpu", quiet=True, products="none")
             with open(os.path.join(tmp, "results", "run_run.json")) as f:
                 said = [w for w in json.load(f)["warnings"] if "flowed in" in w]
             off = s["mass_error_m3"] / s["injected_m3"]
             if solver == "acc":
                 assert not said and abs(off) < 1e-6, (off, said)
+            elif solver == "fv2h":
+                assert not said and abs(off) < 0.5, (off, said)
             else:
                 assert len(said) == 1 and off < -0.5, (solver, off, said)
     finally:
@@ -401,7 +404,7 @@ def test_boann_run_json_names_no_storm_every_solver_keeps():
     is lost is the test above."""
     _need_cpu_build()
     from boann.hydro import cli
-    for solver in ("fv", "fv2", "dg2", "fvq", "acc"):
+    for solver in ("fv", "fv2", "fv2h", "dg2", "fvq", "acc"):
         tmp = tempfile.mkdtemp(prefix="boann_rain_lost_")
         try:
             for name, v in (("dem", 0.0), ("start", 70.0)):

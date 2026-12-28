@@ -26,7 +26,7 @@ FILL_X, FILL_W, FILL_H = 300.0, 4.0, 2.0
 # sub-grid FV at r = 2: the line snaps to a coarse face 20 m apart; at its default r = 4 the faces
 # are 40 m apart and the line snaps 19 m from the fill, leaving a strip of cells the metric counts
 # as downstream
-ENGINES = ("acc", "fv", "fv2", "dg2", "fvq", "accq", "subfv")
+ENGINES = ("acc", "fv", "fv2", "fv2h", "dg2", "fvq", "accq", "subfv")
 
 
 def _ground(x, y):

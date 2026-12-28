@@ -21,9 +21,9 @@ passes `cli.run` makes.
 
 ## Solvers and backends
 
-Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
+Built-in solvers: `acc`, `accq`, `fv`, `fv2`, `fv2h` (16.2.0), `fvq`, `dg2`, `subfv`, `nit`. Backends: `auto`,
 `metal`, `opencl`, `cpu` (and `cpu32` where the engine supports it). `auto` takes a Metal GPU on a
-Mac; on Windows an Intel Arc for `acc`, `fv`, `fv2`, `dg2` and `subfv` (Boann 14.19.0); else the CPU.
+Mac; on Windows an Intel Arc for `acc`, `fv`, `fv2`, `dg2` and `subfv` (Boann 14.19.0) and `fv2h`; else the CPU.
 An embedder that needs the float64 ACC on every computer passes `cpu`, or `precision="double"`.
 
 **Precision** (Boann 16.1.0): `cli.run(..., precision=)` and every engine's `run_par(..., precision=)` take
@@ -71,7 +71,7 @@ document is the place that does.
   frames in it. If the run before it wrote no NetCDF, the resume starts a new file, without the frames
   before the restart, and `run.json` warns of it.
 - Restart: `restartint` / `restartfile` / `boann run --restart`. A resumed run is bit-for-bit the
-  uninterrupted one on the CPU build for the engines that support it (ACC, FV1, FV2, DG2, NIT). The
+  uninterrupted one on the CPU build for the engines that support it (ACC, FV1, FV2, `fv2h`, DG2, NIT). The
   others stop on `restartfile` / `--restart` and warn that `restartint` does nothing; a reservoir
   run of several passes (tailwater `"grid"`) cannot be resumed. It raises `RestartError`
   (`CliError` from `cli.run`) when the case's lines, the contents of any input file it names, the
@@ -90,7 +90,7 @@ document is the place that does.
   run lists the products an earlier session of it wrote as its own. An entry of `outputs` with
   `begins_s` holds no samples from before that time (s): the run was resumed there and had not been
   asked for them before. `warnings` says so in every later session.
-- Time series on FV1, FV2, DG2, `fvq` and `subfv` are read once per solver step, which on dry ground is
+- Time series on FV1, FV2, `fv2h`, DG2, `fvq` and `subfv` are read once per solver step, which on dry ground is
   `initial_tstep` long (shorter where a point inflow enters it): one-minute rain data
   with `initial_tstep` 60 can lose 4 % of a short storm.
   Their stats say what was taken: `series_m3` holds, for `rain` and `inflow` (absent with

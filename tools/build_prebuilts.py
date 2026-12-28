@@ -29,13 +29,14 @@ SPECS = (
     a9.ACCQ_GPU_SPEC,
     be.FV_SPEC,
     be.FV2_SPEC,
+    be.FV2H_SPEC,
     be.DG2_SPEC,
     be.FVQ_SPEC,
     nit.NIT_SPEC,
     nit.NIT_SPEC_F32,
     sub.SUBFV_SPEC,
 ) + tuple(be.double_spec(s) for s in (    # --precision double
-    be.FV_SPEC, be.FV2_SPEC, be.DG2_SPEC, be.FVQ_SPEC, sub.SUBFV_SPEC))
+    be.FV_SPEC, be.FV2_SPEC, be.FV2H_SPEC, be.DG2_SPEC, be.FVQ_SPEC, sub.SUBFV_SPEC))
 
 
 def _log(msg):

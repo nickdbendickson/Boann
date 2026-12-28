@@ -24,13 +24,16 @@ from common import Skip
 # name, order, chunk, cells of influence per step, extra stencil cells the ring must cover
 SOLVERS = (("fv", 1, fve.SKIP_CHUNK_FV, 1, 0),
            ("fv2", 2, fve.SKIP_CHUNK_FV2, 2, 2),
+           ("fv2h", "one", fve.SKIP_CHUNK_FV2H, 1, 1),
            ("dg2", 3, fve.SKIP_CHUNK_DG2, 2, 2))
-_SPEC = {"fv": mfb.FV_SPEC, "fv2": mfb.FV2_SPEC, "dg2": mfb.DG2_SPEC}
+_SPEC = {"fv": mfb.FV_SPEC, "fv2": mfb.FV2_SPEC, "fv2h": mfb.FV2H_SPEC, "dg2": mfb.DG2_SPEC}
 _LAYOUT = {"fv": mfb.fv_buffer_layout, "fv2": mfb.fv2_buffer_layout,
+           "fv2h": mfb.fv2h_buffer_layout,
            "dg2": mfb.dg2_buffer_layout}
 _KERNEL = {"fv": mfb.FV_KERNEL_SOURCE, "fv2": mfb.FV2_KERNEL_SOURCE,
+           "fv2h": mfb.FV2_KERNEL_SOURCE,
            "dg2": mfb.DG2_KERNEL_SOURCE}
-_TON = {"fv": 27, "fv2": 29, "dg2": 29}          # buffer index of ton (ACC is 24)
+_TON = {"fv": 27, "fv2": 29, "fv2h": 29, "dg2": 29}          # buffer index of ton (ACC is 24)
 ENVS = ("DAMSAFETY_MF_SKIP", "DAMSAFETY_MF_CPU_TILES", "DAMSAFETY_MF_TILES")
 STATS = ("steps", "batches", "injected_m3", "outflow_m3", "final_volume_m3", "clipped_m3",
          "mass_error_m3", "rain_m3")
@@ -53,7 +56,8 @@ def _run(par, order, backend, **env):
         for k in ENVS:
             os.environ.pop(k, None)
         os.environ.update(env)
-        return fve.run_par(par, backend=backend, order=order)
+        one = order == "one"                      # fv2h: order 2 in one stage
+        return fve.run_par(par, backend=backend, order=2 if one else order, one_stage=one)
     finally:
         for k, v in keep.items():
             if v is None:
@@ -97,7 +101,7 @@ def test_boann_fv_tiles_kernels_match_the_backend():
         assert "#define S_TILES {}".format(mfb.S_TILES) in src, name
         ring = _define(src, "MF_TILE_RING")
         spec = _SPEC[name]
-        for k in ("k_tclear_" + name, "k_tseed_" + name, "k_tgrow_" + name):
+        for k in tuple(k + name.replace("fv2h", "fv2") for k in ("k_tclear_", "k_tseed_", "k_tgrow_")):
             assert "kernel void {}(".format(k) in src and k in spec.kernels, (name, k)
         assert spec.tile_plan is not None, name
         lay = _LAYOUT[name](40, 70, 1, 1, 2)

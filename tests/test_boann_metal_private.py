@@ -12,7 +12,7 @@ from boann.hydro import cli
 from boann.hydro.cases import valley_deck
 from common import KERNEL_DIR, need_metal, same_files
 
-SOLVERS = ("fv", "fv2", "dg2", "acc", "subfv", "nit")
+SOLVERS = ("fv", "fv2", "fv2h", "dg2", "acc", "subfv", "nit")
 
 
 class _Mem:
