@@ -318,7 +318,10 @@ def read_par(path):
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        with open(path) as f:               # not UTF-8: the computer's own code page
+        # not UTF-8: the computer's own code page. A byte that is no letter there either (any
+        # such byte where the code page is UTF-8 itself, as on Linux and macOS) is kept as it
+        # is, so a file name it stands in still names that file
+        with open(path, errors="surrogateescape") as f:
             text = f.read()
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
