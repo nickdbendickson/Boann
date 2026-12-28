@@ -764,7 +764,7 @@ class Losses:
     def ran_to(self, t):
         """The interval's last solver step ended at t, past its planned end (FV1, FV2 and the
         quadtree FV1 run the first step past it): run-on, return flow and recovery get the time
-        that really passed. The next interval starts at t, so up to 16.1.8 the time between was
+        that really passed. The next interval starts at t, so up to 16.2.0 the time between was
         nobody's: 2 to 5 % of the run at the default lossint, more where a step is near it."""
         if self.t1 > self.t0 and t > self.t1:
             self.t1 = float(t)

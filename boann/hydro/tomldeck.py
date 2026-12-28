@@ -58,7 +58,7 @@ writes that .par so it can be read or kept.
     restartfile = "results/run.restart.npz"     # pick a run up from a restart file
 
     [solver]
-    name = "acc"                 # acc, fv, fv2, dg2, subfv, nit (the command line's --solver wins)
+    name = "acc"                 # acc, fv, fv2, fv2h, dg2, subfv, nit (the command line's --solver wins)
     nolimitslopes = true         # any other key is a .par word: true writes the bare word,
     facerule = "slope"           # a value writes "word value", and false leaves the word out,
     nitcrests = false            # or writes "word 0" for a word read by its value (nitcrests,
@@ -501,7 +501,7 @@ def write_par(toml_path, par_path):
             except ValueError:            # another drive on Windows
                 pass
         if v is not None and "#" in v:
-            # a .par line ends at '#': the path was cut there and the file "not found" (16.1.9)
+            # a .par line ends at '#': the path was cut there and the file "not found" (16.2.1)
             raise TomlError("{}: the path {!r} has a '#', which ends a line of the .par deck this "
                             "case runs as. Rename the folder or the file".format(toml_path, v))
         out.append(k if v is None else "{} {}".format(k, v))

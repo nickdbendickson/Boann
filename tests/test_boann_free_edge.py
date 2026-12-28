@@ -130,6 +130,42 @@ def test_boann_free_edge_quadtree_fv1_and_subgrid_fv_hold_normal_depth():
            extra=("subgrid 1",), booked=False)     # (its .mass books no Qout column)
 
 
+def test_boann_free_edge_fv2_lets_fast_water_out_without_a_spike():
+    """Water let go down a steep slope is as deep at a FREE edge as on ground that goes on past it (Boann
+    16.1.9). FV2 raised the outflow to the normal-depth speed while the water still sped up: it carried out
+    more momentum than came in, the edge cell stood still and a false spike stood behind it."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="fes_")
+    try:
+        for k, (slope, deep, wet, gap, dx, n) in enumerate(((0.1, 1.0, 40, 2, 5.0, 0.015), (0.02, 8.0, 40, 10, 20.0, 0.015),
+                                                            (0.2, 8.0, 40, 30, 10.0, 0.03), (0.1, 3.0, 30, 30, 5.0, 0.03))):
+            for edge in "EWSN":
+                got = []
+                for more in (0, 25):
+                    m = wet + gap + more
+                    z = np.tile(1000.0 - slope * dx * np.arange(m), (3, 1))
+                    h0 = np.tile(np.where(np.arange(m) < wet, deep, 0.0), (3, 1))
+                    turn = {"E": lambda a: a, "W": lambda a: a[:, ::-1], "S": lambda a: a.T,
+                            "N": lambda a: a.T[::-1]}[edge]
+                    f = os.path.join(d, "{}{}{}".format(k, edge, more))
+                    os.makedirs(f)
+                    _asc(os.path.join(f, "dem.asc"), turn(z), dx)
+                    _asc(os.path.join(f, "h0.asc"), turn(h0), dx)
+                    with open(os.path.join(f, "run.bci"), "w") as g:
+                        g.write("{} 0 1e6 FREE\n".format(edge))
+                    with open(os.path.join(f, "run.par"), "w") as g:
+                        g.write("\n".join(["DEMfile dem.asc", "startfile h0.asc", "bcifile run.bci", "resroot run",
+                                           "sim_time {:g}".format(24 * dx), "saveint 1e4", "massint 1e4",
+                                           "initial_tstep 1", "fpfric {}".format(n), "dirroot res"]) + "\n")
+                    ef.run_par(os.path.join(f, "run.par"), backend="cpu", log=_quiet, order=2)
+                    h = read_asc(os.path.join(f, "res", "run.max"))
+                    got.append({"E": h[1], "W": h[1, ::-1], "S": h[:, 1], "N": h[::-1, 1]}[edge][:wet + gap])
+                off = np.abs(got[0] - got[1]).max() / got[1].max()
+                assert off < 0.1, (slope, deep, dx, edge, off, got[0][-4:], got[1][-4:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_free_edge_keeps_volume_on_a_valley_with_four_free_edges():
     """The free-edge rule keeps volume where the flood reaches the open edges of a real-looking
     valley (cases.valley_deck: NSEW FREE, NoData hole, pond, Manning file). FV2's one-sided edge

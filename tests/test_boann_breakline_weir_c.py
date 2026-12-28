@@ -28,6 +28,7 @@ from common import Skip, need_cpu_build
 
 RUN = {"acc": e9.run_par, "fv1": ef.run_par,
        "fv2": lambda p, **kw: ef.run_par(p, order=2, **kw),
+       "fv2h": lambda p, **kw: ef.run_par(p, order=2, one_stage=True, **kw),
        "dg2": lambda p, **kw: ef.run_par(p, order=3, **kw),
        "subfv": es.run_par, "fvq": efq.run_par, "accq": eq.run_par}
 DX, W, L, Q = 2.0, 12.0, 300.0, 1.0
@@ -107,7 +108,7 @@ def _check(engine, backend):
 
 def test_boann_weir_c_sets_the_pool_level():
     need_cpu_build()
-    for engine in ("acc", "fv1", "fv2", "dg2", "subfv"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2", "subfv"):
         _check(engine, "cpu")
 
 
@@ -115,13 +116,13 @@ def test_boann_weir_c_sets_the_pool_level_opencl():
     ok, why = ob.opencl_available()
     if not ok:
         raise Skip("no OpenCL device here ({})".format(why))
-    for engine in ("fv1", "fv2", "dg2", "subfv"):
+    for engine in ("fv1", "fv2", "fv2h", "dg2", "subfv"):
         _check(engine, "opencl")
 
 
 def test_boann_weir_c_default_in_words_is_bit_for_bit_and_a_feature_beats_the_deck():
     need_cpu_build()
-    for engine in ("acc", "fv1", "fv2", "dg2", "subfv"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2", "subfv"):
         no = _go(engine, [(151.0, 1.0, None)], sim=900.0)[1]
         word = _go(engine, [(151.0, 1.0, None)], ["breakline_weir_c 1.7046"], sim=900.0)[1]
         assert np.array_equal(no, word), engine
@@ -206,7 +207,7 @@ def _pool(engine, to, weir_c, bridge=False):
 
 def test_boann_weir_c_is_the_same_in_all_four_flow_directions():
     need_cpu_build()
-    for engine in ("fv1", "fv2", "dg2", "subfv"):
+    for engine in ("fv1", "fv2", "fv2h", "dg2", "subfv"):
         got = [_pool(engine, to, 1.2) for to in "EWNS"]
         assert max(got) - min(got) < 1e-3, (engine, got)
         assert got[0] > _pool(engine, "E", None) + 0.1, (engine, got)
@@ -216,7 +217,7 @@ def test_boann_weir_c_under_a_bridge_that_controls_the_flow_changes_nothing():
     """The bridge's cap returns the full water pressure, so the crest's push must not come on top
     of it: that put a false step of up to 0.26 m into the pool."""
     need_cpu_build()
-    for engine in ("fv1", "fv2", "dg2", "subfv"):
+    for engine in ("fv1", "fv2", "fv2h", "dg2", "subfv"):
         for to in "EN":
             no, own = (_pool(engine, to, c, True) for c in (None, 0.8))
             assert abs(own - no) < 0.01, (engine, to, no, own)

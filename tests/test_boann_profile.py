@@ -36,10 +36,10 @@ from common import Skip
 RESULTS = ("max", "maxVc", "maxDV", "inittm", "maxtm", "mxe", "mass")
 # Boann 9.0.0: the ACC engine (engine_acc9) does its own batching and does not report the
 # shared profiler's batch / window bookkeeping yet, so it is left out here (a follow-up).
-SOLVERS = ("fv", "fv2", "dg2", "subfv", "nit")
+SOLVERS = ("fv", "fv2", "fv2h", "dg2", "subfv", "nit")
 # Boann 8.6.0: NIT (which "subli" now runs) steps the whole grid; it has no wet window to report
 NO_WINDOW = ("nit",)
-SPECS = {"acc": a9b.ACC9_SPEC, "fv": mfb.FV_SPEC, "fv2": mfb.FV2_SPEC,
+SPECS = {"acc": a9b.ACC9_SPEC, "fv": mfb.FV_SPEC, "fv2": mfb.FV2_SPEC, "fv2h": mfb.FV2H_SPEC,
          "dg2": mfb.DG2_SPEC, "subfv": sfb.SUBFV_SPEC,
          "nit": nib.NIT_SPEC}
 
@@ -166,7 +166,7 @@ def test_boann_profile_changes_no_result_on_the_cpu_build():
                 # of the ACC solver (Runner 3.76.0) and the sub-grid local inertial (3.92.0) left out,
                 # and the dry-tile skip of FV1, FV2 and DG2 (on by default on the CPU build)
                 assert 0.0 < pn["host"]["run_share_of_window"] <= 1.0, (solver, pn)
-                skips = solver in ("acc", "fv", "fv2", "dg2")
+                skips = solver in ("acc", "fv", "fv2", "fv2h", "dg2")
                 assert pn["host"]["cell_updates_run"] == on["cell_steps"] if skips \
                     else pn["host"]["run_share_of_window"] == 1.0, (solver, pn)
                 wet = pn["wet"]
@@ -340,7 +340,7 @@ def test_boann_threadgroup_size_changes_no_grid():
     _need_metal()
     d = tempfile.mkdtemp(prefix="boann_tg_")
     try:
-        for solver in ("fv", "fv2"):
+        for solver in ("fv", "fv2", "fv2h"):
             sizes = {}
             for tag, tg in (("default", None), ("small", "16x4"), ("row", "32x1")):
                 par = valley_deck(os.path.join(d, solver, tag), sim_s=900.0)

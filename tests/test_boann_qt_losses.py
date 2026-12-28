@@ -345,7 +345,7 @@ def test_boann_qt_losses_metal_matches_cpu_build():
 
 
 def test_boann_qt_losses_return_flow_gets_all_of_the_runs_time():
-    """16.1.9: as the uniform FV1 (test_boann_return_flow.py), the quadtree FV1 dropped the time
+    """16.2.1: as the uniform FV1 (test_boann_return_flow.py), the quadtree FV1 dropped the time
     its steps ran past each loss interval. What comes back does not depend on lossint."""
     _need_cpu_build()
     back = [_run(efq.run_par, LOSSES + ("lossint {}".format(lossint),))[1]["return_m3"]

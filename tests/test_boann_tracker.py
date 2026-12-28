@@ -432,7 +432,7 @@ def test_boann_tracker_input_errors():
 
 
 def test_boann_pointfile_keeps_its_first_point():
-    """16.1.9: a first line whose coordinates did not read was taken for a header and dropped
+    """16.2.1: a first line whose coordinates did not read was taken for a header and dropped
     without a word, so a point with a slip in it was missing from _points.csv. Only a first line
     with no number in its last two fields is a header; a byte-order mark is not part of it."""
     d = tempfile.mkdtemp(prefix="boann_pts_")

@@ -373,7 +373,7 @@ def test_boann_external_nodata_only_is_not_flagged():
 
 
 def test_boann_external_plugin_that_writes_nothing_still_gets_its_run_json():
-    """16.1.9: a plugin that wrote nothing, not even the results folder, ended the run with
+    """16.2.1: a plugin that wrote nothing, not even the results folder, ended the run with
     'No such file or directory: ...run_run.json', and the warnings that say what is missing were
     lost. run.json is written, with them."""
     import shutil
@@ -394,7 +394,7 @@ def test_boann_external_plugin_that_writes_nothing_still_gets_its_run_json():
         assert os.path.isfile(st["run_json"]), st
         with open(st["run_json"], encoding="utf-8") as f:
             assert json.load(f)["warnings"], st
-        # 16.1.9: --quiet with --progress still printed the 't = ... h' lines; under --quiet the
+        # 16.2.1: --quiet with --progress still printed the 't = ... h' lines; under --quiet the
         # solver is given no progress printer
         sys.modules[mod.__name__] = mod
         os.environ["DAMSAFETY_EXTERNAL_SOLVER"] = mod.__name__

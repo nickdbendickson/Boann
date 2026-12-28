@@ -360,7 +360,7 @@ def test_boann_deckwords_lists_every_word_the_package_reads():
 
 
 def test_boann_deckwords_a_stand_alone_word_given_0_is_off():
-    """16.1.9: a word that is on by standing in the deck was on whatever followed it, so
+    """16.2.1: a word that is on by standing in the deck was on whatever followed it, so
     `nolimitslopes 0` ran DG2 without its limiter (up to 0.48 m apart from the deck without the
     word) and `padaptive 0` ran the p-adaptive scheme. 0, no, false and off turn it off, as they do
     for the nit* words beside them."""

@@ -295,7 +295,7 @@ def test_boann_toml_solver_switches_can_be_turned_off():
 
 
 def test_boann_toml_takes_1dfriction_and_refuses_a_hash_in_the_path():
-    """16.1.9: `1dfriction = true` was refused as 'not a deck word' (it begins with a digit); and
+    """16.2.1: `1dfriction = true` was refused as 'not a deck word' (it begins with a digit); and
     a case in a folder with a '#' in its name wrote that path into the .par, where '#' ends the
     line, so the DEM was 'not found'. The first is taken, the second says what is wrong."""
     from boann.hydro import deckio
@@ -331,7 +331,7 @@ def test_boann_toml_takes_1dfriction_and_refuses_a_hash_in_the_path():
 
 
 def test_boann_toml_case_runs_in_a_folder_with_an_accent():
-    """16.1.9: Boann writes a TOML case's .par in UTF-8 and read it back in the computer's code
+    """16.2.1: Boann writes a TOML case's .par in UTF-8 and read it back in the computer's code
     page, so on Windows a case under a folder like 'Jos\u00e9' stopped with 'No such file' and a
     garbled path. A .par is read as UTF-8, and in the code page only where it is not UTF-8."""
     from boann.hydro import deckio

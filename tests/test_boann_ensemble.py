@@ -246,7 +246,7 @@ def _asc_at(path, a, xll=0.0, yll=0.0, dx=20.0):
 
 
 def test_boann_ensemble_drops_a_member_whose_grid_has_no_header():
-    """16.1.9: an empty run.max, or one without its header, stopped the whole ensemble with a
+    """16.2.1: an empty run.max, or one without its header, stopped the whole ensemble with a
     KeyError traceback after every member had run. The member is dropped, as one with no grid."""
     for bad_text in ("", "0.5 0.5 0.5\n0.5 0.5 0.5\n"):
         tmp = tempfile.mkdtemp(prefix="boann_ens_nohdr_")
@@ -266,7 +266,7 @@ def test_boann_ensemble_drops_a_member_whose_grid_has_no_header():
 
 
 def test_boann_ensemble_refuses_grids_that_do_not_line_up():
-    """16.1.9: members' grids were compared by shape only, so grids of one shape at another place,
+    """16.2.1: members' grids were compared by shape only, so grids of one shape at another place,
     or with other cells, were combined cell by cell as if they lined up."""
     for where in ({"xll": 40.0}, {"yll": -20.0}, {"dx": 10.0}):
         tmp = tempfile.mkdtemp(prefix="boann_ens_place_")
@@ -286,7 +286,7 @@ def test_boann_ensemble_refuses_grids_that_do_not_line_up():
 
 
 def test_boann_ensemble_maps_cover_the_cells_every_member_has():
-    """16.1.9: the maps took their no-data cells from the first member alone. With unlike DEMs a
+    """16.2.1: the maps took their no-data cells from the first member alone. With unlike DEMs a
     later member's no-data cells then counted as dry (probability 0.5 where one of two members
     has no ground), or its flood there was cut, by the order of the members. The maps cover the
     cells every member has data for, whatever the order, and the run says how many it left out."""

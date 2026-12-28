@@ -1154,7 +1154,7 @@ def test_nit_rain_falls_on_the_valid_ground_only():
 
 
 def test_nit_arrival_needs_a_millimetre_by_default():
-    """16.1.9: NIT's .inittm counted any depth over 0 as arrived, so rain made every cell arrive
+    """16.2.1: NIT's .inittm counted any depth over 0 as arrived, so rain made every cell arrive
     at the first wet step, also one that never held a millimetre. Its default inittm_depth is
     1 mm, as the product says and as ACC's."""
     _need_cpu_build()

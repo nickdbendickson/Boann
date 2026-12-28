@@ -532,7 +532,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             mx, xll, yll, dx = outputs.read_grid(os.path.join(folder, "results", "run.max"))
             ar = outputs.read_grid(os.path.join(folder, "results", "run.inittm"))[0]
         except (OSError, ValueError, KeyError) as e:
-            # (KeyError, 16.1.9: an empty grid file, or one with no header, has no nrows to read;
+            # (KeyError, 16.2.1: an empty grid file, or one with no header, has no nrows to read;
             # it stopped the whole ensemble with a traceback after every member had run)
             reason = "the member wrote no readable peak-depth grid ({})".format(
                 "no {} in its header".format(e) if isinstance(e, KeyError) else e)
@@ -555,7 +555,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
                 m["name"], mx.shape, grid[0]))
         elif (max(abs(xll - grid[1]), abs(yll - grid[2])) > 1e-6 * grid[3]
               or abs(dx - grid[3]) > 1e-9 * grid[3]):
-            # 16.1.9: grids of one shape at another place, or of another cell size, were
+            # 16.2.1: grids of one shape at another place, or of another cell size, were
             # combined cell by cell as if they lined up
             raise EnsembleError(
                 "member {} wrote a grid at ({:.10g}, {:.10g}) with {:.10g} m cells, the first at "
@@ -587,7 +587,7 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             dropped.append(m["name"])
             say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
             continue
-        # the maps cover the cells every member has data for (16.1.9: the first member's cells,
+        # the maps cover the cells every member has data for (16.2.1: the first member's cells,
         # so with unlike DEMs a later member's no-data counted as dry, or its flood was cut)
         if valid is None:
             valid = any_valid = np.isfinite(mx)

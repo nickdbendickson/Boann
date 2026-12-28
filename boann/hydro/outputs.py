@@ -1151,7 +1151,7 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
                          "away, or up: use acc, or --precision double"
                          if (stats.get("scheme"), stats.get("precision")) == ("nit", "float32") or
                          stats.get("precision") != "float64" and
-                         stats.get("scheme") in ("fv", "fv2", "dg2", "fvq") else ""))
+                         stats.get("scheme") in ("fv", "fv2", "fv2h", "dg2", "fvq") else ""))
     clip = float(stats.get("clipped_m3") or 0.0)
     if held > 0 and not math.isfinite(clip):
         w.append("the clipped-water total is not a finite number (the run diverged)")
@@ -1449,7 +1449,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         "settings": {k: (v if v is not True else True) for k, v in sorted(par.items())},
         "inputs": inputs,
         "mass_balance": {
-            # (NIT calls it start_volume_m3: null here up to 16.1.8)
+            # (NIT calls it start_volume_m3: null here up to 16.2.0)
             "initial_volume_m3": stats.get("initial_volume_m3", stats.get("start_volume_m3")),
             "final_volume_m3": stats.get("final_volume_m3"),
             "inflow_m3": stats.get("injected_m3"), "outflow_m3": stats.get("outflow_m3"),
@@ -1502,7 +1502,7 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
                       for p in engine_files + written]
     out = root + "_run.json"
     # an external solver that wrote nothing may not have made the folder: run.json and its
-    # warnings are then all there is of the run (16.1.9: "No such file or directory")
+    # warnings are then all there is of the run (16.2.1: "No such file or directory")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(run, f, indent=1, default=str)

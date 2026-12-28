@@ -517,7 +517,7 @@ def test_boann_ice_n_visc_refusals():
     ndepthfile."""
     _need_cpu_build()
     from boann.hydro import (engine_acc9, engine_accq, engine_fv,
-                                                  engine_fv2, engine_fvq, engine_nit,
+                                                  engine_fv2, engine_fv2h, engine_fvq, engine_nit,
                                                   engine_subfv)
     from boann.hydro.cases import valley_deck
     from boann.hydro.deckio import EngineError
@@ -526,6 +526,7 @@ def test_boann_ice_n_visc_refusals():
         cases = [((engine_acc9.run_par, ()), "visc wu", "eddy viscosity"),
                  ((engine_fv.run_par, ()), "visc wu", "eddy viscosity"),
                  ((engine_fv2.run_par, ()), "visc wu", "eddy viscosity"),
+                 ((engine_fv2h.run_par, ()), "visc wu", "eddy viscosity"),
                  ((engine_nit.run_par, ("subgrid 2",)), "visc wu", "eddy viscosity"),
                  ((engine_subfv.run_par, ("subgrid 2",)), "visc wu", "eddy viscosity"),
                  ((engine_fvq.run_par, ()), "visc wu", "eddy viscosity"),
@@ -538,8 +539,9 @@ def test_boann_ice_n_visc_refusals():
                  ((engine_acc9.run_par, ()), "ndepth 1 0.08 0.5 0.04", "Y1 < Y2"),
                  ((engine_acc9.run_par, ()), "ndepth 0.1 0.08 1", "four numbers"),
                  ((engine_acc9.run_par, ()), "nclassfile x.asc", "go together"),
+                 ((engine_fv2h.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth"),
                  ((engine_fv2.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth"),
-                 # 16.1.9: FV2's own refusal named FV2 among the solvers to use instead
+                 # 16.2.1: FV2's own refusal named FV2 among the solvers to use instead
                  ((engine_fv2.run_par, ()), "ndepth 0.1 0.08 1 0.04", "Use ACC, FV1 or DG2")]
         for k, ((run, extra), word, msg) in enumerate(cases):
             par = valley_deck(os.path.join(d, str(k)), ny=12, nx=16, sim_s=60.0,

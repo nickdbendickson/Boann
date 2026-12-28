@@ -20,7 +20,7 @@ from boann.hydro import cli, deckio, deckwords, ensemble, outputs, tomldeck, tra
 from boann.hydro.cases import valley_deck
 from boann.hydro.deckio import EngineError, read_par
 
-SOLVERS = ("acc", "accq", "fv", "fv2", "dg2", "fvq", "subfv", "nit")
+SOLVERS = ("acc", "accq", "fv", "fv2", "fv2h", "dg2", "fvq", "subfv", "nit")
 
 
 def _in_dir(fn):

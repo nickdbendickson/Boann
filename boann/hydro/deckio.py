@@ -301,7 +301,7 @@ def word_off(v):
 
 def word_on(par, key):
     """True when a deck word that is on by standing in the deck is there and is not given a value
-    that turns it off (`nolimitslopes 0`; 16.1.9: the 0 was not read and the word was on)."""
+    that turns it off (`nolimitslopes 0`; 16.2.1: the 0 was not read and the word was on)."""
     return key in par and not word_off(par[key])
 
 
@@ -310,7 +310,7 @@ def read_par(path):
     says what becomes of one Boann does not read. A byte-order mark (as Notepad writes) is dropped:
     it used to hide the deck's first word. The text is UTF-8, as Boann writes its own decks (a
     TOML case's, an ensemble member's), and the computer's own code page where it is not UTF-8
-    (16.1.9: the code page alone, so on Windows a deck Boann wrote for a case in a folder like
+    (16.2.1: the code page alone, so on Windows a deck Boann wrote for a case in a folder like
     'Jos\u00e9' named files that were not there)."""
     par = {}
     with open(path, "rb") as f:

@@ -80,7 +80,7 @@ def read_points(path):
                 # a header: the first row, when neither of its last two fields is a number
                 # (name,x,y). A first row with one coordinate that does not read is a point with
                 # a slip in it; it was dropped as a header and its gauge was missing without a
-                # word (16.1.9)
+                # word (16.2.1)
                 if not was_first or any(_is_number(s) for s in p[-2:]):
                     raise ValueError("{} line {}: expected name, x, y".format(path, k + 1))
                 continue
