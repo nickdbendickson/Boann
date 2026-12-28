@@ -341,11 +341,12 @@ def test_boann_prep_deck_and_check_read_a_culvert_with_one_size():
     from boann.grid import prep
     from boann.hydro import culvert as CV
     d = tempfile.mkdtemp()
-    real = prep._read_dem
+    real = prep._read_dem, prep._heights
     try:
         gj, cf = os.path.join(d, "c.geojson"), os.path.join(d, "c.culvert")
         # 40 x 40 m of flat ground at 0.8 m in 1 m cells, without a file (so without GDAL)
         prep._read_dem = lambda path: (np.full((40, 40), 0.8), 0.0, 40.0, 1.0, "")
+        prep._heights = lambda *a, **k: (1.0, "", "")
         for sizes, want in (({"rise_ft": 3.0}, 0.9144), ({"span_ft": 3.0}, 0.9144),
                             ({"span_ft": None, "rise_ft": 3.0}, 0.9144),
                             ({"span_m": 0.6, "rise_m": None}, 0.6), ({"rise_m": 0.6}, 0.6),
@@ -370,7 +371,7 @@ def test_boann_prep_deck_and_check_read_a_culvert_with_one_size():
                     miss, shape), (argv[0], shape, sizes, rc, err)
             assert not os.path.exists(cf), (shape, sizes)
     finally:
-        prep._read_dem = real
+        prep._read_dem, prep._heights = real
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -380,11 +381,12 @@ def test_boann_prep_culverts_says_when_it_guesses_a_known_culverts_size():
     from boann.grid import crossings as X
     from boann.grid import prep
     d = tempfile.mkdtemp()
-    real = prep._read_dem, prep._lines
+    real = prep._read_dem, prep._lines, prep._heights
     try:
         gj, out = os.path.join(d, "known.geojson"), os.path.join(d, "out.geojson")
         prep._read_dem = lambda path: (np.full((40, 40), 0.8), 0.0, 40.0, 1.0, "")
         prep._lines = lambda path: []
+        prep._heights = lambda *a, **k: (1.0, "", "")
         for props, sizes, guessed in (
                 ({"shape": "box", "span_ft": 10.0}, (3.048, 0.9), "rise 2.95 ft"),
                 ({"shape": "box", "rise_ft": 8.0, "note": "by phone"}, (1.2, 2.4384),
@@ -418,7 +420,7 @@ def test_boann_prep_culverts_says_when_it_guesses_a_known_culverts_size():
             row = {"barrel_line": [(0.0, 0.0), (1.0, 0.0)], "surveyed": word}
             assert X.to_feature(row)["properties"]["surveyed"] is want, word
     finally:
-        prep._read_dem, prep._lines = real
+        prep._read_dem, prep._lines, prep._heights = real
         shutil.rmtree(d, ignore_errors=True)
 
 

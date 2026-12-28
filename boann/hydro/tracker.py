@@ -128,7 +128,7 @@ def read_lines(path):
 
 class Tracker(object):
     """Samples one run. grid: (ny, nx) cells of dx from (xll, yll), row 0 north; z: the bed
-    (for the water surface); valid: cells in the domain."""
+    the run starts from (for the water surface; sample() takes a breached one); valid: cells in the domain."""
 
     def __init__(self, par, base, root, ny, nx, xll, yll, dx, z, valid, sim, saveint, products,
                  frames=()):
