@@ -558,7 +558,7 @@ inline float mf_free_un(float un, float und, float sgn) {
 // a 10 % slope (1 m deep at its top, 4 m at its foot), 23 m along a 0.2 % one. Onto flat dry ground a
 // level fed 1.35 times the critical flow at first with n 0.03, twice with n 0.001. The price: the
 // stage of a supercritical wave (HVAR) lets in critical flow only, and a dry basin fills later.
-// Boann 16.2.1: a level above the conjugate depth. Before, a level that rose against water already
+// Boann 16.2.2: a level above the conjugate depth. Before, a level that rose against water already
 // running out faster than its own waves was ignored however high it stood: a tide 1.7 m deep never came
 // in against a river 0.12 m deep.
 inline Gh mf_ghost_level(float lev, float zi, float hi, float un, float ut, float sgn, float g) {

@@ -10,7 +10,7 @@ from .engine_fv import Deck, Engine, EngineError, Cancelled  # noqa: F401
 from .engine_fv import run_par as _run_par_fv
 
 NAME = "Boann, shock-capturing 2nd order in one stage (MUSCL-Hancock)"
-VERSION = "0.1.1"    # 0.1.1 (Boann 16.2.1): a water level that stands above the conjugate depth of water running out supercritically comes in against it (mf_ghost_level); it was ignored.
+VERSION = "0.1.1"    # 0.1.1 (Boann 16.2.2): a water level that stands above the conjugate depth of water running out supercritically comes in against it (mf_ghost_level); it was ignored.
 # was: VERSION = "0.1.0"    # 0.1.0: new
 
 

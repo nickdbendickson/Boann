@@ -243,7 +243,9 @@ class Deck:
         if not self.massint > 0:
             self.massint = self.sim
         self.saveint = float(par.get("saveint", self.sim + 10.0))
-        self.arr_depth = float(par.get("inittm_depth", 0.0))
+        # 16.2.1: 1 mm by default, as the product says ("deeper than 1 mm") and as ACC; it was 0,
+        # so rain made every cell arrive at the first wet step
+        self.arr_depth = float(par.get("inittm_depth", H_DRY))
         dirroot = os.path.join(wd, str(par.get("dirroot", "results")))
         os.makedirs(dirroot, exist_ok=True)
         self.root = os.path.join(dirroot, str(par.get("resroot", "run")))

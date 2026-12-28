@@ -16,7 +16,7 @@ water-level ghost cell (Boann 9 spec edge table, Toro 2001; Boann 8.5.0) and the
 - FV1 and DG2 take in no more than critical flow through a level along the side of a slope that drains
   out of an open edge, and stay shallow there (Boann 16.1.7);
 - a level that rises above the conjugate depth of a supercritical outflow comes in against it, and one
-  that stays below leaves the outflow alone (Boann 16.2.1);
+  that stays below leaves the outflow alone (Boann 16.2.2);
 - sub-grid FV refuses a deck with a water level instead of running the edge as a wall.
 
 A deck without a water-level line is unchanged bit for bit (no buffer, Params word or kernel branch
@@ -250,9 +250,9 @@ def test_boann_water_level_skips_give_the_same_answer():
     from test_boann_dry_skip import _files
     d = tempfile.mkdtemp()
     try:
-        runs = [("acc", {"DAMSAFETY_MF_SKIP": "0"}, {"DAMSAFETY_MF_SKIP": "1"}),
-                ("acc", {"DAMSAFETY_MF_TILES": "0", "DAMSAFETY_MF_SKIP": "0"},
-                 {"DAMSAFETY_MF_CPU_TILES": "1", "DAMSAFETY_MF_SKIP": "0"})]
+        # ACC's own switch (engine_acc9.py). Up to 16.2.0 these legs set DAMSAFETY_MF_SKIP and
+        # DAMSAFETY_MF_TILES, which ACC has not read since 9.0.0, so they compared ACC with itself
+        runs = [("acc", {"DAMSAFETY_ACC9_SKIP": "0"}, {"DAMSAFETY_ACC9_SKIP": "1"})]
         runs += [(s, {"DAMSAFETY_MF_TILES": "0"}, {"DAMSAFETY_MF_CPU_TILES": "1"})
                  for s in ("fv1", "fv2", "fv2h", "dg2")]
         for k, (sol, off, on) in enumerate(runs):

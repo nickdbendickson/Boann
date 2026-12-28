@@ -168,8 +168,8 @@ class Deck:
         if not (0.0 < self.cfl <= 1.0 and 0.0 < self.theta <= 1.0):
             raise EngineError("cfl and theta must be in (0, 1] (cfl {}, theta {})".format(
                 self.cfl, self.theta))
-        self.fric2d = "1dfriction" not in par
-        self.dg2_limiter = "nolimitslopes" not in par
+        self.fric2d = not bl.word_on(par, "1dfriction")
+        self.dg2_limiter = not bl.word_on(par, "nolimitslopes")
         # DG2 p-adaptivity (off by default): the bare word 'padaptive' runs full DG2 (p1) only at
         # wave fronts and active inflows / structures and first order (p0) on the calm interior,
         # riding on the dry-tile skip. 'padapt_deta' (m) and 'padapt_fr' are the front thresholds:
@@ -178,8 +178,8 @@ class Deck:
         # 'padaptive_all' forces every wet cell p1 (uniform DG2 under the p-adaptive machinery):
         # a reference that must match ordinary DG2 bit for bit, and a way to keep the dry-tile skip
         # semantics while running full order everywhere.
-        self.dg2_padapt_all = "padaptive_all" in par
-        self.dg2_padapt = self.dg2_padapt_all or "padaptive" in par
+        self.dg2_padapt_all = bl.word_on(par, "padaptive_all")
+        self.dg2_padapt = self.dg2_padapt_all or bl.word_on(par, "padaptive")
         self.padapt_deta = num("padapt_deta", 0.005)
         self.padapt_fr = num("padapt_fr", 0.25)
         if self.padapt_deta <= 0.0 or self.padapt_fr <= 0.0:
@@ -560,7 +560,7 @@ def _asks_padaptive(deck):
         return True
     par = deck if isinstance(deck, dict) else getattr(deck, "par", None)
     if isinstance(par, dict):
-        return ("padaptive" in par) or ("padaptive_all" in par)
+        return bl.word_on(par, "padaptive") or bl.word_on(par, "padaptive_all")
     return False
 
 

@@ -29,7 +29,7 @@ from . import fvdeck as mfe
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing (HLLC finite volume, on the GPU via Metal)"
-VERSION = "0.17.3"    # 0.17.3 (Boann 16.2.1): a water level that stands above the conjugate depth of water running out supercritically comes in against it (mf_ghost_level); it was ignored.
+VERSION = "0.17.3"    # 0.17.3 (Boann 16.2.2): a water level that stands above the conjugate depth of water running out supercritically comes in against it (mf_ghost_level); it was ignored.
 # was: VERSION = "0.17.2"   # 0.17.2 (Boann 16.1.7): water comes in through a water-level edge no faster than the level's own wave speed (mf_ghost_level); it came in faster at every step where the water inside ran off fast.
 # was: VERSION = "0.17.1"   # 0.17.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell; on a FREE edge whose ground falls outward, the outflow speed there too.
 # was: VERSION = "0.17.0"    # 0.17.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.
@@ -533,6 +533,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             """The loss interval just ended: run-on soaks in, the dry soil recovers."""
             if not lo.t1 > lo.t0:
                 return
+            lo.ran_to(t)
             if lo.runon:
                 cap = lo.runon_capacity(h_out())
                 if cap is not None:

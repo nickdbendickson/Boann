@@ -412,3 +412,24 @@ def test_boann_reservoir_run_is_told_when_the_breach_reaches_below_the_table():
         assert any("breach bottom (298 m)" in w and "(300 m)" in w for w in warned), warned
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_reservoir_stage_area_table_gives_the_trapezoid_volumes():
+    """No test held the volume of a stage-area table: a factor in it would have passed, and with
+    it a wrong dam-break hydrograph. At the table's levels the volume is the trapezoid sum; between
+    them it is linear (the same curve as the stage-storage table with those volumes), and level()
+    is its inverse."""
+    table = [[300.0, 0.0], [305.0, 200000.0], [312.0, 600000.0]]
+    a = _res(area=table, start_level=310.0, crest=311.0, breach={"bottom": 300.0}).storage
+    s = _res(storage=[[300.0, 0.0], [305.0, 500000.0], [312.0, 3300000.0]], start_level=310.0,
+             crest=311.0, breach={"bottom": 300.0}).storage
+    want = {300.0: 0.0, 305.0: 0.5 * 5.0 * 200000.0,
+            312.0: 0.5 * 5.0 * 200000.0 + 0.5 * 7.0 * (200000.0 + 600000.0),
+            302.5: 250000.0, 308.5: 1900000.0}
+    for level, vol in want.items():
+        assert abs(a.volume(level) - vol) < 1e-6, (level, a.volume(level), vol)
+        assert abs(s.volume(level) - vol) < 1e-6, (level, s.volume(level), vol)
+        assert abs(a.level(vol) - level) < 1e-9, (vol, a.level(vol), level)
+    # a prism: area x depth
+    p = _res(area_m2=1.0e5, floor=100.0, start_level=108.0, crest=108.0).storage
+    assert abs(p.volume(108.0) - 8.0e5) < 1e-6 and abs(p.level(4.0e5) - 104.0) < 1e-9

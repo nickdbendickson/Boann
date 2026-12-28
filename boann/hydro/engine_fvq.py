@@ -582,6 +582,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         level, as the uniform FV1 does per cell (engine_fv.loss_end)."""
         if not lo.t1 > lo.t0:
             return
+        lo.ran_to(t)
         if lo.runon:
             cap = lo.runon_capacity(eng.h_fine())
             if cap is not None:

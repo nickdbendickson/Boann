@@ -211,3 +211,106 @@ def test_boann_ensemble_member_files():
                 raise AssertionError("accepted --vary {}".format(bad))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _fake_ensemble(tmp, names, write):
+    """ensemble.run over members `names` with cli.run replaced by write(name, results_folder),
+    which writes that member's grids."""
+    case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=600.0,
+                       extra=["crs EPSG:26914"])
+    csvp = os.path.join(tmp, "m.csv")
+    with open(csvp, "w") as f:
+        f.write("name\n" + "\n".join(names) + "\n")
+
+    def fake_run(p, solver=None, backend=None, quiet=True, products=None, **kw):
+        folder = os.path.dirname(os.path.abspath(p))
+        rdir = os.path.join(folder, "results")
+        os.makedirs(rdir, exist_ok=True)
+        write(os.path.basename(folder), rdir)
+        return {"engine": "ext", "mass_error_m3": 0.0, "initial_volume_m3": 1.0}
+
+    real = cli.run
+    cli.run = fake_run
+    try:
+        return ensemble.run(case, members_csv=csvp, backend="cpu", out_dir=os.path.join(tmp, "ens"),
+                            quiet=True, depths=[0.001, 0.3])
+    finally:
+        cli.run = real
+
+
+def _asc_at(path, a, xll=0.0, yll=0.0, dx=20.0):
+    with open(path, "w") as f:
+        f.write("ncols {}\nnrows {}\nxllcorner {}\nyllcorner {}\ncellsize {}\n"
+                "nodata_value -9999\n".format(a.shape[1], a.shape[0], xll, yll, dx))
+        np.savetxt(f, np.where(np.isfinite(a), a, -9999.0), fmt="%.3f")
+
+
+def test_boann_ensemble_drops_a_member_whose_grid_has_no_header():
+    """16.2.1: an empty run.max, or one without its header, stopped the whole ensemble with a
+    KeyError traceback after every member had run. The member is dropped, as one with no grid."""
+    for bad_text in ("", "0.5 0.5 0.5\n0.5 0.5 0.5\n"):
+        tmp = tempfile.mkdtemp(prefix="boann_ens_nohdr_")
+        try:
+            def write(name, rdir):
+                _asc_at(os.path.join(rdir, "run.max"), np.full((5, 5), 0.5))
+                _asc_at(os.path.join(rdir, "run.inittm"), np.full((5, 5), 1.0))
+                if name == "bad":
+                    with open(os.path.join(rdir, "run.max"), "w") as f:
+                        f.write(bad_text)
+            js = _fake_ensemble(tmp, ["ok1", "ok2", "ok3", "bad"], write)
+            assert js["members_dropped"] == ["bad"] and js["members_used"] == 3, js
+            bad = [m for m in js["members"] if m["name"] == "bad"][0]
+            assert "no readable peak-depth grid" in bad["dropped"], bad
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_ensemble_refuses_grids_that_do_not_line_up():
+    """16.2.1: members' grids were compared by shape only, so grids of one shape at another place,
+    or with other cells, were combined cell by cell as if they lined up."""
+    for where in ({"xll": 40.0}, {"yll": -20.0}, {"dx": 10.0}):
+        tmp = tempfile.mkdtemp(prefix="boann_ens_place_")
+        try:
+            def write(name, rdir):
+                kw = where if name == "moved" else {}
+                _asc_at(os.path.join(rdir, "run.max"), np.full((5, 5), 0.5), **kw)
+                _asc_at(os.path.join(rdir, "run.inittm"), np.full((5, 5), 1.0), **kw)
+            try:
+                _fake_ensemble(tmp, ["a", "moved"], write)
+            except ensemble.EnsembleError as e:
+                assert "do not line up" in str(e) and "moved" in str(e), e
+            else:
+                raise AssertionError("combined grids that differ in {}".format(where))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_ensemble_maps_cover_the_cells_every_member_has():
+    """16.2.1: the maps took their no-data cells from the first member alone. With unlike DEMs a
+    later member's no-data cells then counted as dry (probability 0.5 where one of two members
+    has no ground), or its flood there was cut, by the order of the members. The maps cover the
+    cells every member has data for, whatever the order, and the run says how many it left out."""
+    full = np.full((5, 6), 0.5)
+    short = full.copy()
+    short[:, 4:] = np.nan
+    maps = {}
+    for order in (("full", "short"), ("short", "full")):
+        tmp = tempfile.mkdtemp(prefix="boann_ens_mask_")
+        try:
+            def write(name, rdir):
+                a = full if name == "full" else short
+                _asc_at(os.path.join(rdir, "run.max"), a)
+                _asc_at(os.path.join(rdir, "run.inittm"), np.where(np.isfinite(a), 1.0, np.nan))
+            js = _fake_ensemble(tmp, list(order), write)
+            warned = [w for w in js["warnings"] if "same cells" in w]
+            assert len(warned) == 1 and "10 cells" in warned[0], js["warnings"]
+            p = [o["path"] for o in js["outputs"] if "exceed" in os.path.basename(o["path"])
+                 or "prob" in os.path.basename(o["path"])]
+            assert p, [o["path"] for o in js["outputs"]]
+            maps[order] = _tif(p[0])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    a, b = maps["full", "short"], maps["short", "full"]
+    assert np.array_equal(np.isfinite(a), np.isfinite(b)), (a, b)
+    assert not np.isfinite(a[:, 4:]).any() and np.isfinite(a[:, :4]).all(), a
+    assert np.array_equal(a[:, :4], b[:, :4]) and (a[:, :4] == 1.0).all(), a

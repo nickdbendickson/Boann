@@ -474,7 +474,7 @@ inline float mf_free_un(float un, float und, float sgn) {
 // velocity, so where the water ran off fast inside the grid (down to an open edge near by) each step's
 // inflow was faster than the last, without end: over 8000 m of water within 1 s from a level 1 m deep
 // along a 10 % slope. The price: the stage of a supercritical wave (HVAR) lets in critical flow only.
-// Boann 16.2.1: a level above the conjugate depth. Before, a level that rose against water already
+// Boann 16.2.2: a level above the conjugate depth. Before, a level that rose against water already
 // running out faster than its own waves was ignored however high it stood: a tide 1.7 m deep never came
 // in against a river 0.12 m deep.
 inline Gh mf_ghost_level(float lev, float zi, float hi, float un, float ut, float sgn, float g) {
