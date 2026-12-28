@@ -246,15 +246,16 @@ def test_boann_opencl_repeats_bit_for_bit():
 
 
 def test_boann_opencl_tile_skip_is_inert():
-    """The GPU dry-tile skip on OpenCL: on == off bit for bit (DAMSAFETY_MF_TILES), on the diagonal
-    valley whose window is mostly dry ground."""
+    """The GPU dry-tile skip on OpenCL: on == off bit for bit (DAMSAFETY_ACC9_SKIP, ACC's own
+    switch; up to 16.2.0 this set DAMSAFETY_MF_TILES, which ACC does not read, and so compared
+    ACC with itself), on the diagonal valley whose window is mostly dry ground."""
     _need_opencl()
     d = tempfile.mkdtemp(prefix="boann_ocl_")
-    old = os.environ.get("DAMSAFETY_MF_TILES")
+    old = os.environ.get("DAMSAFETY_ACC9_SKIP")
     try:
         out = {}
         for tag, val in (("on", "1"), ("off", "0")):
-            os.environ["DAMSAFETY_MF_TILES"] = val
+            os.environ["DAMSAFETY_ACC9_SKIP"] = val
             deck = diagonal_valley_deck(os.path.join(d, tag), ny=90, nx=210, dx=10.0,
                                         peak_cms=400.0, sim_s=1800.0)
             out[tag] = (os.path.dirname(deck), mfe.run_par(deck, backend="opencl"))
@@ -263,9 +264,9 @@ def test_boann_opencl_tile_skip_is_inert():
             assert np.array_equal(_res(out["on"][0], ext), _res(out["off"][0], ext)), ext
     finally:
         if old is None:
-            os.environ.pop("DAMSAFETY_MF_TILES", None)
+            os.environ.pop("DAMSAFETY_ACC9_SKIP", None)
         else:
-            os.environ["DAMSAFETY_MF_TILES"] = old
+            os.environ["DAMSAFETY_ACC9_SKIP"] = old
         shutil.rmtree(d, True)
 
 

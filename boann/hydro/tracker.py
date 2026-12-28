@@ -55,21 +55,35 @@ def _path(base, v):
     return v if os.path.isabs(v) else os.path.join(base, v)
 
 
+def _is_number(s):
+    try:
+        float(s)
+    except ValueError:
+        return False
+    return True
+
+
 def read_points(path):
     """[(name, x, y)] from a text / CSV file of `name, x, y` lines (a header line is skipped)."""
     pts = []
-    with open(path, encoding="utf-8") as f:
+    first = True                            # no row read yet: only that one may be a header
+    with open(path, encoding="utf-8-sig") as f:
         for k, line in enumerate(f):
             line = line.split("#", 1)[0].strip()
             if not line:
                 continue
             p = [s for s in re.split(r"[,\s;]+", line) if s]
+            was_first, first = first, False
             try:
                 x, y = float(p[-2]), float(p[-1])
             except (ValueError, IndexError):
-                if pts or k > 0:
+                # a header: the first row, when neither of its last two fields is a number
+                # (name,x,y). A first row with one coordinate that does not read is a point with
+                # a slip in it; it was dropped as a header and its gauge was missing without a
+                # word (16.2.1)
+                if not was_first or any(_is_number(s) for s in p[-2:]):
                     raise ValueError("{} line {}: expected name, x, y".format(path, k + 1))
-                continue                                         # header
+                continue
             name = " ".join(p[:-2]) or "p{}".format(len(pts) + 1)
             pts.append((name, x, y))
     return pts
