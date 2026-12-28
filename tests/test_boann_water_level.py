@@ -13,6 +13,8 @@ water-level ghost cell (Boann 9 spec edge table, Toro 2001; Boann 8.5.0) and the
 - an HVAR tide lets water in on the rise and back out on the fall, and the balance closes;
 - the dry-cell / dry-tile skips give the same answer bit for bit as the whole window when the only
   water comes in at a water-level edge far from the start water;
+- FV1 and DG2 take in no more than critical flow through a level along the side of a slope that drains
+  out of an open edge, and stay shallow there (Boann 16.1.7);
 - sub-grid FV refuses a deck with a water level instead of running the edge as a wall.
 
 A deck without a water-level line is unchanged bit for bit (no buffer, Params word or kernel branch
@@ -33,6 +35,7 @@ from boann.hydro import engine as mfe
 from boann.hydro import bc9
 from boann.hydro import engine_fv as fve
 from boann.hydro import fvdeck
+from boann.hydro import opencl_backend as ob
 from common import Skip, need_cpu_build as _need_cpu_build
 
 SOLVERS = ("acc", "fv1", "fv2", "dg2")
@@ -308,3 +311,54 @@ def test_boann_water_level_gpu_matches_cpu_build():
             assert abs(sa["injected_m3"] - sb["injected_m3"]) < 2e-3 * sa["injected_m3"], (sol, sa, sb)
     finally:
         shutil.rmtree(d, True)
+
+
+def _level_on_slope(d, side, fall, dx=2.0):
+    """A level held along the whole side of a slope of `fall`, 1 m deep at the slope's top and deeper down
+    it, open where the slope falls to: turned so that the level is on `side`. Returns the deck and the
+    depths of the level along the side."""
+    z = np.tile(-fall * dx * np.arange(16.0)[:, None], (1, 20))       # falls south, level on W
+    a, low = {"W": (z, "S"), "E": (z[::-1], "N"), "N": (z.T, "E"), "S": (z.T[:, ::-1], "W")}[side]
+    par = _deck(d, a, "{} 0 1e6 HFIX 1\n{} 0 1e6 FREE\n".format(side, low), sim=20.0, dx=dx)
+    return par, 1.0 - z[:, 0]
+
+
+def _check_level_on_slope(run):
+    """Water comes in through a level at critical flow at the level's own depth, no faster, and stands no
+    deeper than a wall can throw it up (twice the level's depth). FV1 and DG2 gave the level's ghost cell
+    the speed of the water inside, so where that ran off down the slope to the open edge each step let in
+    more than the last: FV1 stood 900 m deep after 20 s on the 10 % slope and 23 m on the 0.2 % one.
+    The inflow is 0.96 to 0.97 of the critical flow over the 20 s, on both solvers and every side; the
+    lower bound keeps a tighter limit out (half the wave speed gives 0.6, a ghost at rest 0.3)."""
+    d = tempfile.mkdtemp()
+    try:
+        for order in (1, 3):
+            for fall in (0.1, 0.002):
+                for side in "WENS":
+                    par, lev = _level_on_slope(os.path.join(d, "{}{}{}".format(order, fall, side)), side, fall)
+                    s = run(par, order)
+                    peak = _res(par, "max").max()
+                    assert peak < 2.0 * lev.max(), (order, fall, side, peak, lev.max())
+                    most = (np.sqrt(9.81) * lev ** 1.5).sum() * 2.0 * 20.0
+                    assert 0.9 * most < s["injected_m3"] < most, (order, fall, side, s["injected_m3"], most)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_water_level_lets_fv1_and_dg2_take_in_no_more_than_critical_flow():
+    _need_cpu_build()
+    _check_level_on_slope(lambda p, order: fve.run_par(p, backend="cpu", order=order))
+
+
+def test_boann_water_level_on_a_slope_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL device here ({})".format(why))
+    _check_level_on_slope(lambda p, order: fve.run_par(p, backend="opencl", order=order))
+
+
+def test_boann_water_level_on_a_slope_metal():
+    ok, why = mfb.metal_available()
+    if not ok:
+        raise Skip("no Metal GPU here ({})".format(why))
+    _check_level_on_slope(lambda p, order: fve.run_par(p, backend="metal", order=order))
