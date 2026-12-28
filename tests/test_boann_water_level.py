@@ -15,6 +15,8 @@ water-level ghost cell (Boann 9 spec edge table, Toro 2001; Boann 8.5.0) and the
   water comes in at a water-level edge far from the start water;
 - FV1 and DG2 take in no more than critical flow through a level along the side of a slope that drains
   out of an open edge, and stay shallow there (Boann 16.1.7);
+- a level that rises above the conjugate depth of a supercritical outflow comes in against it, and one
+  that stays below leaves the outflow alone (Boann 16.2.1);
 - sub-grid FV refuses a deck with a water level instead of running the edge as a wall.
 
 A deck without a water-level line is unchanged bit for bit (no buffer, Params word or kernel branch
@@ -443,3 +445,69 @@ def test_boann_water_level_on_a_slope_metal():
     if not ok:
         raise Skip("no Metal GPU here ({})".format(why))
     _check_level_on_slope(lambda p, order: fve.run_par(p, backend="metal", order=order))
+
+
+def _against_a_fast_river(run):
+    """A river at its normal depth (0.118 m, 1.70 m/s, Froude 1.58, conjugate depth 0.211 m) runs out through
+    a level on a 2 % slope. The level is low for 300 s, rises over 60 s to `deep` over the edge cell's bed,
+    stays there to 600 s and falls again by 660 s. Below the conjugate depth (0.15 m) nothing at the edge may
+    move; above it (0.63 m) the edge stands at the level, and once the level is low the river runs as before."""
+    slope, n, q, dx, nx = 0.02, 0.02, 0.2, 2.0, 40
+    hn = (n * q / slope ** 0.5) ** 0.6
+    z0 = np.tile(-slope * dx * np.arange(nx), (4, 1))
+    bed = z0[0, -1]
+    d = tempfile.mkdtemp()
+    try:
+        for side, turn in (("E", lambda a: a), ("N", lambda a: a.T[::-1])):
+            z, top = turn(z0), z0.max()
+            rows, cols = np.nonzero(z == top)
+            pts = "".join("P {} {} QVAR river\n".format((c + 0.5) * dx, (z.shape[0] - r - 0.5) * dx)
+                          for r, c in zip(rows, cols))
+            for deep in (0.15, 0.63):
+                lo, hi = bed - 1.0, bed + deep
+                bdy = ("levels\nriver\n2 seconds\n{0} 0\n{0} 9999\ntide\n6 seconds\n{1} 0\n{1} 300\n{2} 360\n"
+                       "{2} 600\n{1} 660\n{1} 9999\n").format(q, lo, hi)
+                par = _deck(os.path.join(d, "{}{}".format(side, deep)), z,
+                            pts + "{} 0 1e6 HVAR tide\n".format(side), bdy=bdy, h0=np.full(z.shape, hn),
+                            sim=900.0, dx=dx, n=n)
+                with open(par) as f:
+                    text = f.read().replace("saveint 900.0", "saveint 100")
+                with open(par, "w") as f:
+                    f.write(text)
+                st = run(par)
+                res = os.path.join(os.path.dirname(par), "results")
+                at = [np.loadtxt(os.path.join(res, f), skiprows=6)[z == bed]
+                      for f in sorted(os.listdir(res)) if f.endswith(".wd")]
+                before, during, after = at[3], at[5], at[9]          # 300, 500 and 900 s
+                assert np.abs(before - hn).max() < 0.02, (side, deep, before)
+                want = deep if deep > 0.211 else before
+                assert np.abs(during - want).max() < 0.01, (side, deep, during, want)
+                assert np.abs(after - before).max() < 0.005, (side, deep, after, before)
+                assert abs(st["mass_error_m3"]) < 1e-3 * st["injected_m3"], (side, deep, st["mass_error_m3"])
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_water_level_comes_in_against_a_fast_river():
+    _need_cpu_build()
+    for solver in ("fv1", "fv2", "fv2h", "dg2"):
+        _against_a_fast_river(lambda p: _run(p, solver))
+
+
+def _against_a_fast_river_gpu(backend):
+    for order, one in ((1, False), (2, False), (2, True), (3, False)):
+        _against_a_fast_river(lambda p: fve.run_par(p, backend=backend, order=order, one_stage=one))
+
+
+def test_boann_water_level_against_a_fast_river_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL device here ({})".format(why))
+    _against_a_fast_river_gpu("opencl")
+
+
+def test_boann_water_level_against_a_fast_river_metal():
+    ok, why = mfb.metal_available()
+    if not ok:
+        raise Skip("no Metal GPU here ({})".format(why))
+    _against_a_fast_river_gpu("metal")

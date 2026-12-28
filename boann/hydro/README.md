@@ -1802,7 +1802,7 @@ the copy). It takes FV2's decks and options and writes its files, and stops on w
   a third too deep, by the length of the step.
 - **Edges.** FREE edges and water levels (HFIX, HVAR) follow FV2's rules of 16.1.9: the outflow floor stops at the
   wave speed, a cell under a level takes no FREE edge's slope, and water comes in through a level no faster than
-  its own waves. One rule is FV1's: a point inflow on a FREE edge whose ground falls outward shortens the step, so
+  its own waves; from 16.2.1 a level above the conjugate depth comes in against a supercritical outflow. One rule is FV1's: a point inflow on a FREE edge whose ground falls outward shortens the step, so
   it makes no water there.
 - **A sudden inflow on dry ground** (full rate from the first moment) peaks 4 to 9 % above FV2 in the source cell
   and its neighbours, in the first few steps only. One that rises over some seconds does not.
@@ -1909,7 +1909,10 @@ forward Euler in time:
   now fills later than in 16.1.4 (a flat one behind a 1 m level is half full 12 to 25 % later), to
   the same level, and the stage of a supercritical flood wave lets in too little water (16 to 38 %
   short for a dam-break wave's stage, in FV2 12 to 55 %): give such a wave as a discharge
-  (`test_boann_water_level.py`).
+  (`test_boann_water_level.py`). Water that runs out faster than its own waves takes no notice of a
+  level below its conjugate depth, the depth a hydraulic jump would throw it up to. A level above that
+  comes in against it (from 16.2.1; before, it was ignored however high it stood: a tide that rose to
+  1.7 m never came in against a river 0.12 m deep at 1.7 m/s).
 
 Same float32 care as the ACC scheme (bed relative to the lowest cell; host volumes in float64),
 same wet-window batching, same fixed-point atomic reductions.

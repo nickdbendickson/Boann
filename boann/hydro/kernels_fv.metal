@@ -546,8 +546,10 @@ inline float mf_free_un(float un, float und, float sgn) {
 // Subcritical flow: the characteristic leaving the domain carries the Riemann invariant
 // u_out + 2 sqrt(g h) to the boundary, so the ghost's outward velocity is
 // u_out + 2 (sqrt(g hi) - sqrt(g hg)) [Toro 2001, boundary conditions]. Supercritical outflow
-// (u_out >= sqrt(g hi)) takes no condition from outside: the ghost copies the cell. A dry ghost,
-// or a ghost next to a dry cell, is at rest (the HLLC dry-bed solution then fills the cell).
+// (u_out >= sqrt(g hi)) takes no condition from outside, and the ghost copies the cell, as long as the
+// level is no deeper than the depth a hydraulic jump would throw that flow up to (its conjugate depth,
+// 2 hi u_out^2 = g hg (hg + hi)). Above it a bore runs in against the flow and the level rules. A dry
+// ghost, or a ghost next to a dry cell, is at rest (the HLLC dry-bed solution then fills the cell).
 // At rest with the level equal to the surface the ghost equals the cell: a lake stays at rest.
 // Boann 16.1.7: water comes in no faster than the ghost's own wave speed, its speed along the edge
 // counted in: a body of water held at a level feeds critical flow at most. The ghost takes the cell's
@@ -556,17 +558,21 @@ inline float mf_free_un(float un, float und, float sgn) {
 // a 10 % slope (1 m deep at its top, 4 m at its foot), 23 m along a 0.2 % one. Onto flat dry ground a
 // level fed 1.35 times the critical flow at first with n 0.03, twice with n 0.001. The price: the
 // stage of a supercritical wave (HVAR) lets in critical flow only, and a dry basin fills later.
+// Boann 16.2.1: a level above the conjugate depth. Before, a level that rose against water already
+// running out faster than its own waves was ignored however high it stood: a tide 1.7 m deep never came
+// in against a river 0.12 m deep.
 inline Gh mf_ghost_level(float lev, float zi, float hi, float un, float ut, float sgn, float g) {
     Gh q;
     q.ut = ut;
     float uo = sgn * un;                      // the cell's normal velocity, + out of the domain
     float ci = sqrt(g * hi);
-    if (hi > MF_HVEL && uo >= ci) {
+    q.h = fmax(lev - zi, 0.0f);
+    if (hi > MF_HVEL && uo >= ci
+        && (q.h <= hi || 2.0f * hi * uo * uo >= g * q.h * (q.h + hi))) {
         q.h = hi;
         q.un = un;
         return q;
     }
-    q.h = fmax(lev - zi, 0.0f);
     if (q.h <= 0.0f || hi <= MF_HVEL) {
         q.un = 0.0f;
         return q;
