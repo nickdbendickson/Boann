@@ -1867,6 +1867,16 @@ forward Euler in time:
   surface fall alone it fed itself and backed a river up from the edge, 2.6-4.7 m over a 1.42 m
   normal depth). A river leaves at its normal depth on every edge and cell size
   (`test_boann_free_edge.py`). Closed edges are reflective walls.
+  A water-level edge (HFIX / HVAR) is a ghost cell at the level that takes the edge cell's
+  Riemann invariant. In FV1 and DG2 (16.1.7) water comes in through it no faster than the level's
+  own waves, which is critical flow at the level's depth: with the edge cell's speed alone a level
+  along the side of a slope that drains out of an open edge let in more at every step, without end
+  (a river held at its level along its side on a 0.2 % slope: 5.6 times its flow in FV1), and onto
+  dry flat ground it let in 1.35 (FV1) to 1.6 (DG2) times the critical flow at first. So a dry basin
+  now fills later than in 16.1.4 (a flat one behind a 1 m level is half full 12 to 25 % later), to
+  the same level, and the stage of a supercritical flood wave lets in too little water (16 to 38 %
+  short for a dam-break wave's stage): give such a wave as a discharge
+  (`test_boann_water_level.py`).
 
 Same float32 care as the ACC scheme (bed relative to the lowest cell; host volumes in float64),
 same wet-window batching, same fixed-point atomic reductions.
