@@ -180,3 +180,23 @@ def test_boann_run_summary_names_a_result_on_another_drive():
     finally:
         cli.os.path.relpath = real
     assert cli._shown(os.path.join("res", "run.max")) == os.path.join("res", "run.max")
+
+
+def test_boann_quiet_prints_no_progress_and_nit_run_json_has_its_start_volume():
+    """16.1.9: a NIT run's run.json had mass_balance.initial_volume_m3 null (NIT calls it
+    start_volume_m3). And --quiet with --progress prints nothing (the progress printer itself is
+    checked in test_boann_external_solver.py)."""
+    import json
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_quiet_")
+    try:
+        par = valley_deck(os.path.join(tmp, "c"), sim_s=600.0, extra=["subgrid 2"])
+        said = []
+        st = cli.run(par, solver="nit", backend="cpu", quiet=True, progress=True,
+                     out=said.append, products="none")
+        assert not said, said
+        with open(st["run_json"], encoding="utf-8") as f:
+            mb = json.load(f)["mass_balance"]
+        assert mb["initial_volume_m3"] == st["start_volume_m3"] and mb["initial_volume_m3"] > 0, mb
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

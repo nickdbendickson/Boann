@@ -1449,7 +1449,8 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
         "settings": {k: (v if v is not True else True) for k, v in sorted(par.items())},
         "inputs": inputs,
         "mass_balance": {
-            "initial_volume_m3": stats.get("initial_volume_m3"),
+            # (NIT calls it start_volume_m3: null here up to 16.1.8)
+            "initial_volume_m3": stats.get("initial_volume_m3", stats.get("start_volume_m3")),
             "final_volume_m3": stats.get("final_volume_m3"),
             "inflow_m3": stats.get("injected_m3"), "outflow_m3": stats.get("outflow_m3"),
             "rain_m3": stats.get("rain_m3"), "clipped_m3": stats.get("clipped_m3"),
@@ -1500,6 +1501,9 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
     run["outputs"] = [dict(_file_entry(p), **({"begins_s": begins[p]} if p in begins else {}))
                       for p in engine_files + written]
     out = root + "_run.json"
+    # an external solver that wrote nothing may not have made the folder: run.json and its
+    # warnings are then all there is of the run (16.1.9: "No such file or directory")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(run, f, indent=1, default=str)
     for wmsg in run["warnings"]:

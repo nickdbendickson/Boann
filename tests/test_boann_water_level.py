@@ -247,9 +247,9 @@ def test_boann_water_level_skips_give_the_same_answer():
     from test_boann_dry_skip import _files
     d = tempfile.mkdtemp()
     try:
-        runs = [("acc", {"DAMSAFETY_MF_SKIP": "0"}, {"DAMSAFETY_MF_SKIP": "1"}),
-                ("acc", {"DAMSAFETY_MF_TILES": "0", "DAMSAFETY_MF_SKIP": "0"},
-                 {"DAMSAFETY_MF_CPU_TILES": "1", "DAMSAFETY_MF_SKIP": "0"})]
+        # ACC's own switch (engine_acc9.py). Up to 16.1.8 these legs set DAMSAFETY_MF_SKIP and
+        # DAMSAFETY_MF_TILES, which ACC has not read since 9.0.0, so they compared ACC with itself
+        runs = [("acc", {"DAMSAFETY_ACC9_SKIP": "0"}, {"DAMSAFETY_ACC9_SKIP": "1"})]
         runs += [(s, {"DAMSAFETY_MF_TILES": "0"}, {"DAMSAFETY_MF_CPU_TILES": "1"})
                  for s in ("fv1", "fv2", "dg2")]
         for k, (sol, off, on) in enumerate(runs):

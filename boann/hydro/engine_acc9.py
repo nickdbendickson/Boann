@@ -193,8 +193,8 @@ class Deck:
         if not 0.0 <= self.theta <= 1.0:
             raise EngineError("theta must be in [0, 1] (the .par gives {})".format(self.theta))
         self.arr_depth = num("inittm_depth", H_DRY)
-        self.fric2d = "1dfriction" not in par
-        self.depthoff = "depthoff" in par
+        self.fric2d = not dio.word_on(par, "1dfriction")
+        self.depthoff = dio.word_on(par, "depthoff")
         if "advection" in par:
             notes.append("'advection' is not part of the 9.0 ACC engine (spec decision 4): this "
                          "deck runs plain ACC.")

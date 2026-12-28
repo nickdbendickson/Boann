@@ -1151,3 +1151,28 @@ def test_nit_rain_falls_on_the_valid_ground_only():
                 bk.close()
     finally:
         shutil.rmtree(d, True)
+
+
+def test_nit_arrival_needs_a_millimetre_by_default():
+    """16.1.9: NIT's .inittm counted any depth over 0 as arrived, so rain made every cell arrive
+    at the first wet step, also one that never held a millimetre. Its default inittm_depth is
+    1 mm, as the product says and as ACC's."""
+    _need_cpu_build()
+    en = _mods()[0]
+    z = np.zeros((20, 20))
+    d = tempfile.mkdtemp(prefix="nit_arr_")
+    try:
+        def arrival(tag, mm, extra=()):
+            par = _deck(os.path.join(d, tag), z, 10.0, 3600.0, extra=("subgrid 2",) + extra,
+                        rain="x\n2 seconds\n{0} 0\n{0} 3600\n".format(mm))
+            s = en.run_par(par, backend="cpu")
+            return _read_asc(os.path.join(os.path.dirname(par), "results", "run.inittm")), s
+        arr, _s = arrival("thin", 0.5)                  # 0.5 mm in the hour: never a millimetre
+        assert not (arr >= 0).any(), arr[arr >= 0][:5]
+        arr, s = arrival("deep", 10.0)                  # 1 mm after 360 s = 0.1 h
+        assert (arr >= 0).all() and abs(arr.mean() - 0.1) < 0.02 and arr.min() > 0.05, \
+            (arr.min(), arr.mean(), arr.max())
+        arr, _s = arrival("asked", 0.5, extra=("inittm_depth 0",))     # the old rule, when asked
+        assert (arr >= 0).all() and arr.max() < 0.05, arr.max()
+    finally:
+        shutil.rmtree(d, True)

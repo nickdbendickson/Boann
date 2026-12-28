@@ -357,3 +357,33 @@ def test_boann_deckwords_lists_every_word_the_package_reads():
         toml |= {v.lower() for v in getattr(tomldeck, t).values()}
     toml |= {k for _t, k in tomldeck.KEPT}
     assert toml <= deckwords.KNOWN, sorted(toml - deckwords.KNOWN)
+
+
+def test_boann_deckwords_a_stand_alone_word_given_0_is_off():
+    """16.1.9: a word that is on by standing in the deck was on whatever followed it, so
+    `nolimitslopes 0` ran DG2 without its limiter (up to 0.48 m apart from the deck without the
+    word) and `padaptive 0` ran the p-adaptive scheme. 0, no, false and off turn it off, as they do
+    for the nit* words beside them."""
+    from boann.hydro import engine_acc9, fvdeck, restart
+    from boann.hydro.cases import valley_deck
+    d = tempfile.mkdtemp(prefix="boann_word0_")
+    try:
+        def decks(extra):
+            par = valley_deck(os.path.join(d, str(len(os.listdir(d)))), sim_s=600.0, extra=extra)
+            return fvdeck.Deck(par), engine_acc9.Deck(par)
+        fv, acc = decks(["nolimitslopes 0", "padaptive off", "padaptive_all false",
+                         "1dfriction no", "depthoff 0"])
+        assert fv.dg2_limiter and not fv.dg2_padapt and not fv.dg2_padapt_all and fv.fric2d
+        assert acc.fric2d and not acc.depthoff
+        assert not fvdeck._asks_padaptive(fv) and not fvdeck._asks_padaptive(acc)
+        fv, acc = decks(["nolimitslopes", "padaptive", "1dfriction", "depthoff"])
+        assert not fv.dg2_limiter and fv.dg2_padapt and not fv.fric2d
+        assert not acc.fric2d and acc.depthoff and fvdeck._asks_padaptive(fv)
+        fv, acc = decks(["nolimitslopes 1", "padaptive_all 1", "depthoff yes"])
+        assert not fv.dg2_limiter and fv.dg2_padapt_all and fv.dg2_padapt and acc.depthoff
+        fv, acc = decks([])
+        assert fv.dg2_limiter and not fv.dg2_padapt and fv.fric2d and not acc.depthoff
+        assert deckio.word_on({"depthoff": True}, "depthoff")
+        assert not deckio.word_on({"depthoff": "0"}, "depthoff") and not deckio.word_on({}, "depthoff")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

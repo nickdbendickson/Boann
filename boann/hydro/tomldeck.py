@@ -417,7 +417,7 @@ def read_case(path):
             elif key in SPECIAL:
                 continue
             elif t == "solver":
-                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+                if not re.fullmatch(r"[A-Za-z0-9_]*[A-Za-z_][A-Za-z0-9_]*", k):    # 1dfriction too
                     raise TomlError("[solver] {}: not a deck word".format(k))
                 word = k.lower()
                 if word in SOLVER_BARE and not isinstance(v, bool):
@@ -500,6 +500,10 @@ def write_par(toml_path, par_path):
                 v = rel if not rel.startswith("..") else v
             except ValueError:            # another drive on Windows
                 pass
+        if v is not None and "#" in v:
+            # a .par line ends at '#': the path was cut there and the file "not found" (16.1.9)
+            raise TomlError("{}: the path {!r} has a '#', which ends a line of the .par deck this "
+                            "case runs as. Rename the folder or the file".format(toml_path, v))
         out.append(k if v is None else "{} {}".format(k, v))
     with open(par_path, "w", encoding="utf-8") as f:
         f.write("\n".join(out) + "\n")

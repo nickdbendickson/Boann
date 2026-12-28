@@ -221,3 +221,34 @@ def test_boann_return_flow_alone_is_water_the_run_held():
             assert abs(r["mass_balance"]["error_pct"]) < 1e-4, (solver, r["mass_balance"])
     finally:
         c.close()
+
+
+def test_boann_return_flow_gets_all_of_the_runs_time():
+    """16.1.9: FV1 and FV2 run the first step past a loss interval's end, and the next interval
+    starts where that step ended; the store drained for the planned interval only, so the time
+    between was dropped (return flow 2 % low at the default lossint on this slope, 41 % low at
+    lossint 5). The store drains for the time that passed: what comes back does not depend on
+    lossint, and is ACC's (whose steps end on the interval)."""
+    need_cpu_build()
+    z = _slope(ny=20, nx=30)
+    rain = ((30.0, 0.0), (30.0, 1.0), (0.0, 1.01), (0.0, 3.0))
+    d = tempfile.mkdtemp(prefix="ret_time_")
+    try:
+        back = {}
+        for name, run, extra in _engines():
+            if name not in ("acc", "fv1", "fv2"):
+                continue
+            for lossint in (60, 5):
+                st = run(_deck(os.path.join(d, "{}_{}".format(name, lossint)), z, free="E",
+                               rain=rain, sim=3 * 3600,
+                               extra=extra + ("losses scs", "cn 75", "lossint {}".format(lossint))
+                               + RET), backend="cpu")
+                back[name, lossint] = st["return_m3"]
+                tot = st["return_m3"] + st["soil_store_m3"]
+                assert abs(tot - B * st["loss_m3"]) < 1e-6 * st["loss_m3"] + 1e-6, (name, st)
+        want = back["acc", 60]
+        assert want > 400.0, back
+        for key, got in back.items():
+            assert abs(got - want) < 3e-3 * want, (key, got, want, back)
+    finally:
+        shutil.rmtree(d, True)

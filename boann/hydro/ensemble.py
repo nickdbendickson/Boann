@@ -531,8 +531,11 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         try:
             mx, xll, yll, dx = outputs.read_grid(os.path.join(folder, "results", "run.max"))
             ar = outputs.read_grid(os.path.join(folder, "results", "run.inittm"))[0]
-        except (OSError, ValueError) as e:
-            reason = "the member wrote no readable peak-depth grid ({})".format(e)
+        except (OSError, ValueError, KeyError) as e:
+            # (KeyError, 16.1.9: an empty grid file, or one with no header, has no nrows to read;
+            # it stopped the whole ensemble with a traceback after every member had run)
+            reason = "the member wrote no readable peak-depth grid ({})".format(
+                "no {} in its header".format(e) if isinstance(e, KeyError) else e)
             ext = st.get("external_unverified")
             if ext:
                 reason += "; " + ("; ".join(str(x) for x in ext)
@@ -550,6 +553,14 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
         elif grid[0] != mx.shape:
             raise EnsembleError("member {} wrote a {} grid, the first a {}".format(
                 m["name"], mx.shape, grid[0]))
+        elif (max(abs(xll - grid[1]), abs(yll - grid[2])) > 1e-6 * grid[3]
+              or abs(dx - grid[3]) > 1e-9 * grid[3]):
+            # 16.1.9: grids of one shape at another place, or of another cell size, were
+            # combined cell by cell as if they lined up
+            raise EnsembleError(
+                "member {} wrote a grid at ({:.10g}, {:.10g}) with {:.10g} m cells, the first at "
+                "({:.10g}, {:.10g}) with {:.10g} m cells: their cells do not line up".format(
+                    m["name"], xll, yll, dx, grid[1], grid[2], grid[3]))
         held_m = outputs.water_budget_m3(st)
         me = st.get("mass_error_m3")
         ext = st.get("external_unverified")
@@ -576,8 +587,12 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
             dropped.append(m["name"])
             say("  member {} dropped from the ensemble: {}".format(m["name"], reason))
             continue
+        # the maps cover the cells every member has data for (16.1.9: the first member's cells,
+        # so with unlike DEMs a later member's no-data counted as dry, or its flood was cut)
         if valid is None:
-            valid = np.isfinite(mx)
+            valid = any_valid = np.isfinite(mx)
+        else:
+            valid, any_valid = valid & np.isfinite(mx), any_valid | np.isfinite(mx)
         peaks.append(pk)
         vp = os.path.join(folder, "results", "run.maxVc")
         if os.path.isfile(vp):
@@ -588,6 +603,11 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     for w in _in_common(said):
         warned.append(w)
         say("warning: " + w)
+    if peaks and int(np.count_nonzero(any_valid & ~valid)):
+        warned.append("the members do not have data on the same cells (their DEMs differ): the "
+                      "maps leave out the {} cells that some member has no data for".format(
+                          int(np.count_nonzero(any_valid & ~valid))))
+        say("warning: " + warned[-1])
     if not peaks:
         raise EnsembleError("every member diverged (non-finite or large mass error); no maps "
                             "written. Narrow the parameter ranges or check the case")

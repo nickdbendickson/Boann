@@ -291,3 +291,35 @@ def test_boann_tracker_input_errors():
         assert trk.lines[0][0] == "road" and len(trk.lines[0][1]) == 8
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_pointfile_keeps_its_first_point():
+    """16.1.9: a first line whose coordinates did not read was taken for a header and dropped
+    without a word, so a point with a slip in it was missing from _points.csv. Only a first line
+    with no number in its last two fields is a header; a byte-order mark is not part of it."""
+    d = tempfile.mkdtemp(prefix="boann_pts_")
+    try:
+        p = os.path.join(d, "pts.csv")
+
+        def pts(text, bom=False):
+            with open(p, "w", encoding="utf-8-sig" if bom else "utf-8") as f:
+                f.write(text)
+            return tk.read_points(p)
+
+        want = [("a", 10.0, 20.0), ("b", 30.0, 40.0)]
+        assert pts("a 10 20\nb 30 40\n") == want
+        assert pts("a,10,20\nb,30,40\n", bom=True) == want
+        assert pts("name,x,y\na,10,20\nb,30,40\n") == want
+        assert pts("name,x,y\na,10,20\nb,30,40\n", bom=True) == want
+        assert pts("# gauges\n\nname x y\na 10 20\nb 30 40\n") == want
+        assert pts("10 20\n30 40\n") == [("p1", 10.0, 20.0), ("p2", 30.0, 40.0)]
+        for bad in ("a 10 2O\nb 30 40\n", "a 1O 20\nb 30 40\n", "a 10\nb 30 40\n",
+                    "name,x,y\nname,x,y\na,10,20\n", "a 10 20\nb 30 4O\n"):
+            try:
+                pts(bad)
+            except ValueError as e:
+                assert "expected name, x, y" in str(e), (bad, e)
+            else:
+                raise AssertionError("read {!r}".format(bad))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

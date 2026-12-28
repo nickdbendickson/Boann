@@ -370,3 +370,41 @@ def test_boann_external_nodata_only_is_not_flagged():
                                          "initial_volume_m3": 1.0})
     ws = " || ".join(run_json.get("warnings") or ())
     assert "non-finite" not in ws and "negative" not in ws, ws
+
+
+def test_boann_external_plugin_that_writes_nothing_still_gets_its_run_json():
+    """16.1.9: a plugin that wrote nothing, not even the results folder, ended the run with
+    'No such file or directory: ...run_run.json', and the warnings that say what is missing were
+    lost. run.json is written, with them."""
+    import shutil
+    tmp = tempfile.mkdtemp(prefix="boann_ext_nothing_")
+    try:
+        par = valley_deck(os.path.join(tmp, "case"), extra=["crs EPSG:26914"])
+        mod = types.ModuleType("boann_external_nothing_binding")
+        seen = []
+        mod.run_par = lambda par_path, **kw: seen.append(sorted(kw)) or {}
+        sys.modules[mod.__name__] = mod
+        os.environ["DAMSAFETY_EXTERNAL_SOLVER"] = mod.__name__
+        try:
+            st = cli.run(par, solver="external", backend="cpu", quiet=True,
+                         out=lambda *_a, **_k: None, products="asc")
+        finally:
+            os.environ.pop("DAMSAFETY_EXTERNAL_SOLVER", None)
+            sys.modules.pop(mod.__name__, None)
+        assert os.path.isfile(st["run_json"]), st
+        with open(st["run_json"], encoding="utf-8") as f:
+            assert json.load(f)["warnings"], st
+        # 16.1.9: --quiet with --progress still printed the 't = ... h' lines; under --quiet the
+        # solver is given no progress printer
+        sys.modules[mod.__name__] = mod
+        os.environ["DAMSAFETY_EXTERNAL_SOLVER"] = mod.__name__
+        try:
+            for quiet in (True, False):
+                cli.run(par, solver="external", backend="cpu", quiet=quiet, progress=True,
+                        out=lambda *_a, **_k: None, products="asc")
+                assert ("progress" in seen[-1]) is (not quiet), (quiet, seen[-1])
+        finally:
+            os.environ.pop("DAMSAFETY_EXTERNAL_SOLVER", None)
+            sys.modules.pop(mod.__name__, None)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
