@@ -132,7 +132,7 @@ def test_boann_free_edge_quadtree_fv1_and_subgrid_fv_hold_normal_depth():
 
 def test_boann_free_edge_fv2_lets_fast_water_out_without_a_spike():
     """Water let go down a steep slope is as deep at a FREE edge as on ground that goes on past it (Boann
-    16.1.5). FV2 raised the outflow to the normal-depth speed while the water still sped up: it carried out
+    16.1.9). FV2 raised the outflow to the normal-depth speed while the water still sped up: it carried out
     more momentum than came in, the edge cell stood still and a false spike stood behind it."""
     _need_cpu_build()
     d = tempfile.mkdtemp(prefix="fes_")

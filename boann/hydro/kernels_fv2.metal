@@ -467,7 +467,7 @@ inline float mf_free_un(float un, float und, float sgn) {
 // (u_out >= sqrt(g hi)) takes no condition from outside: the ghost copies the cell. A dry ghost,
 // or a ghost next to a dry cell, is at rest (the HLLC dry-bed solution then fills the cell).
 // At rest with the level equal to the surface the ghost equals the cell: a lake stays at rest.
-// Boann 16.1.5: water comes in no faster than the ghost's own wave speed, its speed along the edge
+// Boann 16.1.9: water comes in no faster than the ghost's own wave speed, its speed along the edge
 // counted in: a body of water held at a level feeds critical flow at most. The ghost takes the cell's
 // velocity, so where the water ran off fast inside the grid (down to an open edge near by) each step's
 // inflow was faster than the last, without end: over 8000 m of water within 1 s from a level 1 m deep
@@ -1258,7 +1258,7 @@ kernel void k_save_fv2(MF_ARGS_FV2) {
 // the edge cell, which steepened the surface into it, which raised the floor, until the edge cell
 // held a few cm moving at 20 m/s and the momentum it carried out backed the river up behind it
 // (a 200 m channel at normal depth 1.42 m stood at 2.6 m at 2 m cells, 4.6 m at 1 m).
-// Boann 16.1.5: mf_edge_face holds it at the wave speed sqrt(g h). Faster water needs no help to
+// Boann 16.1.9: mf_edge_face holds it at the wave speed sqrt(g h). Faster water needs no help to
 // leave, and lifted to the normal-depth speed while it still speeds up (a dam break down a steep
 // slope) it carried out more momentum than came in, until the edge cell stood still and a false
 // spike stood behind it. An inflow into the edge cell of a steep slope is kept by the same cap: at the
