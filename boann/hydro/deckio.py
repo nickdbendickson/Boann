@@ -318,8 +318,12 @@ def read_par(path):
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        with open(path) as f:               # not UTF-8: the computer's own code page
-            text = f.read()
+        try:
+            with open(path) as f:           # not UTF-8: the computer's own code page
+                text = f.read()
+        except UnicodeDecodeError:
+            # a UTF-8 locale cannot read a deck an editor saved with an accented path
+            text = data.decode("cp1252")
     for line in text.splitlines():
         line = line.split("#", 1)[0].strip()
         if not line:
