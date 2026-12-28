@@ -1,5 +1,6 @@
 """Readers and writers of the .par deck (with its .dem.asc / .bci / .bdy / .n / .start / .gauge
 files) and of the ESRI ASCII result grids, for every Boann solver."""
+import contextlib
 import os
 import warnings
 
@@ -42,7 +43,36 @@ def _load(what, reader, path, *args):
                           "again".format(what, os.path.basename(path), detail[:200])) from None
 
 
+_KEPT = None                        # the grids read so far, inside grids_kept
+KEPT_BYTES = 1 << 30
+
+
+@contextlib.contextmanager
+def grids_kept():
+    """Inside it _read_asc reads an unchanged file once: `boann ensemble` judges every member's deck
+    before the first run, and most of them name the same grids. At most KEPT_BYTES are held, the
+    grids used last."""
+    global _KEPT
+    was, _KEPT = _KEPT, {}
+    try:
+        yield
+    finally:
+        _KEPT = was
+
+
 def _read_asc(path, shape=None):
+    if _KEPT is None or not os.path.isfile(path):
+        return _parse_asc(path, shape)
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns, shape and tuple(shape))
+    got = _KEPT.pop(key, None) or _parse_asc(path, shape)
+    _KEPT[key] = got                                        # the newest last
+    while sum(g[0].nbytes for g in _KEPT.values()) > KEPT_BYTES:
+        del _KEPT[next(iter(_KEPT))]
+    return (got[0].copy(),) + got[1:]
+
+
+def _parse_asc(path, shape):
     hdr = {}
     with open(path) as f:
         for _ in range(6):
@@ -432,45 +462,47 @@ def read_rain(path):
     return ts, rate
 
 
+def bci_lines(path):
+    """[(line number, words)] of a .bci file's lines, blank ones left out. A byte-order mark is
+    dropped, as read_par does: it hid the first boundary line."""
+    with open(path, "rb") as f:
+        marked = f.read(3) == b"\xef\xbb\xbf"
+    with open(path, encoding="utf-8-sig" if marked else None) as f:
+        return [(n, line.split()) for n, line in enumerate(f, 1) if line.strip()]
+
+
 def read_bci(path):
-    """(point sources [(x, y, name)], free edges {'N','S','E','W'})."""
+    """(point sources [(x, y, name)], free edges {'N','S','E','W'}). A line it does not know is
+    left out: NIT refuses those first (engine_nit.check_bci)."""
     pts, free = [], set()
-    with open(path) as f:
-        for line in f:
-            p = line.split()
-            if not p:
-                continue
-            k = p[0].upper()
-            if k == "P" and len(p) >= 5 and p[3].upper() == "QVAR":
-                pts.append((float(p[1]), float(p[2]), p[4]))
-            elif k in ("N", "S", "E", "W") and len(p) >= 4 and p[3].upper() == "FREE":
-                free.add(k)
+    for _n, p in bci_lines(path):
+        k = p[0].upper()
+        if k == "P" and len(p) >= 5 and p[3].upper() == "QVAR":
+            pts.append((float(p[1]), float(p[2]), p[4]))
+        elif k in ("N", "S", "E", "W") and len(p) >= 4 and p[3].upper() == "FREE":
+            free.add(k)
     return pts, free
 
 
 def read_bci_levels(path):
     """The water-level (stage) lines of a .bci file, which read_bci leaves out (Boann 6.8.0):
     [(side, a, b, kind, payload)] in file order, side in N/S/E/W, (a, b) the coordinate range the
-    line covers (x for N/S, y for E/W, as the .bci format defines it), kind FREE / HFIX /
+    line covers (x for N/S, y for E/W, as the .bci format defines it), kind FREE / CLOSED / HFIX /
     HVAR, and payload the level (HFIX, m in the DEM's datum), the series name (HVAR) or None
-    (FREE). FREE lines are listed too, so a later FREE line can take a cell back from an earlier
+    (FREE, CLOSED). These two are listed too, so a later one can take a cell back from an earlier
     stage line (the last line that covers a cell wins). A point line
     ("P x y HFIX" / "P x y HVAR") is returned as side "P" with (x, y) in (a, b)."""
     out = []
-    with open(path) as f:
-        for line in f:
-            p = line.split()
-            if not p:
-                continue
-            k = p[0].upper()
-            if k in ("N", "S", "E", "W", "P") and len(p) >= 4:
-                kind = p[3].upper()
-                if kind == "FREE":
-                    out.append((k, float(p[1]), float(p[2]), kind, None))
-                elif kind == "HFIX" and len(p) >= 5:
-                    out.append((k, float(p[1]), float(p[2]), kind, float(p[4])))
-                elif kind == "HVAR" and len(p) >= 5:
-                    out.append((k, float(p[1]), float(p[2]), kind, p[4]))
+    for _n, p in bci_lines(path):
+        k = p[0].upper()
+        if k in ("N", "S", "E", "W", "P") and len(p) >= 4:
+            kind = p[3].upper()
+            if kind in ("FREE", "CLOSED"):
+                out.append((k, float(p[1]), float(p[2]), kind, None))
+            elif kind == "HFIX" and len(p) >= 5:
+                out.append((k, float(p[1]), float(p[2]), kind, float(p[4])))
+            elif kind == "HVAR" and len(p) >= 5:
+                out.append((k, float(p[1]), float(p[2]), kind, p[4]))
     return out
 
 

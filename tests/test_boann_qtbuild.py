@@ -4,9 +4,13 @@
 the box dilation and the polygon fill agree with brute force; each refinement rule refines what
 it says (main channel by flow accumulation, inflow points within their radius, area polygons to
 their cell_m, the cells along a breakline) and leaves a flat floodplain coarse; the block map is
-written as .asc / .tif / .geojson and read back gives the same tiles; the [mesh] table writes the
+written as .asc / .tif / .geojson, never over a file the deck names, and read back gives the same
+tiles, whatever the cell size; the [mesh] table writes the
 qt_* words, runs the quadtree FV1 and refuses what it cannot run; `boann mesh` builds and writes
 the block map without running."""
+import contextlib
+import hashlib
+import io
 import json
 import os
 import shutil
@@ -132,7 +136,7 @@ def test_boann_qtbuild_block_map_round_trip():
             raise AssertionError("geojson levels")
         d2 = _deck_obj(z, par={"qt_levels": paths[0]})
         _t, lv2, notes = qtbuild.levels_for_deck(d2)
-        if not np.array_equal(lv, lv2) or "block_map" not in notes:
+        if not np.array_equal(lv, lv2) or notes.get("qt_levels") != "blocks.asc":
             raise AssertionError("the block map did not read back")
     finally:
         shutil.rmtree(d0, ignore_errors=True)
@@ -158,6 +162,202 @@ def test_boann_qtbuild_block_map_keeps_the_inflow_cell_fine():
                 lv2[70 // tile, 90 // tile]))
         if lv2[0, 0] != lv[0, 0] or lv2[0, 0] == 0:
             raise AssertionError("a far tile changed: {} -> {}".format(lv[0, 0], lv2[0, 0]))
+    finally:
+        shutil.rmtree(d0, ignore_errors=True)
+
+
+def test_boann_qtbuild_run_on_a_given_block_map():
+    """`boann mesh`, then `boann run` on the block map it wrote, edited (levels = ...), with both
+    quadtree solvers: the run finishes and run.json is written. It stopped after its last step
+    with a TypeError, before the products and run.json: the map's own name came under the
+    block_map of the files the run writes (review #78). block_map in the stats stays the list of
+    files written; qt_levels names the map given."""
+    _need_cpu_build()
+    for solver in ("fvq", "accq"):
+        d = tempfile.mkdtemp(prefix="qtlv_")
+        try:
+            acc = "acc" if solver == "accq" else None
+            p = _toml_case(d, ['kind = "quadtree"', 'coarsest = 20.0', 'tol = 0.3',
+                               'block_map = "mine"'], acc)
+            if cli.main(["boann", "mesh", p]) != 0:
+                raise AssertionError("boann mesh failed")
+            mine = os.path.join(d, "mine.asc")
+            with open(mine) as f:
+                head, rows = [f.readline() for _ in range(6)], np.loadtxt(f, ndmin=2)
+            if rows[1, -1] <= 5.0:
+                raise AssertionError("the far tile is not coarse: {}".format(rows))
+            rows[1, -1] = 5.0                              # the edit: a fine tile far downstream
+            with open(mine, "w") as f:
+                f.writelines(head + [" ".join("{:g}".format(v) for v in r) + "\n" for r in rows])
+            p = _toml_case(d, ['kind = "quadtree"', 'coarsest = 20.0', 'levels = "mine.asc"',
+                               'block_map = "results/blocks"'], acc)
+            sj = os.path.join(d, "stats.json")
+            if cli.main(["boann", "run", p, "--quiet", "--backend", "cpu",
+                         "--stats-json", sj]) != 0:
+                raise AssertionError("{}: boann run failed".format(solver))
+            res = os.path.join(d, "results")
+            runs = [n for n in os.listdir(res) if n.endswith("_run.json")]
+            if len(runs) != 1:
+                raise AssertionError("{}: run.json is not there: {}".format(solver, runs))
+            with open(os.path.join(res, runs[0])) as f:
+                run = json.load(f)
+            with open(sj) as f:
+                qt = json.load(f)["quadtree"]
+            if run["solver"] != solver or run["steps"] < 1 or \
+                    "mine.asc" not in [os.path.basename(e["path"]) for e in run["inputs"]]:
+                raise AssertionError("{}: run.json: {}".format(solver, run))
+            if [os.path.basename(q) for q in qt["block_map"]] != [
+                    "blocks.asc", "blocks.tif", "blocks.geojson"] or qt["qt_levels"] != "mine.asc":
+                raise AssertionError("{}: {}".format(solver, qt))
+            with open(os.path.join(res, "blocks.asc")) as f:
+                ran = np.loadtxt(f, skiprows=6, ndmin=2)
+            if ran[1, -1] != 5.0 or ran.max() <= 5.0 or len(qt["cells_by_size"]) < 2:
+                raise AssertionError("{}: the run is not on the map given: {}".format(solver, ran))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_qtbuild_block_map_reads_back_at_any_cell_size():
+    """The levels of a block map come back from its own file on cells that are no round number, and
+    from one written with 3 decimals, as all were up to 16.1.0, also under a qt_coarsest typed
+    that way. 13.333 on 10/3 m cells was read as the level below 13.3333: finer cells
+    than asked for, silently. A round cell size is still written with 3 decimals."""
+    d0 = tempfile.mkdtemp(prefix="qtdx_")
+    try:
+        lv = np.array([[0, 1, 2, 3], [3, 2, 1, 0]])
+        z = np.zeros((32, 64))
+        for dx in (0.9144, 10 / 3, 2 / 3, 9.2592593, 0.3048006, 0.0125, 1.0, 2.0, 3.048, 5.0, 30.922):
+            d = _deck_obj(z, dx=dx)
+            p = qtbuild.write_block_map(os.path.join(d0, "b"), lv, d, 16)[0]
+            got = qtbuild.read_levels(p, d, 16, 3)
+            if not np.array_equal(got, lv):
+                raise AssertionError("dx {}: {} read back as {}".format(dx, lv[0], got[0]))
+            if dx == 5.0:
+                with open(p) as f:
+                    if f.read().splitlines()[6] != "5.000 10.000 20.000 40.000":
+                        raise AssertionError("the 5 m map is not written as it was")
+            if dx > 0.1:
+                np.savetxt(p, dx * 2.0 ** lv, fmt="%.3f", comments="", header=(
+                    "ncols 4\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999"))
+                got = qtbuild.read_levels(p, d, 16, 3)
+                if not np.array_equal(got, lv):
+                    raise AssertionError("dx {}, 3 decimals: {}".format(dx, got[0]))
+                for k in (1, 2, 3):
+                    o = qtbuild.options(_deck_obj(z, dx=dx, par={
+                        "qt_coarsest": "{:.3f}".format(dx * 2 ** k), "qt_levels": p}))
+                    if o["kmax"] != k:
+                        raise AssertionError("dx {}: coarsest {:.3f} gives level {}".format(
+                            dx, dx * 2 ** k, o["kmax"]))
+        if [qtbuild.level_of(c, 5.0, 3) for c in (5, 9.99, 10, 19.9, 39.9, 40, 100)] != \
+                [0, 0, 1, 1, 2, 3, 3]:
+            raise AssertionError("a size between two levels takes the finer")
+    finally:
+        shutil.rmtree(d0, ignore_errors=True)
+
+
+def test_boann_qtbuild_flags_off_words():
+    """qt_channels and qt_dryskip are off for the words a NIT flag is: 0.0 (what a TOML case's 0
+    was written as up to 16.1.0), no, off, False. 0.0 turned the channel rule on and left the
+    dry-tile skip on."""
+    _need_cpu_build()
+    from boann.hydro import engine_accq
+    from boann.hydro import engine_fvq
+    z = np.zeros((32, 32))
+    for w in ("0", "0.0", "no", "off", "False", "false"):
+        if qtbuild.options(_deck_obj(z, par={"qt_channels": w}))["channels"]:
+            raise AssertionError("qt_channels {} is on".format(w))
+    for w in (True, "1", "yes"):
+        if not qtbuild.options(_deck_obj(z, par={"qt_channels": w}))["channels"]:
+            raise AssertionError("qt_channels {} is off".format(w))
+    if qtbuild.options(_deck_obj(z))["channels"]:
+        raise AssertionError("qt_channels is on without the word")
+    for name, eng in (("fvq", engine_fvq), ("accq", engine_accq)):
+        seen = []
+        was = eng.Engine._skip_setup
+
+        def setup(self, *a, **k):
+            was(self, *a, **k)
+            seen.append(int(self.p.skip))
+        d = tempfile.mkdtemp(prefix="qtoff_")
+        eng.Engine._skip_setup = setup
+        try:
+            p = os.path.join(d, "case.par")
+            cli.main(["boann", "convert", _toml_case(d, ['kind = "quadtree"']), "-o", p])
+            with open(p) as f:
+                text = f.read().replace("300.0", "5.0")
+            for w in ("", "qt_dryskip 1\n", "qt_dryskip 0\n", "qt_dryskip 0.0\n"):
+                with open(p, "w") as f:
+                    f.write(text + w)
+                if cli.main(["boann", "run", p, "--solver", name, "--quiet", "--backend",
+                             "cpu"]) != 0:
+                    raise AssertionError("{} {!r}: the run failed".format(name, w))
+        finally:
+            eng.Engine._skip_setup = was
+            shutil.rmtree(d, ignore_errors=True)
+        if seen != [1, 1, 0, 0]:
+            raise AssertionError("{}: dry-tile skip for none, 1, 0, 0.0: {}".format(name, seen))
+
+
+def test_boann_qtbuild_block_map_never_over_the_decks_own_file():
+    """An edited block map given back under the name the run writes its own to (by default
+    <resroot>_blocks, or block_map): the file stays as the user left it, run.json holds its hash,
+    and the run's map goes to STEM_run, which the log says; `boann mesh` does the same, and a
+    qt_areas file is as safe. The run wrote over the edit without a word (review #78)."""
+    _need_cpu_build()
+    for solver, stem in (("fvq", "results/blocks"), ("accq", None)):
+        d = tempfile.mkdtemp(prefix="qtown_")
+        try:
+            acc = "acc" if solver == "accq" else None
+            name = os.path.basename(stem) if stem else "run_blocks"
+            mesh = ['kind = "quadtree"', 'coarsest = 20.0', 'tol = 0.3'] + (
+                ['block_map = "{}"'.format(stem)] if stem else [])
+            if cli.main(["boann", "mesh", _toml_case(d, mesh, acc)]) != 0:
+                raise AssertionError("boann mesh failed")
+            mine = os.path.join(d, "results", name + ".asc")
+            with open(mine) as f:
+                head, rows = [f.readline() for _ in range(6)], np.loadtxt(f, ndmin=2)
+            rows[:] = 20.0                    # the edit; the run makes tiles by the start water fine
+            with open(mine, "w") as f:
+                f.writelines(head + [" ".join("{:g}".format(v) for v in r) + "\n" for r in rows])
+            with open(mine, "rb") as f:
+                edited = f.read()
+            p = _toml_case(d, mesh + ['levels = "results/{}.asc"'.format(name)], acc)
+            for cmd in (["mesh", p], ["run", p, "--backend", "cpu"], ["run", p, "--backend", "cpu"]):
+                said = io.StringIO()
+                with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                    code = cli.main(["boann"] + cmd)
+                if code != 0:
+                    raise AssertionError("{} {} failed: {}".format(solver, cmd[0], said.getvalue()))
+                with open(mine, "rb") as f:
+                    if f.read() != edited:
+                        raise AssertionError("{}: boann {} wrote over the block map given".format(
+                            solver, cmd[0]))
+                if name + "_run.asc" not in said.getvalue() or "qt_levels" not in said.getvalue():
+                    raise AssertionError("{} {}: not said: {}".format(solver, cmd[0], said.getvalue()))
+            with open(os.path.join(d, "results", name + "_run.asc")) as f:
+                ran = np.loadtxt(f, skiprows=6, ndmin=2)
+            if ran.min() != 5.0 or ran.max() != 20.0:
+                raise AssertionError("{}: the run's own map: {}".format(solver, ran))
+            for n in os.listdir(os.path.join(d, "results")):
+                if n.endswith("_run.json"):
+                    with open(os.path.join(d, "results", n)) as f:
+                        run = json.load(f)
+            got = [e["sha256"] for e in run["inputs"] if e["key"] == "qt_levels"]
+            if got != [hashlib.sha256(edited).hexdigest()]:
+                raise AssertionError("{}: run.json's hash of the map: {}".format(solver, got))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    # the .geojson beside it given back as areas; a name that is nobody's input stays
+    d0 = tempfile.mkdtemp(prefix="qtownb_")
+    try:
+        stem = os.path.join(d0, "towns")
+        with open(stem + ".geojson", "w") as f:
+            f.write("{}")
+        for areas, want in ((stem + ".geojson", stem + "_run"), (stem + "2.geojson", stem)):
+            got = qtbuild.blockmap_stem(_deck_obj(_plain(), par={"qt_blockmap": stem,
+                                                                 "qt_areas": areas}))
+            if got != want:
+                raise AssertionError("areas {}: {}".format(areas, got))
     finally:
         shutil.rmtree(d0, ignore_errors=True)
 

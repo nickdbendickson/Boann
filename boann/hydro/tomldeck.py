@@ -61,8 +61,9 @@ writes that .par so it can be read or kept.
     name = "acc"                 # acc, fv, fv2, fv2h, dg2, subfv, nit (the command line's --solver wins)
     nolimitslopes = true         # any other key is a .par word: true writes the bare word,
     facerule = "slope"           # a value writes "word value", and false leaves the word out,
-    nitcrests = false            # or writes "word 0" for a word read by its value (nitcrests,
-                                 # nitfloor, runon ...), so that one on by default goes off
+    nitcrests = false            # or turns off what is on without it: "word 0" for a word read by its
+                                 # value (nitcrests, nitfloor, runon, culvert_relax ...), nolimitslopes
+                                 # for limitslopes = false (or 0), "outputs none" for outputs = false
     ndepth = "0.2 0.06 2.0 0.025"  # one depth-varying n curve everywhere (ACC, FV1, DG2; 14.6.0)
     visc = "wu"                  # DG2 Wu eddy viscosity ("wu C3D C2D"; 14.6.0)
 
@@ -103,7 +104,7 @@ writes that .par so it can be read or kept.
     point_radius = 300.0         # m around inflow points (qt_point_radius)
     refine_areas = "towns.geojson"   # polygons, optional cell_m property (qt_areas)
     block_map = "results/blocks"     # where the block map goes (qt_blockmap: .asc/.tif/.geojson)
-    levels = "results/blocks.asc"    # run on an edited block map (qt_levels)
+    levels = "edited_blocks.asc"     # run on an edited copy of a block map (qt_levels)
 
     [terrain]                    # conditioning: not run by `boann run` yet (refused, not ignored)
 
@@ -115,6 +116,8 @@ defaults to 0.05 here too.
 import math
 import os
 import re
+
+from .deckio import word_off
 
 TABLES = ("domain", "time", "sources", "output", "solver", "losses", "mesh", "terrain")
 
@@ -169,6 +172,9 @@ nitcoarse nitcrests nitfloor nitsinuosity nitsubn qt_channels qt_dryskip runon""
 # [solver] words that are on by standing in the deck, whatever follows them: 0 leaves them out
 SOLVER_BARE = frozenset("""
 1dfriction advection depthoff nolimitslopes padaptive padaptive_all sourcecfl upwind""".split())
+# [solver] words that act without standing in the deck and are not among those: the line for false
+SOLVER_FALSE = {"limitslopes": ("nolimitslopes", None), "culvert_relax": ("culvert_relax", "0"),
+                "culvert_sense": ("culvert_sense", "0"), "outputs": ("outputs", "none")}
 KEPT = {("domain", "crs"), ("domain", "dx_fine"), ("output", "arrival_depths"),
         ("output", "outputs"), ("output", "extent_depths"), ("output", "arrival_bands")}
 SPECIAL = {("domain", "dem_fine"), ("domain", "r"), ("solver", "name"), ("solver", "backend"),
@@ -322,6 +328,9 @@ def _num(v, what):
 
 
 def _fmt(v):
+    """A number as deck text. An integer stays one: 0 written 0.0 is no "off" to a flag."""
+    if isinstance(v, int):
+        return str(v)
     return repr(float(v)) if not float(v).is_integer() else "{:.1f}".format(float(v))
 
 
@@ -381,7 +390,8 @@ def read_case(path):
                     continue
                 lines.append((PATHS[key], p(v)))
             elif key in NUMBERS:
-                lines.append((NUMBERS[key], _fmt(_num(v, "[{}] {}".format(t, k)))))
+                _num(v, "[{}] {}".format(t, k))
+                lines.append((NUMBERS[key], _fmt(v)))
             elif key in WORDS:
                 if not isinstance(v, str) or not v or _breaks_a_line(v):
                     raise TomlError("[{}] {} must be a plain name".format(t, k))
@@ -432,6 +442,10 @@ def read_case(path):
                         lines.append((k, None))
                     elif word in SOLVER_SWITCHES:
                         lines.append((k, "0"))
+                    elif word in SOLVER_FALSE:
+                        lines.append(SOLVER_FALSE[word])
+                elif word == "limitslopes" and word_off(v):
+                    lines.append(SOLVER_FALSE[word])
                 elif isinstance(v, int):
                     # a whole number as it was typed: 0 was written '0.0', which the on/off words
                     # took for on, and subgrid = 4 as '4.0' stopped sub-grid FV (16.1.6)

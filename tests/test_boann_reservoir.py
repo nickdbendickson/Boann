@@ -390,10 +390,13 @@ def test_boann_reservoir_empty_pool_lets_out_no_more_than_it_holds():
     r = _res(spillway=[[99.0, 4.0], [108.0, 40.0]], breach={"start_h": 1e6})
     tab = r.route(day)
     assert abs(_let_out(tab) - 8.0e5) < 1e-3 * 8.0e5 and tab["spillway_m3s"][-1] == 0.0, tab
-    assert not r.warnings
+    assert len(r.warnings) == 1 and "the spillway still flows there" in r.warnings[0], r.warnings
     # a table that reaches the breach bottom is not warned about
-    assert not _res(area=[[302.0, 40000.0]] + table, start_level=309.0, crest=308.8,
-                    breach={"bottom": 302.0}).warnings
+    r = _res(area=[[302.0, 40000.0]] + table, start_level=309.0, crest=308.8,
+             breach={"bottom": 302.0})
+    assert not r.warnings                       # nor is a pool that has not been routed yet
+    r.route(day)
+    assert not r.warnings, r.warnings
 
 
 def test_boann_reservoir_run_is_told_when_the_breach_reaches_below_the_table():
@@ -409,7 +412,7 @@ def test_boann_reservoir_run_is_told_when_the_breach_reaches_below_the_table():
         assert len(st["reservoir_warnings"]) == 1
         with open(os.path.join(os.path.dirname(case), "results", "run_run.json")) as f:
             warned = json.load(f)["warnings"]
-        assert any("breach bottom (298 m)" in w and "(300 m)" in w for w in warned), warned
+        assert any("breach (bottom 298 m)" in w and "level 300 m" in w for w in warned), warned
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

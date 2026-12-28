@@ -16,7 +16,7 @@ water-level ghost cell (Boann 9 spec edge table, Toro 2001; Boann 8.5.0) and the
 - FV1 and DG2 take in no more than critical flow through a level along the side of a slope that drains
   out of an open edge, and stay shallow there (Boann 16.1.7);
 - a level that rises above the conjugate depth of a supercritical outflow comes in against it, and one
-  that stays below leaves the outflow alone (Boann 16.2.2);
+  that stays below leaves the outflow alone (Boann 17.0.1);
 - sub-grid FV refuses a deck with a water level instead of running the edge as a wall.
 
 A deck without a water-level line is unchanged bit for bit (no buffer, Params word or kernel branch

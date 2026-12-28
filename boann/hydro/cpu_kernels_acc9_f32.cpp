@@ -79,6 +79,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         if (p.ndep != 0u) a9_dispatch<k_ndep>(b, p, p.wc, p.wr);   // Boann 14.6.0 (_plan)
         a9_dispatch_run<k_faces>(b, p, p.wc + 1, p.wr + 1);
         a9_dispatch_run<k_scale>(b, p, p.wc, p.wr);
+        if (p.n_culv != 0u) a9_dispatch<k_draw>(b, p, 1, 1);
         a9_dispatch_run<k_update>(b, p, p.wc, p.wr);
         a9_dispatch_run<k_obs>(b, p, p.wc, p.wr);
     }

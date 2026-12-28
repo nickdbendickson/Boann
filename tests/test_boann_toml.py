@@ -194,7 +194,7 @@ def test_boann_toml_output_keys_reach_the_deck():
         lines, _n, _b, notes = tomldeck.read_case(toml)
         d = dict(lines)
         assert not any("not used" in n for n in notes), notes
-        assert d["outputs"] == "all" and d["extent_depths"] == "0.1 1.0", d
+        assert d["outputs"] == "all" and d["extent_depths"] == "0.1 1", d
         assert d["arrival_depths"] == "0.01 0.5" and float(d["sampleint"]) == 30.0, d
         assert float(d["ncint"]) == 300.0 and float(d["restartint"]) == 600.0, d
         for k, name in (("crs", "zone.prj"), ("pointfile", "pts.csv"),

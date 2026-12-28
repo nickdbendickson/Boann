@@ -65,6 +65,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         aq_dispatch<k_faces>(b, p, gw, hf);
         aq_dispatch<k_scale>(b, p, gw, hc);
         aq_dispatch<k_fscale>(b, p, gw, hf);
+        if (p.n_culv != 0u) aq_dispatch<k_draw>(b, p, 1, 1);
         aq_dispatch<k_cont>(b, p, gw, hc);
         aq_dispatch<k_obs>(b, p, gw, hc);
     }

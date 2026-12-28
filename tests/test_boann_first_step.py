@@ -230,6 +230,55 @@ def test_boann_first_step_at_a_steep_open_edge_metal():
     _check_edge("metal")
 
 
+def _check_far_free_cells(backend, precision):
+    """3 m3/s into an edge cell of a 10 % slope that is a wall, or at a level: three FREE cells of the
+    same side on a dry terrace 20 m up are not its way out. Until 17.0.0 FV1 sized its steps by
+    their outflow speed: 3 times the steps, 8 on a steeper slope, and another result."""
+    z = np.tile(100.0 - 0.5 * (np.arange(30) + 0.5), (40, 1))
+    z[:18] += 20.0                                    # the terrace, then a levee either side
+    z[18:22] += 3.0
+    z[37:] += 3.0
+    old = os.environ.get("DAMSAFETY_MF_PRECISION")
+    os.environ["DAMSAFETY_MF_PRECISION"] = precision
+    root = tempfile.mkdtemp(prefix="boann_first_step_")
+    try:
+        for solver, kind in (("fv1", "wall"), ("fv1", "level"), ("fvq", "wall")):
+            got = []
+            for far in ("", "E 175 190 FREE\n"):       # rows 2 to 4
+                par = _point_deck(os.path.join(root, solver + kind + (far and "far")), 10.0, z, 5.0,
+                                  (30, 29), ((0, 3.0), (1000, 3.0)), 200.0)
+                with open(os.path.join(os.path.dirname(par), "run.bci"), "r+") as f:
+                    lines = f.readlines()
+                    f.seek(0)
+                    f.truncate()
+                    f.write(lines[0] + far + ("E 25 70 HFIX 86.5\n" if kind == "level" else ""))
+                s = _run(solver, par, backend)
+                got.append((s["steps"], grid(os.path.dirname(par), "max")))
+            (n0, h0), (n1, h1) = got
+            assert n0 == n1, "{} {} {}: {} steps, {} with FREE cells far off".format(
+                solver, kind, precision, n0, n1)
+            assert np.array_equal(h0, h1), (solver, kind, precision, np.abs(h0 - h1).max())
+    finally:
+        shutil.rmtree(root, True)
+        if old is None:
+            del os.environ["DAMSAFETY_MF_PRECISION"]
+        else:
+            os.environ["DAMSAFETY_MF_PRECISION"] = old
+
+
+def test_boann_first_step_counts_an_open_edge_only_in_its_own_cells():
+    need_cpu_build()
+    for precision in ("single", "double"):
+        _check_far_free_cells("cpu", precision)
+
+
+def test_boann_first_step_counts_an_open_edge_only_in_its_own_cells_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL device here ({})".format(why))
+    _check_far_free_cells("opencl", "single")
+
+
 def test_boann_first_step_in_double():
     """The rule holds in double too (Boann 16.1.0), whose kernels are made from the float ones."""
     need_cpu_build()

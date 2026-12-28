@@ -167,16 +167,24 @@ class Model:
             d = d * gate_weight(np.abs(zL - zR) / self.t.dx, *self.gate)
         return d
 
-    def _floor(self, d, eL, eR, VL, VR, sill, top):
+    def _floor(self, d, eL, eR, hL, hR, sill, top):
         """With the depth floor on (nitfloor 1, 13.2.0): the drop held so the face's depth over its
         mean sill stays at least the upstream (higher-surface, L on a tie) cell's mean depth
-        V / dx^2 (kernels_nit.metal nit_face_level). Off: d unchanged."""
+        V / dx^2 (kernels_nit.metal nit_face_level). Both means leave out what lies outside the grid
+        (Tables.wall). Off: d unchanged."""
         if not self.floor:
             return d
-        sm = np.cumsum(sill, axis=-1)[..., -1] / sill.shape[-1]
-        hu = np.where(eL >= eR, VL, VR) / (self.t.dx * self.t.dx)
+        up = sill < self.t.wall
+        sm = np.cumsum(np.where(up, sill, 0.0), axis=-1)[..., -1] / np.maximum(up.sum(axis=-1), 1)
+        hu = np.where(eL >= eR, hL, hR)
         dm = np.maximum(top - (sm + hu), 0.0)
         return np.where((d > 0.0) & (d > dm), dm, d)
+
+    def _mean_depth(self):
+        """Each cell's water over its plan area inside the grid."""
+        t = self.t
+        n = np.maximum((t.s < t.wall).sum(axis=-1), 1)
+        return self.V / (t.dx * t.dx * (n / t.m))
 
     def _inner_x(self, eta):
         """(face (A, h, K), wet top level max(eL, eR)) on the inner x faces 1..nx-1."""
@@ -184,7 +192,8 @@ class Model:
         eL, eR = eta[:, :-1], eta[:, 1:]
         top = np.maximum(eL, eR)
         drop = self._drop(eL, eR, t.zmean[:, :-1], t.zmean[:, 1:])
-        ef = top - self._floor(drop, eL, eR, self.V[:, :-1], self.V[:, 1:], t.sx[:, 1:-1, :], top)
+        hc = self._mean_depth() if self.floor else self.V
+        ef = top - self._floor(drop, eL, eR, hc[:, :-1], hc[:, 1:], t.sx[:, 1:-1, :], top)
         return self._face(ef, t.sx[:, 1:-1, :], None if t.cx is None else t.cx[:, 1:-1, :]), top
 
     def _inner_y(self, eta):
@@ -192,7 +201,8 @@ class Model:
         eL, eR = eta[:-1, :], eta[1:, :]
         top = np.maximum(eL, eR)
         drop = self._drop(eL, eR, t.zmean[:-1, :], t.zmean[1:, :])
-        ef = top - self._floor(drop, eL, eR, self.V[:-1, :], self.V[1:, :], t.sy[1:-1, :, :], top)
+        hc = self._mean_depth() if self.floor else self.V
+        ef = top - self._floor(drop, eL, eR, hc[:-1, :], hc[1:, :], t.sy[1:-1, :, :], top)
         return self._face(ef, t.sy[1:-1, :, :], None if t.cy is None else t.cy[1:-1, :, :]), top
 
     def _face(self, ef, sill, lad):
@@ -404,7 +414,7 @@ class Model:
         for k, (j, i, kind, si, _v) in enumerate(self.points):
             if kind == "QVAR":
                 src[j, i] += max(samp[si], 0.0) * dx * dt
-        avail = avail + src + np.where(ok, rain_rate * dt * dx * dx, 0.0)
+        avail = avail + src + np.where(ok, rain_rate * dt * dx * dx * t.share, 0.0)
         out = (np.maximum(qx[:, 1:], 0.0) + np.maximum(-qx[:, :-1], 0.0)
                + np.maximum(qy[1:, :], 0.0) + np.maximum(-qy[:-1, :], 0.0)) * dt * dx
         lim = np.ones((ny, nx))
@@ -438,9 +448,9 @@ class Model:
                 add = -V[j, i] if V[j, i] > 0.0 else 0.0
             V[j, i] += add
             self.vol_in += add
-        # 8. rainfall
+        # 8. rainfall, on the cell's ground inside the grid
         if rain_rate > 0.0:
-            r = np.where(ok, rain_rate * dt * dx * dx, 0.0)
+            r = np.where(ok, rain_rate * dt * dx * dx * t.share, 0.0)
             V = V + r
             self.vol_rain += float(r.sum())
             self.vol_in += float(r.sum())

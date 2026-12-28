@@ -31,7 +31,9 @@ COPIED = ("a9_max", "a9_min", "a9_inv73", "a9_series", "a9_crest_cap", "a9_stepp
           "a9_end", "a9_speed", "a9_theta", "a9_limit", "a9_step", "a9_keep",
           "a9_add", "a9_hat", "a9_level",
           # Boann 12.4.0: culvert links and bridges
-          "a9_ctab", "a9_patch_eta", "a9_patch_water", "a9_culverts", "a9_bface", "a9_bridge")
+          "a9_ctab", "a9_patch_eta", "a9_patch_water", "a9_share_off", "a9_shared",
+          "a9_share_ask", "a9_share_was_cut", "a9_share_lacks", "a9_share_short", "a9_share",
+          "a9_share_book", "a9_room", "a9_culverts", "a9_bface", "a9_bridge")
 COPIED_BLOCKS = (("#ifndef MF_CPU", "#define A9_ROWS 1"),
                  ("// edge kinds (spec: Edge kinds)", "#define A9_RW 8 "),
                  ("#define A9_CREST_C", "#define A9_CREST_M"),
