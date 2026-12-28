@@ -227,7 +227,7 @@ and the stop names the word it takes it for: `rainfal` or `rain_fall` for `rainf
 `nfp`, `simtime`, `start`) and TOML names such as `rain` and `roughness`. So does a word
 standing alone without the value it needs: every input file, and every number but the few whose
 default is then used, which is said in a warning (`crs`, the units, the `culvert_` options,
-`bridge_rules`, `outputs`, `lossint`, `restartint` and the lists of map depths). Flags such as `padaptive` and `runon` stand alone as before. Before 14.16.0 most such lines did nothing, in silence. Any other word that no Boann
+`bridge_rules`, `outputs`, `lossint`, `restartint` and the lists of map depths). Flags such as `padaptive` and `runon` stand alone as before; one given `0`, `no`, `false` or `off` is off (Boann 16.2.1: `nolimitslopes 0` was read as the bare word and ran DG2 without its limiter). A `.par` is read as UTF-8, and in the computer's own code page where it is not UTF-8 (16.2.1; before, the code page only, so on Windows a TOML case or an ensemble in a folder with an accented letter stopped with "No such file"). Before 14.16.0 most such lines did nothing, in silence. Any other word that no Boann
 solver reads is named in `run.json`'s `warnings` and on the console, and the run goes on: words of
 other programs that can change the water (sub-grid channels, weirs, infiltration), words Boann does
 not know, a line commented out with a mark other than `#`, and `fv1`, `fv2` or `dg2` in a deck run
@@ -325,7 +325,7 @@ The quadtree engines (`accq`, `fvq`) and the sub-grid FV do not sample.
 |---|---|
 | `<resroot>_arrival_<d>m.tif`, `_duration_<d>m.tif`, `_recession_<d>m.tif` | For each depth d of `arrival_depths` (default 0.001 0.3 0.6 m): first time at or over d, time spent at or over d (trapezoid between samples), and the time it fell back under d for the last time (NODATA while still over at the end); hours. |
 | `<resroot>_results.nc` | With `nc`: depth, water surface, east and north velocity every `ncint` s (default `saveint`, else about 96 frames), plus the peak grids; CF-1.8. |
-| `<resroot>_points.csv` | `pointfile` (`name, x, y` per line): depth, water surface, u, v and speed at each point's cell. At a cell an in-terrain breach has cut, the water surface here and in the NetCDF frames stands on the bed as cut at that time (Boann 16.1.6; before, on the bed the run began with, so too high by the depth cut). |
+| `<resroot>_points.csv` | `pointfile` (`name, x, y` per line; a first line with no number in its last two fields is a header): depth, water surface, u, v and speed at each point's cell. At a cell an in-terrain breach has cut, the water surface here and in the NetCDF frames stands on the bed as cut at that time (Boann 16.1.6; before, on the bed the run began with, so too high by the depth cut). |
 | `<resroot>_flowlines.csv` | `flowlines` (GeoJSON LineStrings with a `name`, or text lines `name x1 y1 x2 y2 ...`): discharge across each line, positive from its left to its right as drawn. The line is snapped to cell edges and sums the engine's own face fluxes, so it books the water the engine moves (on the test valley it matches the engine's section gauge within 0.2 %). NIT's lines follow its coarse cells. |
 
 Velocity is the cell's discharge over its depth (none under 1 cm); NIT's is the coarse cell's,
@@ -373,7 +373,10 @@ The engine's own grids, `<resroot>.max` and `<resroot>.inittm` among them, are a
 combination (or the rows of `--members members.csv`), each member in `<out>/<name>/` with its own
 case file. `nscale` multiplies every Manning n (fpfric, the manningfile grid, and the n of `ndepth` and the
 ndepthfile table), `qscale` every
-QVAR inflow series; any other key replaces that case key. The case's input files are
+QVAR inflow series; any other key replaces that case key. Members' grids must line up (same
+shape, corner and cell size), and the maps cover the cells every member has data for (Boann
+16.2.1; before, grids were compared by shape only and the first member's no-data cells were
+used for all). The case's input files are
 read as the case names them. A file a member's own value names is read from the member's folder
 `<out>/<name>/` when you put it there, else from the case's folder (a TOML case's is the folder of the
 `.toml`). When both folders hold one of that name and they differ, or a file they name in turn does (a
@@ -947,7 +950,10 @@ soaks in never comes back; 13.3.0 adds these, each off unless asked:
   missing return flow: the soil's recovery barely moved the second peak. With return flow each
   cell puts the share B of what soaks in into a store S and lets it back onto its own surface as
   a linear reservoir (outflow S / K, solved exactly per `lossint`: S (1 - exp(-dt / K)) comes back
-  each interval); 1 - B goes deep. A lumped stand-in for interflow, not a groundwater model: the
+  each interval); 1 - B goes deep. FV1, FV2, fv2h and the quadtree FV1 run the first step past each
+  interval's end, and count that time too (Boann 16.2.1; before, the time between was dropped
+  from run-on, return flow and recovery: 2 % low return flow at the default `lossint` on a test
+  slope, 41 % low at `lossint 5`). A lumped stand-in for interflow, not a groundwater model: the
   water comes back on the cell that took it, and the store does not change the soil's
   infiltration state. Needs a rainfall file or snowmelt (the grid then runs every cell). Run
   stats `return_m3` (came back) and `soil_store_m3` (still in the store at the end);
@@ -1838,7 +1844,8 @@ DEM cells.
 
 **Outputs** are the usual files at the deck's own cell: depth and level per fine pixel from the
 coarse cell's highest level; arrival per fine pixel (the first time the coarse level stands
-`inittm_depth` over that pixel); velocity and time of peak of the coarse cell. `nitcoarse` also
+`inittm_depth` over that pixel, 1 mm by default since Boann 16.2.1; it was 0, so rain made every
+pixel arrive at the first wet step); velocity and time of peak of the coarse cell. `nitcoarse` also
 writes the coarse `.coarse.max` / `.coarse.inittm`.
 
 **Checks (cloud, CPU build, 2026-12-04).** Lake Delhi 2010, 30 m deck, r = 4, n 0.06, 48 h,

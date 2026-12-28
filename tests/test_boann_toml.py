@@ -292,3 +292,69 @@ def test_boann_toml_solver_switches_can_be_turned_off():
             assert engine_nit._flag({"nitfloor": on}, "nitfloor", False), on
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_toml_takes_1dfriction_and_refuses_a_hash_in_the_path():
+    """16.2.1: `1dfriction = true` was refused as 'not a deck word' (it begins with a digit); and
+    a case in a folder with a '#' in its name wrote that path into the .par, where '#' ends the
+    line, so the DEM was 'not found'. The first is taken, the second says what is wrong."""
+    from boann.hydro import deckio
+    tmp = tempfile.mkdtemp(prefix="boann_toml_1d_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        toml = os.path.join(tmp, "case.toml")
+        with open(toml, "w") as f:
+            f.write(CASE.format(solver="acc") + "1dfriction = true\n")
+        tomldeck.write_par(toml, os.path.join(tmp, "case.par"))
+        assert deckio.read_par(os.path.join(tmp, "case.par"))["1dfriction"] is True
+        for bad in ("1 = true\n", "9-x = true\n"):
+            with open(toml, "w") as f:
+                f.write(CASE.format(solver="acc") + bad)
+            try:
+                tomldeck.write_par(toml, os.path.join(tmp, "case.par"))
+            except tomldeck.TomlError:
+                pass
+            else:
+                raise AssertionError("took {!r}".format(bad))
+        sharp = os.path.join(tmp, "site #2")
+        valley_deck(sharp, sim_s=900.0)
+        with open(os.path.join(sharp, "case.toml"), "w") as f:
+            f.write(CASE.format(solver="acc"))
+        try:
+            cli.run(os.path.join(sharp, "case.toml"), backend="cpu", out=lambda *_a: None)
+        except (tomldeck.TomlError, cli.CliError) as e:
+            assert "'#'" in str(e) and "site #2" in str(e), e
+        else:
+            raise AssertionError("ran a case in a folder with a '#'")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_toml_case_runs_in_a_folder_with_an_accent():
+    """16.2.1: Boann writes a TOML case's .par in UTF-8 and read it back in the computer's code
+    page, so on Windows a case under a folder like 'Jos\u00e9' stopped with 'No such file' and a
+    garbled path. A .par is read as UTF-8, and in the code page only where it is not UTF-8."""
+    from boann.hydro import deckio
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_toml_utf_")
+    try:
+        d = os.path.join(tmp, "Jos\u00e9 \u00dcbung")
+        try:
+            valley_deck(d, sim_s=300.0)
+        except (OSError, UnicodeError):
+            from common import Skip
+            raise Skip("this file system does not take the folder name")
+        with open(os.path.join(d, "case.toml"), "w") as f:
+            f.write(CASE.format(solver="acc").replace("sim_time = 900.0", "sim_time = 300.0"))
+        st = cli.run(os.path.join(d, "case.toml"), backend="cpu", out=lambda *_a: None)
+        assert st["solver"] == "acc" and os.path.isfile(os.path.join(d, "toml_results", "run.max"))
+        # a deck in the code page (as an editor may save it) still reads
+        p = os.path.join(tmp, "old.par")
+        with open(p, "wb") as f:
+            f.write("DEMfile caf\u00e9.asc\n".encode("latin-1"))
+        assert deckio.read_par(p)["demfile"].startswith("caf")
+        with open(p, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + "DEMfile caf\u00e9.asc\n".encode("utf-8"))
+        assert deckio.read_par(p) == {"demfile": "caf\u00e9.asc"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

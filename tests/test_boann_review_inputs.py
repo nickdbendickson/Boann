@@ -536,9 +536,9 @@ def test_boann_review_an_ensemble_stops_on_a_wrong_precision_before_its_first_ru
                      vary=["precision=single,double,quad"], solver=solver)
         got, ran = _ensemble(case, out_dir=out, vary=["precision=single,double"], solver="fv")
         assert len(ran) == 2 and not isinstance(got, str), got
-        # --precision goes before the deck's word, which no run then reads
-        got, ran = _ensemble(case, out_dir=out, vary=["precision=single,quad"], solver="fv", precision="double")
-        assert len(ran) == 2 and not isinstance(got, str), got
+        # --precision would go before the members' own, which no run would then read
+        got, ran = _ensemble(case, out_dir=out, vary=["precision=single,double"], solver="fv", precision="double")
+        assert not ran and "give one or the other" in str(got), got
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

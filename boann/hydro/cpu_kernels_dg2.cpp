@@ -44,6 +44,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
     for (int s = 0; s < nsteps; ++s) {
         mf_dispatch<k_stage_p_dg2>(b, p, 1, 1);
         mf_dispatch<k_begin_dg2>(b, p, 1, 1);
+        if (p.n_culv != 0u) mf_dispatch<k_culv_plan_dg2>(b, p, 1, 1);
         if (p.ndep != 0u) mf_dispatch<k_ndep_dg2>(b, p, p.wc, p.wr);  // Boann 14.6.0 (_dg2_plan)
         mf_dispatch<k_save_dg2>(b, p, p.wc, p.wr);
         mf_dispatch<k_limit_dg2>(b, p, p.wc, p.wr);
@@ -101,6 +102,7 @@ long long mf_run_batch_tiles(void** b, const Params* pp, int nsteps, int chunk) 
         }
         mf_dispatch<k_stage_p_dg2>(b, p, 1, 1);
         mf_dispatch<k_begin_dg2>(b, p, 1, 1);
+        if (p.n_culv != 0u) mf_dispatch<k_culv_plan_dg2>(b, p, 1, 1);
         if (p.ndep != 0u) mf_dispatch<k_ndep_dg2>(b, p, p.wc, p.wr);  // Boann 14.6.0 (_dg2_plan)
         mf_dispatch<k_save_dg2>(b, p, p.wc, p.wr);
         mf_dispatch<k_limit_dg2>(b, p, p.wc, p.wr);

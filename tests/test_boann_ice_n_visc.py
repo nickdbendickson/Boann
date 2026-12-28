@@ -712,7 +712,10 @@ def test_boann_ice_n_visc_refusals():
                  ((engine_acc9.run_par, ()), "ndepth 0.1 0.08 1", "four numbers"),
                  ((engine_acc9.run_par, ()), "nclassfile x.asc", "go together"),
                  ((engine_fv2h.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth"),
-                 ((engine_fv2.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth")]
+                 ((engine_fv2.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth"),
+                 # 16.2.1: FV2's and fv2h's refusal named FV2 among the solvers to use instead
+                 ((engine_fv2.run_par, ()), "ndepth 0.1 0.08 1 0.04", "Use ACC, FV1 or DG2"),
+                 ((engine_fv2h.run_par, ()), "ndepth 0.1 0.08 1 0.04", "Use ACC, FV1 or DG2")]
         for k, ((run, extra), word, msg) in enumerate(cases):
             par = valley_deck(os.path.join(d, str(k)), ny=12, nx=16, sim_s=60.0,
                               extra=list(extra) + [word])

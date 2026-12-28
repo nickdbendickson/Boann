@@ -574,6 +574,7 @@ def _run(d, bk, progress, cancel, say, limiter=False):
             """The loss interval just ended: run-on soaks in, the dry soil recovers."""
             if not lo.t1 > lo.t0:
                 return
+            lo.ran_to(t)
             if lo.runon:
                 cap = lo.runon_capacity(h_out())
                 if cap is not None:

@@ -1135,7 +1135,7 @@ inline void mf_culvert_settle(device float* src, device float* cw, device const 
     }
 }
 
-// the culverts' planned rates for this step (k_begin_dg2 at the predictor, after the point
+// the culverts' planned rates for this step (k_culv_plan_dg2 at the predictor, after the point
 // sources), FV1's rules on the element averages: HDS-5 table, equalisation cap m, relaxation over
 // tau, at most kcap of the giving patch's water, blockage (10.12.0), pumps (Boann 14.9.0: FV1's
 // mf_pump, byte for byte, on the patches' element-average levels; planned and held like a
@@ -1643,10 +1643,6 @@ kernel void k_begin_dg2(MF_ARGS_DG2) {
         sf[S_DT] = dt;
         sf[S_QIN] = qin;
         sf[S_VIN] += qin * dt;
-        if (p.n_culv != 0u) {
-            // planned once, from U^n, and held through both stages (see mf_culverts_dg2)
-            sf[S_VIN] += mf_culverts_dg2(z, Uh, src, s_cell, ser_q, dt, p) * dt;
-        }
         // rainfall (Boann 14.8.0, FV1's rule): one rate (m/s) over the whole grid, sampled at the
         // step start and held through both stages, like the point sources; booked once a step
         if (p.rain != 0u) {
@@ -1665,6 +1661,19 @@ kernel void k_begin_dg2(MF_ARGS_DG2) {
         st[S_QBIN] = 0u;
         st[S_QBIN2] = 0u;
     }
+}
+
+// One thread, once a step after the predictor's k_begin_dg2: the culverts and pumps are planned from
+// U^n and held through both stages (see mf_culverts_dg2). In a kernel of its own, as FV1's and FV2's
+// are: with this in k_begin_dg2 an OpenCL driver (PoCL 7.2) ran that kernel's sums twice, on decks
+// with no culvert too, and rain and inflows were booked double.
+kernel void k_culv_plan_dg2(MF_ARGS_DG2) {
+    device float* sf = (device float*)st;
+    float dt = sf[S_DT];
+    if (gid.x != 0u || gid.y != 0u || p.n_culv == 0u || dt <= 0.0f) {
+        return;
+    }
+    sf[S_VIN] += mf_culverts_dg2(z, Uh, src, s_cell, ser_q, dt, p) * dt;
 }
 
 // every cell of the window: at the predictor (stage 0) save U^n (all three modal coefficients of

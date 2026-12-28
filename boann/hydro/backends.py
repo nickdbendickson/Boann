@@ -80,7 +80,7 @@ def tile_count(ny, nx):
 # calls them (the profiler lists none).
 OPTIONAL_KERNELS = frozenset(("k_ndep", "k_ndep_fv", "k_ndep_dg2", "k_viscn_dg2", "k_viscf_dg2",
                               "k_visca_dg2", "k_culv_rate", "k_culv_apply", "k_culv_rate_fv2",
-                              "k_culv_apply_fv2", "k_culv_rate_subfv", "k_culv_apply_subfv",
+                              "k_culv_apply_fv2", "k_culv_plan_dg2", "k_culv_rate_subfv", "k_culv_apply_subfv",
                               "k_culv_draw_subfv", "k_culv_draw_fv2h", "k_draw", "k_draw_nit")
                              + tuple("k_culv_" + k + s for k in ("room", "draw", "book")
                                      for s in ("", "_fv2", "_dg2", "_fvq")))
@@ -94,7 +94,7 @@ FV2_KERNELS = ("k_stage_p_fv2", "k_begin_fv2", "k_culv_rate_fv2", "k_culv_apply_
 # the one-stage FV2 (solver fv2h): its own faces, cells and step end, the rest FV2's
 FV2H_KERNELS = ("k_begin_fv2h", "k_culv_rate_fv2", "k_culv_apply_fv2", "k_faces_fv2h",
                 "k_culv_room_fv2", "k_culv_draw_fv2h", "k_culv_book_fv2", "k_cont_fv2h", "k_end_fv2h", "k_tclear_fv2", "k_tseed_fv2", "k_tgrow_fv2")
-DG2_KERNELS = ("k_stage_p_dg2", "k_begin_dg2", "k_ndep_dg2", "k_save_dg2", "k_limit_dg2",
+DG2_KERNELS = ("k_stage_p_dg2", "k_begin_dg2", "k_culv_plan_dg2", "k_ndep_dg2", "k_save_dg2", "k_limit_dg2",
                "k_faces_dg2", "k_culv_room_dg2", "k_culv_draw_dg2",
                "k_culv_book_dg2",
                "k_cont_dg2", "k_stage_c_dg2", "k_end_dg2", "k_viscn_dg2", "k_viscf_dg2",
@@ -424,7 +424,9 @@ def _dg2_plan(p):
     cells = (p.wc, p.wr, 1)
     # one SSP-RK2 step: predictor sweep (stage 0), then corrector sweep (stage 1), then close.
     # k_save_dg2 copies U^n once at stage 0; k_limit_dg2 is a no-op when Params.limiter is 0.
+    # The culverts' plan follows the predictor's k_begin_dg2, only when the deck has them.
     return [("k_stage_p_dg2", one), ("k_begin_dg2", one)] + (
+            [("k_culv_plan_dg2", one)] if getattr(p, "n_culv", 0) else []) + (
             [("k_ndep_dg2", cells)] if p.ndep else []) + [("k_save_dg2", cells),
             ("k_limit_dg2", cells), ("k_faces_dg2", faces)] + settle_plan(p, "_dg2", False) + [
             ("k_cont_dg2", cells),

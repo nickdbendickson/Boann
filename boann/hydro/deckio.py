@@ -329,20 +329,37 @@ def word_off(v):
         return False
 
 
+def word_on(par, key):
+    """True when a deck word that is on by standing in the deck is there and is not given a value
+    that turns it off (`nolimitslopes 0`; 16.2.1: the 0 was not read and the word was on)."""
+    return key in par and not word_off(par[key])
+
+
 def read_par(path):
     """{keyword: value or True} from a .par deck file. Every word is kept as written; deckwords.py
     says what becomes of one Boann does not read. A byte-order mark (as Notepad writes) is dropped:
-    it used to hide the deck's first word."""
+    it used to hide the deck's first word. The text is UTF-8, as Boann writes its own decks (a
+    TOML case's, an ensemble member's), and the computer's own code page where it is not UTF-8
+    (16.2.1: the code page alone, so on Windows a deck Boann wrote for a case in a folder like
+    'Jos\u00e9' named files that were not there)."""
     par = {}
     with open(path, "rb") as f:
-        marked = f.read(3) == b"\xef\xbb\xbf"
-    with open(path, encoding="utf-8-sig" if marked else None) as f:
-        for line in f:
-            line = line.split("#", 1)[0].strip()
-            if not line:
-                continue
-            p = line.split(None, 1)
-            par[p[0].lower()] = p[1].strip() if len(p) > 1 else True
+        data = f.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            with open(path) as f:           # not UTF-8: the computer's own code page
+                text = f.read()
+        except UnicodeDecodeError:
+            # a UTF-8 locale cannot read a deck an editor saved with an accented path
+            text = data.decode("cp1252")
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        p = line.split(None, 1)
+        par[p[0].lower()] = p[1].strip() if len(p) > 1 else True
     return par
 
 

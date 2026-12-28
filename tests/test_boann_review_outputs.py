@@ -193,8 +193,9 @@ def test_boann_breached_bed_samples_send_no_grid_to_the_gpu():
         return inner.arrays
 
     def sample(self, t, *a, **k):
-        # the engine looks up what a sample takes just before it: h, qx and qy
-        assert sorted(seen[-3:]) == ["h", "qx", "qy"], seen[-6:]
+        # the engine looks up what a sample takes just before it: qx, qy and h, not the bed
+        last = seen[len(seen) - 1 - seen[::-1].index("qx"):]
+        assert set(last) == {"h", "qx", "qy"}, seen[-6:]
         return real_sample(self, t, *a, **k)
     try:
         ab.make, tk.Tracker.sample = make, sample
@@ -473,6 +474,7 @@ def test_boann_condition_command_warns_of_an_unstated_height_unit():
 def test_boann_condition_gives_the_same_limits_on_its_own_output():
     """The output did not name its height unit, so a second pass read another one: a DEM of metre
     heights in a foot CRS, refused at first, was carved, and a foot DEM in UTM was read as metres."""
+    need_osgeo()
     from osgeo import gdal, osr
     from boann.grid import condition as C
 
@@ -551,6 +553,7 @@ def test_boann_condition_compares_a_freeze_raster_by_its_horizontal_system():
     """One grid, and only the vertical datum differs, or one datum is not named: the crest is frozen,
     as it was. A system GDAL cannot relate to the DEM's is refused for that, not as somewhere else,
     and GDAL does not print both systems."""
+    need_osgeo()
     import subprocess
     import sys
     from osgeo import osr
@@ -601,6 +604,7 @@ def test_boann_condition_output_keeps_a_foot_height_unit_whose_system_has_no_eps
     """GDAL wrote such a vertical system into the GeoTIFF as one in metres. The heights stayed in feet,
     so a second pass read them as metres and carved a 0.25 m fill (0.82 ft) that the first had left; with
     the unit called Foot_US the output was refused as one that contradicts itself."""
+    need_osgeo()
     import re
     from osgeo import gdal, osr
     from boann.grid import condition as C
@@ -637,6 +641,7 @@ def test_boann_condition_output_keeps_a_foot_height_unit_whose_system_has_no_eps
 def test_boann_condition_takes_a_freeze_raster_in_another_realisation_of_the_datum():
     """NAD83 and NAD83(HARN) are about a metre apart without the HARN grid files: the raster froze the
     crest until it was refused as 'somewhere else'. The offset is said; one of 2 m or a cell is refused."""
+    need_osgeo()
     from osgeo import osr
     from boann.grid import condition as C
     with _folder() as p:
@@ -959,6 +964,7 @@ def test_boann_prep_crest_takes_ellipsoidal_lidar_to_the_dems_datum():
 def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():
     """What GDAL writes of a foot system with no EPSG codes: its heights are feet, and prep read them as
     metres (inverts 3.28 times too high, which check passed)."""
+    need_osgeo()
     from osgeo import osr
     from boann.grid import condition as C
     s = osr.SpatialReference()
@@ -983,6 +989,7 @@ def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():
 def test_boann_prep_crest_output_names_its_height_unit():
     """The output lost the band's unit, so conditioning it read feet as metres and carved a 0.25 m fill
     (0.82 ft) that it leaves on the DEM itself."""
+    need_osgeo()
     from osgeo import gdal, osr
     from boann.grid import condition as C
     with _folder() as p:
