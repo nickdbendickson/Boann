@@ -43,6 +43,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
     const uint hf = (p.nf + gw - 1u) / gw, hc = (p.nc + gw - 1u) / gw;
     for (int s = 0; s < nsteps; ++s) {
         mf_dispatch<k_begin_fvq>(b, p, 1, 1);
+        if (p.n_culv != 0u) mf_dispatch<k_culv_plan_fvq>(b, p, 1, 1);
         mf_dispatch<k_faces_fvq>(b, p, gw, hf);
         if (nsh != 0u) {                       // links that share cells
             mf_dispatch<k_culv_room_fvq>(b, p, nsh, 1);

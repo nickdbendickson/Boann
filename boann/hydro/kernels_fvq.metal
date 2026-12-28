@@ -1267,21 +1267,29 @@ kernel void k_begin_fvq(MF_ARGS_FVQ) {
     sf[S_DT] = dt;
     sf[S_QIN] = qin;
     sf[S_VIN] += qin * dt;
-    if (p.n_culv != 0u) {
-        // rate each culvert then book them in deck order, bit for bit the old mf_culverts loop
-        // (the uniform FV1 runs these as the parallel k_culv_rate / k_culv_apply; the quadtree
-        // keeps them here in the one-thread k_begin_fvq)
-        for (uint k = 0u; k < p.n_culv; ++k) {
-            mf_culvert_rate(z, h, src, s_cell, ser_q, dt, p, k);
-        }
-        sf[S_VIN] += mf_culvert_apply(src, s_cell, ser_q, p) * dt;
-    }
     float rr = 0.0f;
     if (p.rain != 0u) {
         rr = fmax(mf_series(p.n_series, tm, ser_off, ser_t, ser_q, cursor), 0.0f);
     }
     sf[S_RAIN] = rr;
     sf[S_RAIND] += rr * dt;
+}
+
+// One thread, after k_begin_fvq: rates each culvert and pump, then books them in deck order (the
+// uniform FV1 runs these as the parallel k_culv_rate / k_culv_apply). In a kernel of its own, as
+// DG2's k_culv_plan_dg2: with this in k_begin_fvq an OpenCL driver (PoCL 7.2, on processors with
+// AVX-512) ran that kernel's sums twice, on decks with no culvert too, and rain and inflows were
+// booked double.
+kernel void k_culv_plan_fvq(MF_ARGS_FVQ) {
+    device float* sf = (device float*)st;
+    float dt = sf[S_DT];
+    if (gid.x != 0u || gid.y != 0u || p.n_culv == 0u || dt <= 0.0f) {
+        return;
+    }
+    for (uint k = 0u; k < p.n_culv; ++k) {
+        mf_culvert_rate(z, h, src, s_cell, ser_q, dt, p, k);
+    }
+    sf[S_VIN] += mf_culvert_apply(src, s_cell, ser_q, p) * dt;
 }
 
 // every face: HLLC flux of the reconstructed states, as k_faces_fv on the uniform grid. The flux
