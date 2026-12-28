@@ -80,7 +80,7 @@ def tile_count(ny, nx):
 # calls them (the profiler lists none).
 OPTIONAL_KERNELS = frozenset(("k_ndep", "k_ndep_fv", "k_ndep_dg2", "k_viscn_dg2", "k_viscf_dg2",
                               "k_visca_dg2", "k_culv_rate", "k_culv_apply", "k_culv_rate_fv2",
-                              "k_culv_apply_fv2", "k_culv_plan_dg2", "k_culv_rate_subfv", "k_culv_apply_subfv",
+                              "k_culv_apply_fv2", "k_culv_plan_dg2", "k_culv_plan_fvq", "k_culv_rate_subfv", "k_culv_apply_subfv",
                               "k_culv_draw_subfv", "k_culv_draw_fv2h", "k_draw", "k_draw_nit")
                              + tuple("k_culv_" + k + s for k in ("room", "draw", "book")
                                      for s in ("", "_fv2", "_dg2", "_fvq")))
@@ -450,7 +450,7 @@ DG2_SPEC = Spec("dg2", DG2_KERNEL_SOURCE, SHIM, DG2_CPU_SOURCE, DG2_KERNELS, Par
 # -- the quadtree FV1 (Boann quadtree phase Q2; kernels_fvq.metal, qtmesh.py, engine_fvq.py) ----
 FVQ_KERNEL_SOURCE = os.path.join(HERE, "kernels_fvq.metal")
 FVQ_CPU_SOURCE = os.path.join(HERE, "cpu_kernels_fvq.cpp")
-FVQ_KERNELS = ("k_begin_fvq", "k_faces_fvq", "k_culv_room_fvq", "k_culv_draw_fvq",
+FVQ_KERNELS = ("k_begin_fvq", "k_culv_plan_fvq", "k_faces_fvq", "k_culv_room_fvq", "k_culv_draw_fvq",
                "k_culv_book_fvq", "k_cont_fvq", "k_end_fvq")
 FVQ_GW = 256          # threads a row of the 1-D lists' dispatch grid
 
@@ -494,7 +494,10 @@ def _fvq_plan(p):
     gw = max(int(p.gw), 1)
     faces = (gw, max(-(-int(p.nf) // gw), 1), 1)
     cells = (gw, max(-(-int(p.nc) // gw), 1), 1)
-    return [("k_begin_fvq", one), ("k_faces_fvq", faces)] + settle_plan(p, "_fvq") + [
+    # the culverts' plan follows k_begin_fvq, only when the deck has them
+    return [("k_begin_fvq", one)] + (
+            [("k_culv_plan_fvq", one)] if getattr(p, "n_culv", 0) else []) + [
+            ("k_faces_fvq", faces)] + settle_plan(p, "_fvq") + [
         ("k_cont_fvq", cells), ("k_end_fvq", one)]
 
 

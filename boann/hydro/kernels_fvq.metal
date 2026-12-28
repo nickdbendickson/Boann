@@ -387,22 +387,26 @@ inline float mf_free_un(float un, float und, float sgn) {
 // Subcritical flow: the characteristic leaving the domain carries the Riemann invariant
 // u_out + 2 sqrt(g h) to the boundary, so the ghost's outward velocity is
 // u_out + 2 (sqrt(g hi) - sqrt(g hg)) [Toro 2001, boundary conditions]. Supercritical outflow
-// (u_out >= sqrt(g hi)) takes no condition from outside: the ghost copies the cell. A dry ghost,
-// or a ghost next to a dry cell, is at rest (the HLLC dry-bed solution then fills the cell).
+// (u_out >= sqrt(g hi)) takes no condition from outside, and the ghost copies the cell, as long as the
+// level is no deeper than the depth a hydraulic jump would throw that flow up to (its conjugate depth,
+// 2 hi u_out^2 = g hg (hg + hi)). Above it a bore runs in against the flow and the level rules. A dry
+// ghost, or a ghost next to a dry cell, is at rest (the HLLC dry-bed solution then fills the cell).
 // At rest with the level equal to the surface the ghost equals the cell: a lake stays at rest.
 // Boann 16.1.7: water comes in no faster than the ghost's own wave speed, its speed along the edge
 // counted in (mf_ghost_level in kernels_fv.metal tells why). This solver takes no levels yet.
+// Boann 17.0.1: a level above the conjugate depth (kernels_fv.metal tells why).
 inline Gh mf_ghost_level(float lev, float zi, float hi, float un, float ut, float sgn, float g) {
     Gh q;
     q.ut = ut;
     float uo = sgn * un;                      // the cell's normal velocity, + out of the domain
     float ci = sqrt(g * hi);
-    if (hi > MF_HVEL && uo >= ci) {
+    q.h = fmax(lev - zi, 0.0f);
+    if (hi > MF_HVEL && uo >= ci
+        && (q.h <= hi || 2.0f * hi * uo * uo >= g * q.h * (q.h + hi))) {
         q.h = hi;
         q.un = un;
         return q;
     }
-    q.h = fmax(lev - zi, 0.0f);
     if (q.h <= 0.0f || hi <= MF_HVEL) {
         q.un = 0.0f;
         return q;
@@ -1263,21 +1267,29 @@ kernel void k_begin_fvq(MF_ARGS_FVQ) {
     sf[S_DT] = dt;
     sf[S_QIN] = qin;
     sf[S_VIN] += qin * dt;
-    if (p.n_culv != 0u) {
-        // rate each culvert then book them in deck order, bit for bit the old mf_culverts loop
-        // (the uniform FV1 runs these as the parallel k_culv_rate / k_culv_apply; the quadtree
-        // keeps them here in the one-thread k_begin_fvq)
-        for (uint k = 0u; k < p.n_culv; ++k) {
-            mf_culvert_rate(z, h, src, s_cell, ser_q, dt, p, k);
-        }
-        sf[S_VIN] += mf_culvert_apply(src, s_cell, ser_q, p) * dt;
-    }
     float rr = 0.0f;
     if (p.rain != 0u) {
         rr = fmax(mf_series(p.n_series, tm, ser_off, ser_t, ser_q, cursor), 0.0f);
     }
     sf[S_RAIN] = rr;
     sf[S_RAIND] += rr * dt;
+}
+
+// One thread, after k_begin_fvq: rates each culvert and pump, then books them in deck order (the
+// uniform FV1 runs these as the parallel k_culv_rate / k_culv_apply). In a kernel of its own, as
+// DG2's k_culv_plan_dg2: with this in k_begin_fvq an OpenCL driver (PoCL 7.2, on processors with
+// AVX-512) ran that kernel's sums twice, on decks with no culvert too, and rain and inflows were
+// booked double.
+kernel void k_culv_plan_fvq(MF_ARGS_FVQ) {
+    device float* sf = (device float*)st;
+    float dt = sf[S_DT];
+    if (gid.x != 0u || gid.y != 0u || p.n_culv == 0u || dt <= 0.0f) {
+        return;
+    }
+    for (uint k = 0u; k < p.n_culv; ++k) {
+        mf_culvert_rate(z, h, src, s_cell, ser_q, dt, p, k);
+    }
+    sf[S_VIN] += mf_culvert_apply(src, s_cell, ser_q, p) * dt;
 }
 
 // every face: HLLC flux of the reconstructed states, as k_faces_fv on the uniform grid. The flux
