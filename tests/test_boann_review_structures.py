@@ -39,6 +39,7 @@ def _quiet(*_a, **_k):
 RUN = {"acc": lambda p: e9.run_par(p, backend="cpu", log=_quiet),
        "fv1": lambda p: ef.run_par(p, backend="cpu", log=_quiet),
        "fv2": lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=2),
+       "fv2h": lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=2, one_stage=True),
        "dg2": lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=3),
        "nit": lambda p: en.run_par(p, backend="cpu", log=_quiet),
        "subfv": lambda p: es.run_par(p, backend="cpu", log=_quiet),
@@ -116,7 +117,7 @@ def test_boann_review_breakline_past_the_edge_holds_the_water():
     holds 1 m of water on every engine that runs breaklines (before: the last face at each edge
     lost its crest, and hundreds of m3 went through)."""
     need_cpu_build()
-    for engine in ("acc", "fv1", "fv2", "dg2", "subfv", "accq", "fvq"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2", "subfv", "accq", "fvq"):
         v = _leak(engine, "breaklinefile", {"name": "levee"})
         assert v < 0.01, "{}: {:.1f} m3 through a levee 0.5 m above the water".format(engine, v)
 
@@ -124,7 +125,7 @@ def test_boann_review_breakline_past_the_edge_holds_the_water():
 def test_boann_review_weir_past_the_edge_holds_the_water():
     """The same line as a weir, on every engine that runs structures."""
     need_cpu_build()
-    for engine in ("acc", "fv1", "fv2", "dg2", "nit", "subfv"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2", "nit", "subfv"):
         v = _leak(engine, "structurefile", {"type": "weir", "name": "levee"})
         assert v < 0.01, "{}: {:.1f} m3 through a weir 0.5 m above the water".format(engine, v)
 
@@ -354,7 +355,7 @@ def test_boann_review_road_between_two_clipped_levees_stays_at_grade():
     h = np.zeros((ny, nx))
     h[:12, 12:48] = np.maximum(0.0, 1.0 - z[:12, 12:48])
     xf = np.arange(300) + 0.5
-    for engine in ("acc", "fv1", "fv2", "dg2", "nit", "subfv"):
+    for engine in ("acc", "fv1", "fv2", "fv2h", "dg2", "nit", "subfv"):
         got = []
         for clip in (False, True):
             a = np.tile(ground(xf), (120, 1))
@@ -735,7 +736,7 @@ def test_boann_review_culvert_reads_each_end_on_its_own_level_cells():
     for flip in (False, True):
         z, h, text = _ditch(flip)
         want = (0.5, 1.5) if flip else (1.5, 0.5)
-        for engine in ("acc", "accq", "fv1", "fv2", "dg2", "fvq", "nit", "subfv"):
+        for engine in ("acc", "accq", "fv1", "fv2", "fv2h", "dg2", "fvq", "nit", "subfv"):
             with _Dir() as d:
                 k = 2 if engine in COARSE else 1
                 with open(os.path.join(d, "run.culvert"), "w") as f:

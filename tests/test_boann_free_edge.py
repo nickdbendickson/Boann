@@ -117,9 +117,10 @@ def test_boann_free_edge_fv1_holds_normal_depth_on_every_edge_and_cell_size():
 
 def test_boann_free_edge_fv2_and_dg2_hold_normal_depth():
     _need_cpu_build()
-    for order, name in ((2, "FV2"), (3, "DG2")):
+    for order, name in ((2, "FV2"), (2, "fv2h"), (3, "DG2")):
         for edge in "ES":
-            _check(name, edge, 2.0, lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=order))
+            _check(name, edge, 2.0, lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=order,
+                                                            one_stage=name == "fv2h"))
 
 
 def test_boann_free_edge_quadtree_fv1_and_subgrid_fv_hold_normal_depth():
@@ -128,6 +129,42 @@ def test_boann_free_edge_quadtree_fv1_and_subgrid_fv_hold_normal_depth():
     _check("quadtree FV1", "N", 2.0, lambda p: eq.run_par(p, backend="cpu", log=_quiet))
     _check("sub-grid FV r 1", "E", 2.0, lambda p: es.run_par(p, backend="cpu", log=_quiet),
            extra=("subgrid 1",), booked=False)     # (its .mass books no Qout column)
+
+
+def test_boann_free_edge_fv2_lets_fast_water_out_without_a_spike():
+    """Water let go down a steep slope is as deep at a FREE edge as on ground that goes on past it (Boann
+    16.1.9). FV2 raised the outflow to the normal-depth speed while the water still sped up: it carried out
+    more momentum than came in, the edge cell stood still and a false spike stood behind it."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="fes_")
+    try:
+        for k, (slope, deep, wet, gap, dx, n) in enumerate(((0.1, 1.0, 40, 2, 5.0, 0.015), (0.02, 8.0, 40, 10, 20.0, 0.015),
+                                                            (0.2, 8.0, 40, 30, 10.0, 0.03), (0.1, 3.0, 30, 30, 5.0, 0.03))):
+            for edge in "EWSN":
+                got = []
+                for more in (0, 25):
+                    m = wet + gap + more
+                    z = np.tile(1000.0 - slope * dx * np.arange(m), (3, 1))
+                    h0 = np.tile(np.where(np.arange(m) < wet, deep, 0.0), (3, 1))
+                    turn = {"E": lambda a: a, "W": lambda a: a[:, ::-1], "S": lambda a: a.T,
+                            "N": lambda a: a.T[::-1]}[edge]
+                    f = os.path.join(d, "{}{}{}".format(k, edge, more))
+                    os.makedirs(f)
+                    _asc(os.path.join(f, "dem.asc"), turn(z), dx)
+                    _asc(os.path.join(f, "h0.asc"), turn(h0), dx)
+                    with open(os.path.join(f, "run.bci"), "w") as g:
+                        g.write("{} 0 1e6 FREE\n".format(edge))
+                    with open(os.path.join(f, "run.par"), "w") as g:
+                        g.write("\n".join(["DEMfile dem.asc", "startfile h0.asc", "bcifile run.bci", "resroot run",
+                                           "sim_time {:g}".format(24 * dx), "saveint 1e4", "massint 1e4",
+                                           "initial_tstep 1", "fpfric {}".format(n), "dirroot res"]) + "\n")
+                    ef.run_par(os.path.join(f, "run.par"), backend="cpu", log=_quiet, order=2)
+                    h = read_asc(os.path.join(f, "res", "run.max"))
+                    got.append({"E": h[1], "W": h[1, ::-1], "S": h[:, 1], "N": h[::-1, 1]}[edge][:wet + gap])
+                off = np.abs(got[0] - got[1]).max() / got[1].max()
+                assert off < 0.1, (slope, deep, dx, edge, off, got[0][-4:], got[1][-4:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_boann_free_edge_keeps_volume_on_a_valley_with_four_free_edges():
@@ -140,8 +177,9 @@ def test_boann_free_edge_keeps_volume_on_a_valley_with_four_free_edges():
     from boann.hydro.cases import valley_deck
     d = tempfile.mkdtemp(prefix="fev_")
     try:
-        for order, name in ((1, "FV1"), (2, "FV2"), (3, "DG2")):
-            s = ef.run_par(valley_deck(os.path.join(d, name)), backend="cpu", log=_quiet, order=order)
+        for order, name in ((1, "FV1"), (2, "FV2"), (2, "fv2h"), (3, "DG2")):
+            s = ef.run_par(valley_deck(os.path.join(d, name)), backend="cpu", log=_quiet, order=order,
+                           one_stage=name == "fv2h")
             assert abs(s["mass_error_m3"]) < 1e-4 * s["injected_m3"], (name, s["mass_error_m3"])
             assert s["clipped_m3"] < 1e-4 * s["injected_m3"], (name, s["clipped_m3"])
     finally:
@@ -158,8 +196,9 @@ def _part_runs():
            "quadtree FV1": (lambda p: eq.run_par(p, backend="cpu", log=_quiet), ()),
            "sub-grid FV r 2": (lambda p: es.run_par(p, backend="cpu", log=_quiet), ("subgrid 2",)),
            "sub-grid FV r 3": (lambda p: es.run_par(p, backend="cpu", log=_quiet), ("subgrid 3",))}
-    for order, name in ((1, "FV1"), (2, "FV2"), (3, "DG2")):
-        run[name] = (lambda p, o=order: ef.run_par(p, backend="cpu", log=_quiet, order=o), ())
+    for order, name in ((1, "FV1"), (2, "FV2"), (2, "fv2h"), (3, "DG2")):
+        run[name] = (lambda p, o=order, one=name == "fv2h": ef.run_par(
+            p, backend="cpu", log=_quiet, order=o, one_stage=one), ())
     return run
 
 
@@ -251,7 +290,7 @@ def test_boann_free_edge_on_part_of_a_side_passes_what_that_part_can():
         bad = []
         free, level = [(7, 12, "FREE")], [(7, 12, "FREE"), (28, 31, "HFIX 11.3")]
         for name, (run, extra) in _part_runs().items():
-            for bci in (free, level) if name in ("FV1", "FV2", "DG2") else (free,):
+            for bci in (free, level) if name in ("FV1", "FV2", "fv2h", "DG2") else (free,):
                 if name == "ACC":
                     continue
                 f = os.path.join(d, "{}{}".format(name.replace(" ", "_"), len(bci)))
@@ -334,12 +373,13 @@ def test_boann_free_edge_beside_a_river_at_a_level():
     d = tempfile.mkdtemp(prefix="fel_")
     bad = []
     try:
-        for order, name in ((1, "FV1"), (2, "FV2"), (3, "DG2")):
+        for order, name in ((1, "FV1"), (2, "FV2"), (2, "fv2h"), (3, "DG2")):
             decks = [(edge, [(0, 59, "FREE"), (27, 32, "HFIX L")]) for edge in ("EWNS" if order == 2 else "E")]
             decks.append(("E", [(0, 59, "FREE"), (27, 32, "HVAR s")]))
             for k, (edge, bci) in enumerate(decks):
                 f = os.path.join(d, "{}{}".format(name, k))
-                s = ef.run_par(_river_deck(f, edge, bci), backend="cpu", log=_quiet, order=order)
+                s = ef.run_par(_river_deck(f, edge, bci), backend="cpu", log=_quiet, order=order,
+                           one_stage=name == "fv2h")
                 v = float(read_asc(os.path.join(f, "res", "run.maxVc")).max())
                 h = float(read_asc(os.path.join(f, "res", "run.max")).max())
                 if not (v < 10.0 and h < 2.5 and abs(s["mass_error_m3"]) < 1e-4 * s["injected_m3"]):
@@ -349,7 +389,7 @@ def test_boann_free_edge_beside_a_river_at_a_level():
             for k, more in enumerate(([], [(7, 9, "FREE")])):
                 f = os.path.join(d, "{}far{}".format(name, k))
                 s = ef.run_par(_river_deck(f, "E", [(27, 32, "HFIX L")] + more), backend="cpu", log=_quiet,
-                               order=order)
+                               order=order, one_stage=name == "fv2h")
                 got.append([read_asc(os.path.join(f, "res", e)) for e in ("run-0001.wd", "run.max", "run.maxVc")])
             assert float(got[1][1][7:10].max()) == 0.0        # the FREE cells stayed dry
             off = max(float(np.abs(a - b).max()) for a, b in zip(*got))

@@ -212,7 +212,7 @@ def test_boann_return_flow_alone_is_water_the_run_held():
              rain="c\n2 seconds\n3 0\n3 1e6\n",
              extra="losses greenampt\nga_ks 5\nga_psi 50\nga_dtheta 0.2\nreturn_frac 0.5\nreturn_k_h 0.3\n")
     try:
-        for solver in ("acc", "accq", "nit", "fv", "fv2", "dg2", "fvq"):
+        for solver in ("acc", "accq", "nit", "fv", "fv2", "fv2h", "dg2", "fvq"):
             s = cli.run(c.par, solver=solver, backend="cpu", quiet=True, products="none")
             assert s["return_m3"] > 100.0 and s["rain_m3"] < 1e-3, (solver, s["return_m3"], s["rain_m3"])
             with open(os.path.join(c.d, "res", "run_run.json"), encoding="utf-8") as f:

@@ -29,6 +29,7 @@ RUN = {"acc": lambda p, b: e9.run_par(p, backend=b),
        "accq": lambda p, b: eaq.run_par(p, backend=b),
        "fv1": lambda p, b: efv.run_par(p, backend=b, order=1),
        "fv2": lambda p, b: efv.run_par(p, backend=b, order=2),
+       "fv2h": lambda p, b: efv.run_par(p, backend=b, order=2, one_stage=True),
        "dg2": lambda p, b: efv.run_par(p, backend=b, order=3),
        "fvq": lambda p, b: efq.run_par(p, backend=b)}
 
@@ -134,6 +135,11 @@ def test_boann_breach_opens_a_breakline_fv1():
 def test_boann_breach_opens_a_breakline_fv2():
     _need_cpu_build()
     _opens_like_the_dem_wall("fv2")
+
+
+def test_boann_breach_opens_a_breakline_fv2h():
+    _need_cpu_build()
+    _opens_like_the_dem_wall("fv2h")
 
 
 def test_boann_breach_opens_a_breakline_dg2():
@@ -244,7 +250,7 @@ def test_boann_breach_does_not_remove_a_weir_and_says_so():
     _need_cpu_build()
     x = WALL * DX
     weir = ([[x, 0.0, 15.0], [x, NY * DX, 15.0]], {"type": "weir", "name": "spill"})
-    for kind in ("acc", "fv1", "fv2", "dg2"):
+    for kind in ("acc", "fv1", "fv2", "fv2h", "dg2"):
         s, h, _ = _run(kind, sim=100.0, structure=weir)
         if _passed(h) != 0.0:
             raise AssertionError("{}: the weir was cut: {} m3".format(kind, _passed(h)))

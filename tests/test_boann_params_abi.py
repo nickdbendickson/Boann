@@ -31,9 +31,9 @@ def _need_compiler():
 
 def test_boann_params_abi_matches_the_kernels_for_every_spec():
     _need_compiler()
-    specs = [be.FV_SPEC, be.FV2_SPEC, be.DG2_SPEC, be.FVQ_SPEC,
+    specs = [be.FV_SPEC, be.FV2_SPEC, be.FV2H_SPEC, be.DG2_SPEC, be.FVQ_SPEC,
              ab.ACC9_SPEC, ab.ACCQ_SPEC, nb.NIT_SPEC, sb.SUBFV_SPEC]
-    specs += [be.double_spec(s) for s in (be.FV_SPEC, be.FV2_SPEC, be.DG2_SPEC, be.FVQ_SPEC,
+    specs += [be.double_spec(s) for s in (be.FV_SPEC, be.FV2_SPEC, be.FV2H_SPEC, be.DG2_SPEC, be.FVQ_SPEC,
                                           sb.SUBFV_SPEC)] + [ab.ACC9_GPU_SPEC, nb.NIT_SPEC_F32]
     checked = 0
     for spec in specs:

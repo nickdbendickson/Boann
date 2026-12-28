@@ -29,7 +29,7 @@ NY, NX, DX = 31, 40, 10.0
 Q = 2000.0            # m3/s over the source line
 ROWS = range(11, 20)  # the source line, column 4
 SIM = 60.0
-SOLVERS = ("fv2", "dg2", "fv1", "fvq", "sub1", "sub2", "sub4", "sub8")   # subN: sub-grid FV, r = N
+SOLVERS = ("fv2", "fv2h", "dg2", "fv1", "fvq", "sub1", "sub2", "sub4", "sub8")   # subN: sub-grid FV, r = N
 # the most steps each may take for 120 s of the steady stream below (about a tenth over what it takes)
 STEPS_120S = {"fv1": 1100, "fvq": 1100, "sub1": 1300, "sub2": 660, "sub4": 340, "sub8": 240}
 
@@ -70,7 +70,8 @@ def _run(solver, par, backend):
         with open(par, "a") as f:
             f.write("subgrid {}\n".format(solver[3:]))
         return engine_subfv.run_par(par, backend=backend)
-    return engine_fv.run_par(par, backend=backend, order=2 if solver == "fv2" else 1)
+    return engine_fv.run_par(par, backend=backend, order=2 if solver[:3] == "fv2" else 1,
+                             one_stage=solver == "fv2h")
 
 
 def _check(backend):
@@ -179,7 +180,7 @@ def _check_edge(backend):
              "S": (south, (23, 7)), "N": (south[::-1], (0, 7))}
     root = tempfile.mkdtemp(prefix="boann_first_step_")
     try:
-        for solver in ("fv1", "fvq"):
+        for solver in ("fv1", "fv2", "fvq"):
             for side, (z, cell) in sides.items():
                 peak = {}
                 for ts in (10.0, 0.02) if side == "E" else (10.0,):
@@ -317,7 +318,7 @@ def test_boann_first_step_leaves_an_established_source_alone():
     need_cpu_build()
     root = tempfile.mkdtemp(prefix="boann_first_step_")
     try:
-        for solver, cfl in (("fv2", 0.45), ("dg2", 1.0 / 3.0), ("fv1", 0.45), ("fvq", 0.45),
+        for solver, cfl in (("fv2", 0.45), ("fv2h", 0.45), ("dg2", 1.0 / 3.0), ("fv1", 0.45), ("fvq", 0.45),
                             ("sub1", 0.45)):
             still = cfl * DX / np.sqrt(9.80665 * 5.0)
             par = _deck(os.path.join(root, solver), 10.0, pool=5.0, sim=0.95 * still)
@@ -335,6 +336,8 @@ def test_boann_first_step_rule_is_one_copy():
         s = kernel_source(name).replace("\r\n", "\n")
         i = s.index("inline float mf_src_dt(")
         body.append(s[i:s.index("\n}\n", i)])
-        n = 1 if name in ("kernels_fv2.metal", "kernels_dg2.metal") else 2   # 2: open-edge outflow
+        # FV1 and fvq call it twice (the second for the outflow of an open edge). kernels_fv2.metal has
+        # FV2's one call and the two of fv2h, whose begin kernel is FV1's.
+        n = {"kernels_dg2.metal": 1, "kernels_fv2.metal": 3}.get(name, 2)
         assert s.count("mf_src_dt(dt, src[e]") == n, name
     assert len(set(body)) == 1

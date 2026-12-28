@@ -71,7 +71,7 @@ def test_boann_restart_resumes_bit_for_bit():
     _need_cpu_build()
     tmp = tempfile.mkdtemp(prefix="boann_restart_")
     try:
-        for solver in ("acc", "fv", "fv2", "dg2", "nit"):
+        for solver in ("acc", "fv", "fv2", "fv2h", "dg2", "nit"):
             a, b = _pair(tmp, solver)
             cli.run(a, solver=solver, backend="cpu", quiet=True, products="all")
             st = cli.run(b, solver=solver, backend="cpu", quiet=True, products="all")
@@ -162,11 +162,13 @@ def test_boann_restart_keeps_the_rain_still_to_fall_in_float32():
     decks = {"nit": (np.kron(z, fine), 45.0, np.kron(h, fine), ("subgrid 2",), "a__src", "a__V"),
              "acc": (z, 90.0, h, (), "a__inq", "a__h"),
              "fv": (z, 90.0, h, (), "a__vmax", "a__h"), "fv2": (z, 90.0, h, (), "a__vmax", "a__h"),
+             "fv2h": (z, 90.0, h, (), "a__vmax", "a__h"),
              "dg2": (z, 90.0, h, (), "a__vmax", "a__hmax")}
     runs = {"nit": lambda p: engine_nit.run_par(p, backend="cpu", precision="f32"),
             "acc": lambda p: engine_acc9.run_par(p, backend="cpu32"),
             "fv": lambda p: engine_fv.run_par(p, backend="cpu", order=1),
             "fv2": lambda p: engine_fv.run_par(p, backend="cpu", order=2),
+            "fv2h": lambda p: engine_fv.run_par(p, backend="cpu", order=2, one_stage=True),
             "dg2": lambda p: engine_fv.run_par(p, backend="cpu", order=3)}
     tmp = tempfile.mkdtemp(prefix="boann_restart_r32_")
     try:

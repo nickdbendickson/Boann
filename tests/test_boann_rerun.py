@@ -570,7 +570,7 @@ def test_boann_rerun_a_resume_misses_the_snapshots_before_it():
     need_cpu_build()
 
     def go(d):
-        for s in ("acc", "fv", "fv2", "dg2", "nit"):
+        for s in ("acc", "fv", "fv2", "fv2h", "dg2", "nit"):
             f = os.path.join(d, s)
             p, res = _flood(f, s, lines=["restartint 250"]), os.path.join(f, "results")
             ck = shutil.copy(_cancelled(p, s), os.path.join(f, "ck.npz"))
@@ -783,7 +783,7 @@ def test_boann_rerun_run_on_without_rain_resumes():
     def go(d):
         extra = ["losses greenampt", "ga_ks 10", "ga_psi 100", "ga_dtheta 0.2", "runon",
                  "restartint 200", "saveint 0"]
-        for s in ("acc", "fv", "fv2", "dg2", "nit"):
+        for s in ("acc", "fv", "fv2", "fv2h", "dg2", "nit"):
             p = _deck(d, extra, solver=s)
             _run(p, s)
             whole = _peak(p)

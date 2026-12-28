@@ -6,7 +6,7 @@ same kernels (C++, OpenMP). Python 3.9+ and numpy; a working C++ compiler for th
 (`g++` preferred; `boann check` smoke-compiles so a PATH stub without headers is not reported ready).
 
 ```
-python3 boann.py run DECK.par  [--solver acc|fv|fv2|dg2|subfv|nit] [--backend auto|metal|opencl|cpu]
+python3 boann.py run DECK.par  [--solver acc|fv|fv2|fv2h|dg2|subfv|nit] [--backend auto|metal|opencl|cpu]
                                [--precision auto|single|double]
 python3 boann.py run CASE.toml                 # a TOML case (see boann/hydro/tomldeck.py)
 python3 boann.py convert CASE.toml             # the .par a TOML case runs as

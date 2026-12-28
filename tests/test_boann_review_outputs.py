@@ -153,7 +153,7 @@ def _bed_under(solver, backend):
 
 def test_boann_sampled_water_surface_stands_on_the_breached_bed():
     need_cpu_build()
-    for solver, backend in (("acc", "cpu"), ("acc", "cpu32"), ("fv", "cpu"), ("fv2", "cpu"),
+    for solver, backend in (("acc", "cpu"), ("acc", "cpu32"), ("fv", "cpu"), ("fv2", "cpu"), ("fv2h", "cpu"),
                             ("dg2", "cpu")):
         _bed_under(solver, backend)
 
@@ -165,7 +165,7 @@ def test_boann_sampled_water_surface_stands_on_the_breached_bed_through_opencl()
     _need_opencl()
     for zero_copy in ("0", None):
         with _env(DAMSAFETY_MF_CL_ZEROCOPY=zero_copy):
-            for solver in ("acc", "fv", "fv2", "dg2"):
+            for solver in ("acc", "fv", "fv2", "fv2h", "dg2"):
                 _bed_under(solver, "opencl")
 
 

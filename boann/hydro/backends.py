@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -54,6 +55,7 @@ FV_KERNEL_SOURCE = os.path.join(HERE, "kernels_fv.metal")
 FV_CPU_SOURCE = os.path.join(HERE, "cpu_kernels_fv.cpp")
 FV2_KERNEL_SOURCE = os.path.join(HERE, "kernels_fv2.metal")
 FV2_CPU_SOURCE = os.path.join(HERE, "cpu_kernels_fv2.cpp")
+FV2H_CPU_SOURCE = os.path.join(HERE, "cpu_kernels_fv2h.cpp")
 DG2_KERNEL_SOURCE = os.path.join(HERE, "kernels_dg2.metal")
 DG2_CPU_SOURCE = os.path.join(HERE, "cpu_kernels_dg2.cpp")
 
@@ -79,7 +81,7 @@ def tile_count(ny, nx):
 OPTIONAL_KERNELS = frozenset(("k_ndep", "k_ndep_fv", "k_ndep_dg2", "k_viscn_dg2", "k_viscf_dg2",
                               "k_visca_dg2", "k_culv_rate", "k_culv_apply", "k_culv_rate_fv2",
                               "k_culv_apply_fv2", "k_culv_rate_subfv", "k_culv_apply_subfv",
-                              "k_culv_draw_subfv", "k_draw", "k_draw_nit")
+                              "k_culv_draw_subfv", "k_culv_draw_fv2h", "k_draw", "k_draw_nit")
                              + tuple("k_culv_" + k + s for k in ("room", "draw", "book")
                                      for s in ("", "_fv2", "_dg2", "_fvq")))
 FV_KERNELS = ("k_begin_fv", "k_culv_rate", "k_culv_apply", "k_culv_room", "k_culv_draw",
@@ -89,6 +91,9 @@ FV2_KERNELS = ("k_stage_p_fv2", "k_begin_fv2", "k_culv_rate_fv2", "k_culv_apply_
                "k_culv_room_fv2", "k_culv_draw_fv2", "k_culv_book_fv2", "k_save_fv2",
                "k_faces_fv2", "k_cont_fv2", "k_stage_c_fv2", "k_end_fv2", "k_tclear_fv2",
                "k_tseed_fv2", "k_tgrow_fv2")
+# the one-stage FV2 (solver fv2h): its own faces, cells and step end, the rest FV2's
+FV2H_KERNELS = ("k_begin_fv2h", "k_culv_rate_fv2", "k_culv_apply_fv2", "k_faces_fv2h",
+                "k_culv_room_fv2", "k_culv_draw_fv2h", "k_culv_book_fv2", "k_cont_fv2h", "k_end_fv2h", "k_tclear_fv2", "k_tseed_fv2", "k_tgrow_fv2")
 DG2_KERNELS = ("k_stage_p_dg2", "k_begin_dg2", "k_ndep_dg2", "k_save_dg2", "k_limit_dg2",
                "k_faces_dg2", "k_culv_room_dg2", "k_culv_draw_dg2",
                "k_culv_book_dg2",
@@ -199,6 +204,19 @@ def fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n
     nhs = cells + (ny * (nx + 1) + (ny + 1) * nx if split else 0)
     return base + [("h0", f, cells), ("hu0", f, cells), ("hv0", f, cells), ("hs", f, nhs),
                    ("tseed", u, tile_count(ny, nx)), ("ton", u, tile_count(ny, nx))]
+
+
+def fv2h_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
+                       loss=False, rain=False, part=False, n_share=0):
+    """FV2's 30 buffers for the one-stage step (solver fv2h), which keeps nothing of the step before:
+    hu0 and hv0 are an x and a y face grid, the normal momentum each face's + side sees (FV1's fxs and
+    fys), h0 and hs are not used, and vmax carries FV1's one grid of leftovers with rain."""
+    lay = fv2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl, n_culv_src=n_culv_src,
+                            n_cblock=n_cblock, loss=loss, part=part, n_share=n_share)
+    size = {"h0": 1, "hs": 1, "hu0": ny * (nx + 1), "hv0": (ny + 1) * nx}
+    if rain:
+        size["vmax"] = 3 * ny * nx
+    return [(n, t, size.get(n, c)) for n, t, c in lay]
 
 
 def dg2_buffer_layout(ny, nx, n_src, n_series, n_values, n_wl=0, n_culv_src=0, n_cblock=0,
@@ -324,11 +342,11 @@ def draw_plan(p, name):
     return [(name, (1, 1, 1))] if getattr(p, "shared_cells", 0) else []
 
 
-def settle_plan(p, scheme="", book=True):
+def settle_plan(p, scheme="", book=True, draw=None):
     """The FV solvers' three, after the faces: what each shared cell has (one thread each), the
     draws where that is too little (one thread), and what each link moved (one thread each)."""
     nc = int(getattr(p, "shared_cells", 0))
-    out = [("k_culv_room" + scheme, (nc, 1, 1)), ("k_culv_draw" + scheme, (1, 1, 1))]
+    out = [("k_culv_room" + scheme, (nc, 1, 1)), ("k_culv_draw" + (draw or scheme), (1, 1, 1))]
     return (out + [("k_culv_book" + scheme, (int(p.n_culv), 1, 1))] * book) if nc else []
 
 
@@ -384,6 +402,20 @@ def _fv2_tile_plan(p):
 
 FV2_SPEC = Spec("fv2", FV2_KERNEL_SOURCE, SHIM, FV2_CPU_SOURCE, FV2_KERNELS, Params, _fv2_plan,
                 tile_plan=_fv2_tile_plan)
+
+
+def _fv2h_plan(p):
+    one = (1, 1, 1)
+    # one MUSCL-Hancock step: the faces take their cells half a step ahead themselves, then one update
+    nc = int(getattr(p, "n_culv", 0))
+    culv = [("k_culv_rate_fv2", (nc, 1, 1)), ("k_culv_apply_fv2", one)] if nc else []
+    return [("k_begin_fv2h", one)] + culv + [
+            ("k_faces_fv2h", (p.wc + 1, p.wr + 1, 1))] + settle_plan(p, "_fv2", draw="_fv2h") + [
+            ("k_cont_fv2h", (p.wc, p.wr, 1)), ("k_end_fv2h", one)]
+
+
+FV2H_SPEC = Spec("fv2h", FV2_KERNEL_SOURCE, SHIM, FV2H_CPU_SOURCE, FV2H_KERNELS, Params, _fv2h_plan,
+                 tile_plan=_fv2_tile_plan)
 
 
 def _dg2_plan(p):
@@ -1065,10 +1097,38 @@ def _openmp_wanted():
     return os.environ.get("DAMSAFETY_MF_OPENMP", "1").strip().lower() not in ("0", "no", "false", "off")
 
 
+# Boann 16.1.4: one build at a time in a process. Workers that all need a library nobody has built
+# yet (a batch tool's first dams after an update) each compiled it; on Windows the first to finish
+# loaded its copy, the others could not put theirs over a loaded DLL, went on to the one-core build
+# and the last of them failed with "could not replace the cached copy". The others now wait and
+# take the first one's copy.
+_BUILD_LOCK = threading.RLock()
+PUBLISH_WAIT_S = 10.0         # how long to wait for another process's hash file
+
+
+def _published(out, log=None, wait=0.0):
+    """True when `out` is a cached library that verifies and opens, waiting up to `wait` seconds
+    for the process that put it there to write its hash beside it (it replaces the library, then
+    writes the hash)."""
+    end = time.monotonic() + wait
+    while True:
+        if os.path.isfile(out) and _cache_verified(out) and _loads(out, log):
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
+
+
 def build_cpu_library(spec=FV_SPEC, log=None):
     """The CPU build of the kernels, its path: a prebuilt library shipped with the plugin for
     these exact sources, else one compiled here once per source version (OpenMP first, the
-    one-core build if the compiler has no OpenMP)."""
+    one-core build if the compiler has no OpenMP). Threads of one process build one at a time, so
+    those that wait find the library the first one built."""
+    with _BUILD_LOCK:
+        return _build_cpu_library(spec, log)
+
+
+def _build_cpu_library(spec, log):
     ext = library_ext()
     kinds = [True, False] if _openmp_wanted() else [False]
     for omp in kinds:
@@ -1126,6 +1186,11 @@ def build_cpu_library(spec=FV_SPEC, log=None):
                         os.remove(tmp)
                     except OSError:
                         pass
+                    # 16.1.4: another process built the same sources while this one compiled and
+                    # has its copy open. That copy is this build: use it once its hash is written,
+                    # and do not go on to the one-core build or mark OpenMP as failed.
+                    if _published(out, log, wait=PUBLISH_WAIT_S):
+                        return out
                     err = "built the CPU library but could not replace the cached copy at {} (is " \
                           "it in use by another process?): {}".format(out, e)
                     continue
@@ -1146,8 +1211,10 @@ def build_cpu_library(spec=FV_SPEC, log=None):
                     if sys.platform == "darwin" else ""))
     if not cxx:
         raise BackendError("no C++ compiler (c++, clang++ or g++) for the engine's CPU build, and no "
-                           "prebuilt library for {} in this plugin (a release zip ships them)".format(
-                               platform_tag()))
+                           "prebuilt library of {} in {} precision for {} in this plugin (a release zip "
+                           "ships them)".format(spec.base.name,
+                                                "double" if spec.real == np.float64 else "single",
+                                                platform_tag()))
     raise BackendError("the CPU kernels did not compile:\n" + err)
 
 
@@ -1706,7 +1773,7 @@ class MetalBackend:
 
 # the solvers 'auto' runs on an Intel Arc: the ones timed on it (the quadtree solvers, NIT and the
 # grid tools stay on the CPU build), in single and in double ("acc9" is ACC's double)
-AUTO_ARC = frozenset(("fv", "fv2", "dg2", "subfv", "acc9g", "acc9"))
+AUTO_ARC = frozenset(("fv", "fv2", "fv2h", "dg2", "subfv", "acc9g", "acc9"))
 
 
 def auto_arc(spec, log=None):

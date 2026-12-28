@@ -97,7 +97,7 @@ import os
 import numpy as np
 
 from .bc9 import side_values
-from .deckio import EngineError, _load, _read_asc, _time_scale
+from .deckio import EngineError, _load, _read_asc, _time_scale, word_off
 
 METHODS = ("scs", "greenampt", "none")
 FROZEN = ("restricted", "limited", "unlimited")
@@ -284,8 +284,7 @@ def from_par(par, wd, shape, valid, has_rain=True):
         melt = (np.asarray(melt[0], np.float64), np.asarray(melt[1], np.float64) * MM_PER_H)
     elif any(_given(par, k) for k in ("snow_ddf", "snow_tbase", "swe", "swefile")):
         raise EngineError("the snow words need snowmelt (a melt-rate series) or snow_tempfile")
-    runon = _given(par, "runon") and str(par.get("runon")).strip().lower() not in (
-        "0", "0.0", "off", "no", "false")       # 0.0: a TOML case's 0 up to 16.1.0 (engine_nit._flag)
+    runon = _given(par, "runon") and not word_off(par.get("runon"))
     if m == "none" and fz is None and melt is None:
         if runon:
             raise EngineError("'runon' needs losses greenampt")

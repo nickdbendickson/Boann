@@ -204,6 +204,7 @@ def _rain_run(kind, case, rain=5.0, melt=None):
     from boann.hydro import engine_accq as eaq
     from boann.hydro import engine_dg2 as dg2
     from boann.hydro import engine_fv2 as fv2
+    from boann.hydro import engine_fv2h as fv2h
     from boann.hydro import engine_fvq as efq
     d = tempfile.mkdtemp(prefix="btr_rain_")
     try:
@@ -214,15 +215,15 @@ def _rain_run(kind, case, rain=5.0, melt=None):
             del s["pool_mask"]
             with open(spec, "w", encoding="utf-8") as f:
                 json.dump(s, f)
-        eng = {"fv": efv, "acc": e9, "fvq": efq, "accq": eaq, "fv2": fv2, "dg2": dg2}[kind]
+        eng = {"fv": efv, "acc": e9, "fvq": efq, "accq": eaq, "fv2": fv2, "fv2h": fv2h, "dg2": dg2}[kind]
         kw = {"levels": _fine(case)} if kind in ("fvq", "accq") else {}
         st = eng.run_par(par, backend="cpu", log=lambda *_a, **_k: None, **kw)
-        return _trig("fv" if kind in ("fv2", "dg2") else kind, st), _out(d)
+        return _trig("fv" if kind in ("fv2", "fv2h", "dg2") else kind, st), _out(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
 
-RAIN_KINDS = KINDS + ("fv2", "dg2")
+RAIN_KINDS = KINDS + ("fv2", "fv2h", "dg2")
 
 
 def test_breach_trigger_is_not_met_by_rain_on_a_dry_crest():
@@ -551,6 +552,7 @@ def _reservoir_rain(backend):
                 trigger_duration_s=0.0, cells=cells)
     runs = {"acc": e9.run_par, "accq": eaq.run_par, "fvq": efq.run_par,
             "fv": ef.run_par, "fv2": lambda p, **k: ef.run_par(p, order=2, **k),
+            "fv2h": lambda p, **k: ef.run_par(p, order=2, one_stage=True, **k),
             "dg2": lambda p, **k: ef.run_par(p, order=3, **k)}
     for kind, run in runs.items():
         if kind[:2] in ("fv", "dg") and backend == "cpu32":

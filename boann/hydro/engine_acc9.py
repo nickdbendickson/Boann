@@ -805,10 +805,10 @@ def _run(d, bk, progress, cancel, say):
                           d.saveint, restart.frame_sums(resumed[4]) if resumed else ())
 
     def track(t):
-        h = h_now()
+        vel, _faces = trk.needs(t)
         qx, qy = eng.faces()
-        u, v = tracker.cell_velocity(qx, qy, h)
-        trk.sample(t, h, u, v, faces=(qx, qy), z=bed)
+        u, v = tracker.cell_velocity(qx, qy, h_now()) if vel else (None, None)
+        trk.sample(t, eng.grid("h"), u, v, faces=(qx, qy), z=bed)
 
     # the batch halts for each product sample due on its way (run_steps)
     halts = dict(due=lambda: trk.next_t, sample=track) if trk is not None else {}
@@ -872,12 +872,19 @@ def _run(d, bk, progress, cancel, say):
             tot["ret"] = tot.get("ret", 0.0) + lo.book_return(eng.add_water(back)) * dx2
         lo.end_interval(h_now() if lo.wants_depth() else None)
 
+    # what the outflow's booking can be off by: up to the restart file's time on the backend that
+    # wrote it, which may be another one, and from there on this one
+    edge = [0.0, 0.0]                           # m3 booked so far, and the time it goes on from
+
+    def edge_rounding(t):
+        return edge[0] + outflow_rounding(d, bk.kind, t - edge[1], bk.real)
+
     def checkpoint(t):
         n_wd = 0 if d.depthoff or not snaps.size else 1 + sum(k <= t for k in snap_k)
         ck.save(t, bk.arrays, {
             "snap_k": n_wd,
             "win": eng.win, "next_mass": next_mass, "qin": qin, "qout": qout, "lastdt": lastdt,
-            "v_start": v_start, "tot": tot, "mass_rows": mass_rows, "gauge_rows": gauge_rows,
+            "v_start": v_start, "tot": tot, "edge_rounding": edge_rounding(t), "mass_rows": mass_rows, "gauge_rows": gauge_rows,
             "culvert_rows": culvert_rows, "struct_rows": struct_rows,
             "last_row": last_row, "mindt_int": mindt_int[0],
             "losses": {"state": lo.state(), "plan": loss_plan} if lo is not None else None},
@@ -891,6 +898,7 @@ def _run(d, bk, progress, cancel, say):
             next_mass, qin, qout, lastdt = rs["next_mass"], rs["qin"], rs["qout"], rs["lastdt"]
             v_start = rs["v_start"]
             tot.update(rs["tot"])
+            edge[:] = rs["edge_rounding"], t
             if lo is not None and rs.get("losses"):
                 # the interval's factors as they were, so the resumed run is the uninterrupted one
                 lo.restore(rs["losses"]["state"])
@@ -1037,7 +1045,7 @@ def _run(d, bk, progress, cancel, say):
         "outflow_m3": tot["vout"], "rain_m3": tot["rain"], "clipped_m3": tot["clip"],
         "mass_error_m3": v_end - v_start - (tot["vin"] + tot["rain"]) + tot["vout"]
         + tot["runon"] - tot.get("ret", 0.0),
-        "outflow_rounding_m3": outflow_rounding(d, bk.kind, d.sim_time, bk.real),
+        "outflow_rounding_m3": edge_rounding(d.sim_time),
         "window": list(eng.win) if eng.win else None,
     }
     if lo is not None:

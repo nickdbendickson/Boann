@@ -62,7 +62,7 @@ def test_boann_review_an_empty_pool_lets_out_only_its_inflow():
                 total = tab["breach_m3s"] + tab["spillway_m3s"]
                 assert abs(total[-1] - 7.0) < 1e-9, (what, total[-1])
                 assert total.max() > 200.0, what
-                assert len(r.warnings()) == 1 and "104 m" in r.warnings()[0], r.warnings()
+                assert len(r.warnings) == 1 and "104 m" in r.warnings[0], r.warnings
     # the pool fills again once more comes in than flows out at the lowest level, and empties again
     r = _res(dt_s=10.0, inflow=[[0.0, 0.0], [1.0, 0.0], [1.5, 900.0], [2.0, 900.0], [2.5, 0.0]],
              breach={"hours": 0.0}, **tables["no water below"])
@@ -122,8 +122,8 @@ def test_boann_review_the_storage_table_warning_says_what_the_table_holds():
     def said(storage, **kw):
         r = _res(storage=storage, **kw)
         r.route(2 * 3600.0)
-        assert len(r.warnings()) == 1, r.warnings()
-        return r.warnings()[0]
+        assert len(r.warnings) == 1, r.warnings
+        return r.warnings[0]
     # tables that reach the breach bottom (100 m) and hold no water below 102 m: nothing to ask for
     for low in ([[100, 0]], [[90, 0], [99, 0]], [[101, 0]]):
         w = said(low + [[102, 0], [110, 1e6]])
@@ -147,7 +147,7 @@ def test_boann_review_the_warning_of_a_pool_given_by_area_asks_for_no_volume():
                         ({"area_m2": 8000.0, "floor": 102.0}, "floor is at level 102 m")):
         r = _res(start_level=107.0, **given)
         r.route(4 * 3600.0)
-        w, = r.warnings()
+        w, = r.warnings
         assert says in w and "the breach (bottom 100 m) still flows there" in w, w
         assert "m3" not in w and "Give the table" not in w and "Only if the pool does hold water below" in w, w
 
@@ -204,7 +204,7 @@ def test_boann_review_toml_integers_and_false_reach_the_nit_deck():
         assert par["nitslopegate"] == "0 0.02" and d.slope_gate == (0.0, 0.02), par
         assert d.theta_min == 1.0 and par["sim_time"] == "900" and par["arrival_depths"] == "1 2.5"
         # these words are on wherever they stand in a deck, whatever follows them
-        assert "padaptive" not in par and "nolimitslopes" not in par and par["depthoff"] == "1", par
+        assert "padaptive" not in par and "nolimitslopes" not in par and par["depthoff"] is True, par
         # a deck an earlier version wrote from a TOML case
         with open(os.path.join(tmp, "run.par"), "a") as f:
             f.write("nitfloor 0.0\nnitcrests 0.0\n")
@@ -255,7 +255,8 @@ def test_boann_review_toml_false_turns_off_what_is_on_by_default():
         assert run("on", "limitslopes = true") == held
         for off in ("false", "0", "0.0", '"0"', '"off"'):
             assert fvdeck.Deck(deck("w", "limitslopes = " + off)).dg2_limiter is False, off
-            assert fvdeck.Deck(deck("w", "nolimitslopes = " + off)).dg2_limiter is True, off
+            if '"' not in off:                  # a stand-alone word takes no text (16.1.6)
+                assert fvdeck.Deck(deck("w", "nolimitslopes = " + off)).dg2_limiter is True, off
         for on in ("true", "1", '"on"'):
             assert fvdeck.Deck(deck("w", "limitslopes = " + on)).dg2_limiter is True, on
         with open(deck("w", "culvert_relax = false\nculvert_sense = false\nqt_dryskip = false\n"

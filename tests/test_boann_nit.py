@@ -1478,3 +1478,45 @@ def test_nit_kernel_equals_the_float64_reference_on_a_ragged_edge():
             assert abs(vin / (0.09 / 3600.0 * 350.0 * valid.sum() * 4.0) - 1.0) < 1e-9, (extra, vin)
     finally:
         shutil.rmtree(d, True)
+
+
+def test_nit_rain_falls_on_the_valid_ground_only():
+    """16.1.6: a coarse cell that is partly no-data, or partly past the grid's edge (a grid that is
+    not a multiple of the sub-grid factor), took rain over its whole area: 19 % too much on a
+    round watershed, with the mass balance at 0 %. Rain falls on the valid fine cells, with and
+    without losses; a grid of whole coarse cells is computed as it was (no rain share)."""
+    _need_cpu_build()
+    en, nb = _mods()[:2]
+    rain = "x\n2 seconds\n30 0\n30 3600\n"                 # 15 mm in the 1800 s run
+    yy, xx = np.mgrid[:60, :60]
+    grids = (("whole", np.zeros((20, 20)), False),
+             ("odd", np.zeros((21, 21)), True),
+             ("hole", np.where(xx[:20, :20] >= 17, np.nan, 0.0), True),
+             ("round", np.where((yy - 30) ** 2 + (xx - 30) ** 2 < 24 ** 2, 0.0, np.nan), True))
+    d = tempfile.mkdtemp(prefix="nit_rain_valid_")
+    try:
+        for name, z, partly in grids:
+            fell = 0.015 * np.isfinite(z).sum() * 100.0
+            for r in (2, 4):
+                for prec, tol in (("double", 1e-9), ("single", 2e-4)):
+                    for loss in ((), ("losses scs", "cn 100")):
+                        tag = "{}_{}_{}_{}".format(name, r, prec, len(loss))
+                        par = _deck(os.path.join(d, tag), z, 10.0, 1800.0, rain=rain,
+                                    extra=("subgrid {}".format(r),) + loss)
+                        s = en.run_par(par, backend="cpu", precision=prec)
+                        assert abs(s["rain_m3"] - fell) < tol * fell, (tag, s["rain_m3"], fell)
+                        assert abs(s["final_volume_m3"] - fell) < tol * fell, (tag, s, fell)
+                        assert abs(s["mass_error_m3"]) < tol * fell, (tag, s)
+                        if loss:
+                            assert abs(s["rain_gross_m3"] - fell) < tol * fell, (tag, s, fell)
+        # the rain share is carried only where it is needed
+        for name, z, partly in grids:
+            deck = en.Deck(_deck(os.path.join(d, "s_" + name), z, 10.0, 1800.0, rain=rain,
+                                 extra=("subgrid 4",)))
+            bk = nb.make_backend("cpu")
+            try:
+                assert en.Model(deck, bk).share is partly, name
+            finally:
+                bk.close()
+    finally:
+        shutil.rmtree(d, True)

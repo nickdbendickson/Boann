@@ -123,7 +123,7 @@ def _culverts(reverse):
     return out
 
 
-FED = ("fv", "fv2", "dg2", "fvq", "subfv", "acc", "accq", "nit")
+FED = ("fv", "fv2", "fv2h", "dg2", "fvq", "subfv", "acc", "accq", "nit")
 # four wide boxes whose inlets are one cell and whose inverts lie 3 m down, for the quadtrees (no
 # pumps there): they ask for all the cell has
 DEEP = ["c{} 5.5 5.5 22.5 {} shape=box span=10 rise=3.2 inv_up=-3 inv_dn=-3 length=18".format(
@@ -239,7 +239,7 @@ def test_boann_shared_intake_other_solvers_make_no_water():
     """NIT, FV1, FV2, DG2 and sub-grid FV on the pump decks; the quadtree FV1 (no pumps) on four
     culverts at the default draw cap."""
     need_cpu_build()
-    for solver in ("nit", "fv", "fv2", "dg2", "subfv"):
+    for solver in ("nit", "fv", "fv2", "fv2h", "dg2", "subfv"):
         for name, kw in (("three pumps, one cell", dict(pumps=THREE)),
                          ("overlapping patches", dict(pumps=WIDE))):
             s, _h = _run(solver, **kw)
@@ -296,7 +296,7 @@ def test_boann_shared_intake_is_not_cut_where_the_faces_bring_the_water():
     need_cpu_build()
     pumps = [_pump(n, 27.5, 27.5, 177.5, 7.5 + 10 * k, q=10.0) for k, n in enumerate("abcd")]
     decks = [(sv, dict(pumps=pumps, dx=5.0, west=1.0, sim=60.0, extra=[]))
-             for sv in ("fv", "fv2", "dg2", "acc", "nit", "subfv")]
+             for sv in ("fv", "fv2", "fv2h", "dg2", "acc", "nit", "subfv")]
     boxes = ["c{} 18.5 6.5 22.5 {} shape=box span=1 rise=1.5 inv_up=0 inv_dn=0 length=4".format(
         k, 2.5 + 2 * k) for k in range(4)]
     decks.append(("fvq", dict(culverts=boxes, west=1.0, sim=20.0, extra=[])))
@@ -314,7 +314,7 @@ def test_boann_shared_intake_on_a_rough_bed_makes_no_water():
     all a cell of a rough, shallow pool has leave no stage of it below empty."""
     need_cpu_build()
     pumps = [_pump(n, 11.5, 6.5, 35.5, 3.5 + 2 * k, q=5.0) for k, n in enumerate("abc")]
-    for solver in ("fv2", "dg2", "fv", "nit"):
+    for solver in ("fv2", "fv2h", "dg2", "fv", "nit"):
         s, _h = _run(solver, pumps=pumps, west=0.1, rough=0.1, sim=20.0, extra=[])
         assert _made(s) < 1e-4, "{}: {:.2e} m3 made".format(solver, _made(s))
 
@@ -323,7 +323,7 @@ def test_boann_shared_intake_at_draw_cap_1_makes_no_water():
     """FV1 has no limit on what a cell's faces take: with culvert_drawcap 1 the links and they took
     the water twice."""
     need_cpu_build()
-    for solver in ("fv", "fv2", "dg2"):
+    for solver in ("fv", "fv2", "fv2h", "dg2"):
         s, _h = _run(solver, pumps=THREE[:2], sim=15.0, extra=FREE + ["culvert_drawcap 1"])
         assert _made(s) < 1e-4, "{}: {:.2e} m3 made".format(solver, _made(s))
 
@@ -333,7 +333,7 @@ def test_boann_shared_intake_that_is_cut_says_so():
     the stats hold the volumes. A pump on its own does not."""
     need_cpu_build()
     alone = _pump("alone", 12.5, 9.5, 35.5, 9.5, q=0.01)
-    for solver in ("acc", "nit", "fv", "fv2", "dg2", "subfv"):
+    for solver in ("acc", "nit", "fv", "fv2", "fv2h", "dg2", "subfv"):
         s, _h = _run(solver, pumps=THREE + [alone])
         said = [w for w in s["warnings"] if "delivered less than asked for" in w]
         assert len(said) == 1 and said[0].startswith("3 culverts or pumps"), (solver, s["warnings"])
@@ -367,7 +367,7 @@ def test_boann_shared_intake_that_holds_enough_changes_nothing():
     pumps = [_pump("a", 5.5, 5.5, 35.5, 5.5, q=0.05), _pump("b", 5.5, 5.5, 30.5, 5.5, q=0.04),
              _pump("c", 9.5, 5.5, 33.5, 5.5, q=0.03)]
     real, seen = cv.kernel_pack, []
-    for solver in ("acc", "nit", "fv", "fv2", "dg2", "subfv"):
+    for solver in ("acc", "nit", "fv", "fv2", "fv2h", "dg2", "subfv"):
         runs = [_run(solver, pumps=pumps, extra=[])[0]]
         cv.kernel_pack = _unmarked(real, seen)
         try:

@@ -6,11 +6,14 @@ batching and windowing, the Metal/CPU backend - is shared with engine_fv; only t
 order differs (kernels_fv2.metal instead of kernels_fv.metal, run with order=2).
 
 Run it alone:  python -m metalflood.engine_fv2 run.par [-backend metal|cpu] [-v]"""
+from . import precision as pr
 from .engine_fv import Deck, Engine, EngineError, Cancelled  # noqa: F401
 from .engine_fv import run_par as _run_par_fv
 
 NAME = "Boann, shock-capturing 2nd order (MUSCL + SSP-RK2, on the GPU via Metal)"
 VERSION = "0.13.0"    # 0.13.0 (Boann 17.0.0): FREE is taken per edge cell (a FREE and HFIX side could end in NaN), links that share a cell are held to the water it has, a breach cuts the breaklines on its notch; 0.12.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add_rk), so rain on deep water is all kept; without rain nothing moves.
+# was: VERSION = "0.12.1"    # 0.12.1 (Boann 16.1.9): the outflow floor at a FREE edge stops at the wave speed, a cell under a water level takes no FREE edge slope, and a water level lets water in no faster than its own waves (results move at those edges).
+# was: VERSION = "0.12.0"    # 0.12.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add_rk), so rain on deep water is all kept; without rain nothing moves.
 # was: VERSION = "0.11.1"    # 0.11.1 (Boann 15.0.1): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt), so the first step of an inflow on dry ground no longer makes water in the depth clip.
 # was: VERSION = "0.11.0"    # 0.11.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
 # was: VERSION = "0.10.1"    # 0.10.1 (Boann 14.16.4): wet-window fix: on a GPU a SIMD group reported its wet cells only when its first cell was wet, so in a flood a few cells wide the run window could stop growing and the water past it was lost. CPU-build results do not move.
@@ -34,6 +37,7 @@ def run_par(par_path, progress=None, cancel=None, log=None, backend="auto",
 
 
 def main(argv):
+    prec, argv = pr.from_argv(argv)
     backend = "auto"
     for i, x in enumerate(argv):
         if x in ("-backend", "--backend") and i + 1 < len(argv):
@@ -43,7 +47,7 @@ def main(argv):
         print(NAME + " " + VERSION)
         return 0
     try:
-        stats = run_par(args[-1], log=print, backend=backend)
+        stats = run_par(args[-1], log=print, backend=backend, precision=prec)
     except (EngineError, OSError, ValueError) as e:
         print("ERROR: {}".format(e))
         return 1

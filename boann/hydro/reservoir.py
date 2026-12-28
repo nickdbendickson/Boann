@@ -468,6 +468,7 @@ class Reservoir:
             seg = self.inject
             tp = seg.mean(axis=0) if len(seg) <= 2 else seg[len(seg) // 2]
         self.tail_point = (float(tp[0]), float(tp[1]))
+        self.below_table_s = self.empty_s = None      # route() sets them
 
     def q_in(self, t):
         return float(np.interp(t, *self.inflow))
@@ -598,6 +599,7 @@ class Reservoir:
                 "tailwater_m", "invert_m", "bottom_width_m")
         return {k: a[:, i] for i, k in enumerate(keys)}
 
+    @property
     def warnings(self):
         """What to say of the last routing, for run.json."""
         if self.below_table_s is None:
@@ -903,8 +905,8 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
                "reservoir_passes_max": res.passes, "reservoir_tol": res.tol,
                "reservoir_notes": list(br.source), "reservoir_csv": csv_out,
                "reservoir_deck": par_out}
-    if res.warnings():
-        summary["reservoir_warnings"] = res.warnings()
+    if res.warnings:
+        summary["reservoir_warnings"] = res.warnings
     if table_now:
         write_table(csv_out, table)
     else:

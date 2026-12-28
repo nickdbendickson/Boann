@@ -103,11 +103,13 @@ def cells_under(shape_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf):
 
 def bilinear(wse_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf, rows=512):
     """Step 1: the wet coarse levels (NaN = dry) interpolated to the centre of each fine pixel.
-    Returns the fine level, NaN where none of the four nearest coarse centres is wet and outside the
-    coarse grid. The outer half of an edge cell, past the outermost centres, has the edge's level."""
+    Returns the fine level, NaN where none of the four nearest coarse centres is wet and where
+    the pixel lies off the coarse grid (16.1.6: the edge cell's level ran on over all the fine
+    ground past the coarse grid's edge)."""
     w = np.asarray(wse_c, np.float64)
     nyc, nxc = w.shape
     nyf, nxf = shape_f
+    _j, _i, okj, oki = cells_under(w.shape, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf)
     wet = np.isfinite(w)
     w0 = np.where(wet, w, 0.0)
     fw = wet.astype(np.float64)
@@ -131,7 +133,7 @@ def bilinear(wse_c, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf, rows=512):
                 num += k * w0[jj[:, None], ii[None, :]]
                 den += k
         # a pixel in a wet coarse cell always has weight on its own centre (>= 1/4)
-        good = den > 1e-12
+        good = (den > 1e-12) & okj[r0:r1, None] & oki[None, :]
         out[r0:r1] = np.where(good, num / np.where(good, den, 1.0), np.nan)
     _j, _i, okj, oki = cells_under(w.shape, xll_c, ytop_c, dxc, shape_f, xll_f, ytop_f, dxf)
     out[~okj, :] = np.nan
@@ -212,13 +214,12 @@ def downscale(wse_c, dem_f, *, xll_c, ytop_c, dxc, xll_f, ytop_f, dxf, method="b
     if method == "nearest":
         w = wn
     else:
-        _j, _i, okj, oki = cells_under(np.shape(wse_c), *geo)
         w = bilinear(wse_c, *geo)
         if method == "costgrow" and grow_cells > 0:
             # measured from the wet cell's edge; the bilinear level already reaches half a cell
             w = grow(w, int(np.ceil(max(grow_cells - 0.5, 0.0) * dxc / dxf - 1e-9)))
-            w[~okj, :] = np.nan              # nor does it grow off the coarse grid
-            w[:, ~oki] = np.nan
+            _j, _i, okj, oki = cells_under(np.shape(wse_c), *geo)
+            w = np.where(okj[:, None] & oki[None, :], w, np.nan)    # no growth past the edge
     with np.errstate(invalid="ignore"):
         h = np.where(ok & np.isfinite(w), w - z, 0.0)
     cand = h > h_dry

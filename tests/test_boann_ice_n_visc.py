@@ -689,7 +689,7 @@ def test_boann_ice_n_visc_refusals():
     ndepthfile."""
     _need_cpu_build()
     from boann.hydro import (engine_acc9, engine_accq, engine_fv,
-                                                  engine_fv2, engine_fvq, engine_nit,
+                                                  engine_fv2, engine_fv2h, engine_fvq, engine_nit,
                                                   engine_subfv)
     from boann.hydro.cases import valley_deck
     from boann.hydro.deckio import EngineError
@@ -698,6 +698,7 @@ def test_boann_ice_n_visc_refusals():
         cases = [((engine_acc9.run_par, ()), "visc wu", "eddy viscosity"),
                  ((engine_fv.run_par, ()), "visc wu", "eddy viscosity"),
                  ((engine_fv2.run_par, ()), "visc wu", "eddy viscosity"),
+                 ((engine_fv2h.run_par, ()), "visc wu", "eddy viscosity"),
                  ((engine_nit.run_par, ("subgrid 2",)), "visc wu", "eddy viscosity"),
                  ((engine_subfv.run_par, ("subgrid 2",)), "visc wu", "eddy viscosity"),
                  ((engine_fvq.run_par, ()), "visc wu", "eddy viscosity"),
@@ -710,6 +711,7 @@ def test_boann_ice_n_visc_refusals():
                  ((engine_acc9.run_par, ()), "ndepth 1 0.08 0.5 0.04", "Y1 < Y2"),
                  ((engine_acc9.run_par, ()), "ndepth 0.1 0.08 1", "four numbers"),
                  ((engine_acc9.run_par, ()), "nclassfile x.asc", "go together"),
+                 ((engine_fv2h.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth"),
                  ((engine_fv2.run_par, ()), "ndepth 0.1 0.08 1 0.04", "with depth")]
         for k, ((run, extra), word, msg) in enumerate(cases):
             par = valley_deck(os.path.join(d, str(k)), ny=12, nx=16, sim_s=60.0,
@@ -775,3 +777,39 @@ def test_boann_ice_n_visc_gpu_matches_cpu_build():
             assert dmax < 0.005, (be, "visc", dmax)
     finally:
         shutil.rmtree(d, True)
+
+
+def test_boann_ndepthfile_keeps_its_first_class():
+    """16.1.6: a table with no header row lost its first class without a word when the file began
+    with a byte-order mark (as Notepad and Excel write) or its first row had a slip in it: the
+    row was taken for a header, and the class ran on the deck's n. A byte-order mark is not part
+    of the row, and only a first row that names its class column is a header."""
+    rows = "1 0.2 0.16 2.0 0.06\n2 0.3 0.20 1.5 0.05\n"
+    want = {1: (0.2, 0.16, 2.0, 0.06), 2: (0.3, 0.20, 1.5, 0.05)}
+    d = tempfile.mkdtemp(prefix="boann_ndepth_")
+    try:
+        p = os.path.join(d, "n.txt")
+
+        def table(text, bom=False):
+            with open(p, "w", encoding="utf-8-sig" if bom else "utf-8") as f:
+                f.write(text)
+            return roughness.read_table(p)
+
+        assert table(rows) == want
+        assert table(rows, bom=True) == want                      # lost class 1
+        assert table("CLASS Y1 N1 Y2 N2\n" + rows) == want
+        assert table("CLASS Y1 N1 Y2 N2\n" + rows, bom=True) == want
+        assert table("class,y1,n1,y2,n2\n" + rows.replace(" ", ",")) == want
+        assert table("# Manning's n by depth\n\nCLASS Y1 N1 Y2 N2\n" + rows) == want
+        for bad in (rows.replace("0.16", "0.l6"),                 # a slip in row 1: lost class 1
+                    rows.replace("1 0.2", "1 y1"),
+                    "CLASS Y1 N1 Y2 N2\nCLASS Y1 N1 Y2 N2\n" + rows,     # one header only
+                    rows + "three 0.2 0.1 2.0 0.05\n"):
+            try:
+                table(bad)
+            except roughness.RoughnessError as e:
+                assert "not numbers" in str(e), (bad, e)
+            else:
+                raise AssertionError("read {!r}".format(bad))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)

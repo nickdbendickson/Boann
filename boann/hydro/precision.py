@@ -7,7 +7,7 @@ DAMSAFETY_MF_PRECISION) sets the numbers a run computes in: single is 32-bit (fl
               CPU build     GPU (Metal, OpenCL)
   acc, accq   double        single
   nit         double        single
-  fv, fv2, dg2, fvq, subfv   single everywhere
+  fv, fv2, fv2h, dg2, fvq, subfv   single everywhere
 
 One kernel source per solver serves both. ACC, accq and NIT name their number type in the kernels
 (`real`, `nreal`). The finite-volume kernels are written in float; to_double() makes their double text from
@@ -26,7 +26,8 @@ import numpy as np
 
 ENV = "DAMSAFETY_MF_PRECISION"
 WORDS = {"auto": "auto", "single": "single", "double": "double", "f32": "single", "f64": "double",
-         "float32": "single", "float64": "double", "32": "single", "64": "double"}
+         "float32": "single", "float64": "double", "32": "single", "64": "double",
+         "32.0": "single", "64.0": "double"}        # a TOML case's 64 is written to its deck as 64.0
 
 
 def word(value, what="precision"):
@@ -41,13 +42,31 @@ def word(value, what="precision"):
 
 def wanted(value=None, par=None):
     """The precision of a run: the caller's word (--precision), else the deck's, else the
-    environment's, else auto."""
+    environment's, else auto. auto leaves it to the next of them."""
     w = word(value)
     if w == "auto" and par is not None:
         w = word(par.get("precision"), "precision in the deck")
     if w == "auto":
         w = word(os.environ.get(ENV), ENV)
     return w
+
+
+def from_argv(argv):
+    """(the word after --precision or None, argv without them), for the engines' own command lines."""
+    left, w, words = [], None, iter(argv)
+    for x in words:
+        k, eq, v = x.partition("=")
+        if k not in ("--precision", "-precision"):
+            left.append(x)
+            continue
+        w = v if eq else next(words, "")                # given twice, the last one counts
+        try:
+            if not w:
+                raise ValueError("--precision needs a word: auto, single or double")
+            word(w)
+        except ValueError as e:                         # the deck's name, where the word was left out
+            raise SystemExit("ERROR: " + str(e))
+    return w, left
 
 
 def name(real):

@@ -53,7 +53,8 @@ def _run(solver, deck, backend):
     if solver == "nit":
         from boann.hydro import engine_nit
         return engine_nit.run_par(deck, backend=backend)
-    return fve.run_par(deck, backend=backend, order={"fv1": 1, "fv2": 2, "dg2": 3}[solver])
+    return fve.run_par(deck, backend=backend, order={"fv1": 1, "dg2": 3}.get(solver, 2),
+                       one_stage=solver == "fv2h")
 
 
 def _compare(da, db, sa, sb, what):
@@ -96,7 +97,7 @@ def test_boann_opencl_solvers_match_cpu_build():
     _need_opencl()
     d = tempfile.mkdtemp(prefix="boann_ocl_")
     try:
-        for solver in ("acc", "fv1", "fv2", "dg2"):
+        for solver in ("acc", "fv1", "fv2", "fv2h", "dg2"):
             a = valley_deck(os.path.join(d, solver + "_cpu"))
             b = valley_deck(os.path.join(d, solver + "_ocl"))
             sa = _run(solver, a, "cpu")
@@ -119,7 +120,7 @@ def test_boann_opencl_window_follows_a_narrow_flood():
     _need_opencl()
     d = tempfile.mkdtemp(prefix="boann_ocl_slot_")
     try:
-        for solver in ("fv1", "fv2", "dg2"):
+        for solver in ("fv1", "fv2", "fv2h", "dg2"):
             a = slot_channel_deck(os.path.join(d, solver + "_cpu"))
             b = slot_channel_deck(os.path.join(d, solver + "_ocl"))
             sa = _run(solver, a, "cpu")
@@ -143,7 +144,7 @@ def test_boann_opencl_side_free_in_part_matches_cpu_build():
     d = tempfile.mkdtemp(prefix="boann_ocl_part_")
     try:
         walls = [(7, 12, "FREE")]
-        for solver, edge, bci in [(s, e, b) for s in ("fv1", "fv2", "dg2")
+        for solver, edge, bci in [(s, e, b) for s in ("fv1", "fv2", "fv2h", "dg2")
                                   for e, b in (("E", walls), ("N", walls + [(24, 29, "HFIX 11.3")]))] + \
                 [("fvq", "E", walls)]:
             got = {}
@@ -383,7 +384,7 @@ def test_boann_opencl_copy_modes_agree():
     _need_opencl_device()
     # (Boann 10.8.1: NIT is in the list. Before, its kernels took double precision on OpenCL
     # over float32 buffers and it stopped at t = 0.)
-    for solver in ("acc", "fv1", "fv2", "dg2", "nit"):
+    for solver in ("acc", "fv1", "fv2", "fv2h", "dg2", "nit"):
         extra = ()
         used = _modes_agree(
             lambda f, x=extra: valley_deck(f, saveint=1800.0, sim_s=2 * 3600.0, extra=x),
