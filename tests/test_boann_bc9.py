@@ -122,6 +122,14 @@ def test_boann9_bc_edge_lines_cover_centres_in_range_last_line_wins():
         assert np.allclose(b.point_values_mid(0.0, 50.0), [1.0, 3.0])
         assert np.allclose(b.event_times(), [0.0, 60.0, 100.0, 120.0])
         assert b.any_open()
+        # CLOSED is a wall, and takes the cells back from the lines before it
+        b = bc9.load_boundaries(_write(d, "b.bci", "W 0 100 HFIX 2.5\nN 15 35 HVAR tide\nS 0 50 FREE\n"
+                                                   "W 0 40 closed\nN 0 90 CLOSED\nE 0 90 CLOSED\n"
+                                                   "S 0 50 CLOSED\nS 30 20 FREE\n"), bdy, g)
+        assert list(b.edge_kind["W"]) == [bc9.HFIX] * 4 + [bc9.CLOSED] * 4
+        assert np.isnan(b.edge_level["W"][4:]).all() and list(b.edge_series["N"]) == [-1] * 5
+        assert not b.edge_kind["N"].any() and not b.edge_kind["E"].any()
+        assert list(b.edge_kind["S"]) == [0, 0, bc9.FREE, 0, 0] and len(b.edges) == 4 + 1
     finally:
         shutil.rmtree(d, True)
 
@@ -145,6 +153,8 @@ def test_boann9_bc_refuses_lines_that_cannot_run():
         _raises(load("W 0 80 QFIX 2\n"), "QFIX is not supported")
         _raises(load("W 0 80 FREE 1\n"), "FREE takes no value")
         _raises(load("W 0 80 WALL\n"), "unknown boundary kind")
+        _raises(load("W 0 80 CLOSED 1\n"), "CLOSED takes no value")
+        _raises(load("P 25 25 CLOSED\n"), "CLOSED is an edge kind, not a point kind")
         _raises(load("P 60 10 QVAR inflow\n"), "off the grid")
         _raises(load("P 5 75 QVAR inflow\n"), "no-data cell")
         _raises(load("P 25 25 FREE\n"), "not a point kind")
@@ -239,7 +249,8 @@ def test_boann9_bc_breach_notch_law_and_bed_updates():
         assert b.update_times(50.0).size == 0
         ev = bc9.event_times(None, None, b, t_end=125.0)
         assert np.allclose(ev, [100.0, 110.0, 120.0])
-        # instant formation; no side slope cuts only the bottom; never below the final invert
+        # instant formation, which never uses the start invert (here below the final one); no side
+        # slope cuts only the bottom; never below the final invert
         b0 = bc9.load_breach(_breach_files(d, g, formation_s=0.0, side_slope_h=0.0,
                                            invert_start_m=3.0), g)
         assert b0.frac(99.0) == 0.0 and b0.frac(100.0) == 1.0
@@ -265,6 +276,17 @@ def test_boann9_bc_breach_refusals():
         _raises(lambda: bc9.load_breach(_breach_files(d, g, cells=[[9, 0, 0.0]]), g),
                 "off the")
         _raises(lambda: bc9.load_breach(_breach_files(d, g, cells=[[1, 0]]), g), "triples")
+        # the FV reader's two checks: inverts the wrong way round, a cell given twice
+        _raises(lambda: bc9.load_breach(_breach_files(d, g, invert_start_m=95.0,
+                                                      invert_final_m=106.0), g),
+                "invert_final_m is above invert_start_m (106 m above 95 m)")
+        _raises(lambda: bc9.load_breach(_breach_files(
+            d, g, cells=[[2, 1, 0.0], [2, 2, 10.0], [2, 1, 20.0]]), g),
+            "breach cell (2, 1) is listed twice, with offset_m 0 and 20")
+        # the same entry again changes nothing
+        cells = [[2, 2, 10.0], [2, 1, 0.0], [2, 2, 10.0], [2, 1, 0.0]]
+        b = bc9.load_breach(_breach_files(d, g, cells=cells), g)
+        assert (b.rows.tolist(), b.cols.tolist(), b.offset.tolist()) == ([2, 2], [2, 1], [10.0, 0.0])
         with open(_breach_files(d, g), encoding="utf-8") as f:
             spec = json.load(f)
         del spec["side_slope_h"]

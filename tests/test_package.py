@@ -18,7 +18,7 @@ PKG = os.path.join(os.path.dirname(HERE), "boann")
 PREBUILT_PKG = "boann.hydro"
 STDLIB = {"argparse", "ast", "atexit", "codecs", "collections", "contextlib", "copy", "csv", "ctypes", "dataclasses",
           "datetime", "enum", "errno", "fcntl", "functools", "glob", "hashlib", "heapq",
-          "importlib", "io", "itertools", "json", "logging", "math", "os", "platform", "random",
+          "importlib", "io", "itertools", "json", "locale", "logging", "math", "os", "platform", "random",
           "re", "shutil", "site", "sqlite3", "stat", "string", "struct", "subprocess", "sys",
           "sysconfig", "tempfile", "textwrap", "threading", "time", "tomli", "tomllib",
           "traceback", "typing", "uuid", "warnings", "zlib", "numpy",

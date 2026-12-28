@@ -31,7 +31,7 @@ from common import Skip
 
 MF = os.path.dirname(os.path.abspath(mf.__file__))
 STDLIB_OK = {"argparse", "ast", "codecs", "ctypes", "ctypes.util", "dataclasses", "functools", "glob",
-             "hashlib", "importlib", "importlib.util", "json", "math", "os", "platform", "re",
+             "hashlib", "importlib", "importlib.util", "json", "locale", "math", "os", "platform", "re",
              "shutil", "struct", "subprocess", "sys", "sysconfig", "tempfile", "textwrap",
              "threading", "time", "typing", "warnings", "collections", "itertools", "heapq",
              "contextlib", "pathlib", "io", "uuid", "csv", "tomllib", "tomli", "datetime", "logging", "site", "zlib",

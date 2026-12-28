@@ -224,7 +224,7 @@ def test_boann_return_flow_alone_is_water_the_run_held():
 
 
 def test_boann_return_flow_gets_all_of_the_runs_time():
-    """16.2.1: FV1 and FV2 run the first step past a loss interval's end, and the next interval
+    """16.2.1: FV1, FV2 and fv2h run the first step past a loss interval's end, and the next interval
     starts where that step ended; the store drained for the planned interval only, so the time
     between was dropped (return flow 2 % low at the default lossint on this slope, 41 % low at
     lossint 5). The store drains for the time that passed: what comes back does not depend on
@@ -236,7 +236,7 @@ def test_boann_return_flow_gets_all_of_the_runs_time():
     try:
         back = {}
         for name, run, extra in _engines():
-            if name not in ("acc", "fv1", "fv2"):
+            if name not in ("acc", "fv1", "fv2", "fv2h"):
                 continue
             for lossint in (60, 5):
                 st = run(_deck(os.path.join(d, "{}_{}".format(name, lossint)), z, free="E",

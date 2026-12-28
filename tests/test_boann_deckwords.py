@@ -178,7 +178,6 @@ def test_boann_deckwords_a_byte_order_mark_does_not_hide_the_first_word():
         assert "demfile" in deckio.read_par(ensemble.write_member(
             p, {"name": "m"}, os.path.join(d, "m")))
         assert os.path.isabs(deckio.read_par(os.path.join(d, "m", "member.par"))["demfile"])
-        from boann.hydro import reservoir
         with open(os.path.join(d, "b.par"), "wb") as f:
             f.write(b"\xef\xbb\xbfrainfall r.rain\n")
         real = deckio.__dict__.get("open")             # a Windows code page as the default
@@ -191,8 +190,7 @@ def test_boann_deckwords_a_byte_order_mark_does_not_hide_the_first_word():
                 del deckio.open
             else:
                 deckio.open = real
-        with open(os.path.join(os.path.dirname(reservoir.__file__), "reservoir.py")) as f:
-            assert 'open(par_path, encoding="utf-8-sig")' in f.read()
+        # the deck a reservoir case runs: test_boann_toml_copied_decks_need_not_be_utf8
     _in_dir(go)
 
 

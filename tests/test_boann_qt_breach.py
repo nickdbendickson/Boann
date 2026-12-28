@@ -12,17 +12,20 @@ that left the pool, and the flooded area and pool outflow peak are the uniform e
 0.95, peak within 10 %)."""
 import json
 import os
+import re
 import shutil
 import tempfile
 
 import numpy as np
 
+from boann.hydro import backends as mfb
 from boann.hydro import engine_acc9 as e9
 from boann.hydro import engine_accq as eaq
 from boann.hydro import engine_fv as efv
 from boann.hydro import engine_fvq as efq
 from boann.hydro import qtmesh
 from boann.hydro.cases import write_asc
+from boann.hydro.opencl_backend import HostArrays
 from test_boann_accq import _need_cpu_build
 from common import Skip
 
@@ -105,6 +108,49 @@ def _pool_rows(folder):
 
 def _grid(blob):
     return np.loadtxt(blob.decode().splitlines()[6:], ndmin=2)
+
+
+class _OwnMemory(mfb.CpuBackend):
+    """The CPU build standing in for a GPU with its own memory: the kernels work on one set of
+    grids and the engine on another, moved by the copies-on-demand rule of OpenCLBackend and of
+    MetalBackend's private grids (up: what the engine looked up since the last batch; down: the
+    state words, and any other grid the kernels write when it is next looked up)."""
+
+    def allocate(self, layout):
+        self._kernels = super().allocate(layout)
+        with open(self.spec.kernel_source, encoding="utf-8") as f:
+            ro = {int(i) for i in re.findall(r"device const \w+\* *\w+ B\((\d+)\)", f.read())}
+        self._writable = {n for k, (n, _d, _c) in enumerate(layout) if k not in ro}
+        self._host = {n: a.copy() for n, a in self._kernels.items()}
+        self._stale, self._touched = set(), set(self._host)
+        self.arrays = HostArrays(self, self._host)
+        return self.arrays
+
+    def _host_wants(self, name):
+        if name in self._stale:
+            self._host[name][:] = self._kernels[name]
+            self._stale.discard(name)
+        self._touched.add(name)
+
+    def run_batch(self, params, nsteps, chunk=0):
+        for n in self._touched | {"st"}:
+            self._kernels[n][:] = self._host[n]
+        mine, self.arrays = self.arrays, self._kernels
+        try:
+            super().run_batch(params, nsteps, chunk)
+        finally:
+            self.arrays = mine
+        self._host["st"][:] = self._kernels["st"]
+        self._touched, self._stale = set(), self._writable - {"st"}
+
+
+def _in_own_memory(fn):
+    was = mfb.CpuBackend
+    mfb.CpuBackend = _OwnMemory
+    try:
+        return fn()
+    finally:
+        mfb.CpuBackend = was
 
 
 def _run(kind, case, levels=None):
@@ -204,6 +250,57 @@ def test_boann_qt_breach_on_coarse_cells_matches_the_uniform_engine():
         if abs(peak_b - peak_a) > 0.10 * peak_a:
             raise AssertionError("{}: peak pool outflow {:.1f} vs {:.1f} m3/s".format(
                 quad, peak_b, peak_a))
+
+
+def _same_in_own_memory(case, what, sizes):
+    """both quadtree engines on case: every result file and the breach's record the same, byte
+    for byte, whether the kernels share the engine's memory or have their own"""
+    lv = np.ones(qtmesh.tiles_of(*case[0].shape), int)
+    out = {}
+    for quad in ("fvq", "accq"):
+        a, sa, pa = _run(quad, case, lv)
+        b, sb, _pb = _in_own_memory(lambda q=quad: _run(q, case, lv))
+        if sorted(sa["quadtree"]["cells_by_size"]) != sizes:
+            raise AssertionError("{}: mesh {}".format(quad, sa["quadtree"]))
+        for k in ("breach", "breach_trigger"):
+            if sa.get(k) != sb.get(k):
+                raise AssertionError("{}, {}: {} is {} in shared memory, {} in its own".format(
+                    quad, what, k, sa.get(k), sb.get(k)))
+        for k in (".bed", ".max", ".mxe", ".mass", ".pool"):
+            if a[k] != b[k]:
+                worst = "" if k in (".mass", ".pool") else " by up to {:.3f} m".format(
+                    np.abs(_grid(a[k]) - _grid(b[k])).max())
+                raise AssertionError("{}, {}: the {} files differ{} when the kernels have their "
+                                     "own memory".format(quad, what, k, worst))
+        out[quad] = (sa, pa)
+    return out
+
+
+def test_boann_qt_breach_reaches_kernels_with_their_own_memory():
+    """The lowered bed is uploaded, and the depths and maxima the breach reads are read back, on
+    a device with its own memory: engine_fvq's _BreachView held the grids it got before the first
+    batch, so the notch never opened on such a GPU while .bed still showed it (review #64)."""
+    _need_cpu_build()
+    out = _same_in_own_memory(_valley(), "fixed start", [1, 2])
+    for quad, (_s, pool) in out.items():
+        if not pool[:, 2].max() > 50.0:
+            raise AssertionError("{}: the breach let nothing out: {}".format(quad, pool[:, 2]))
+
+
+def test_boann_qt_breach_level_trigger_with_kernels_own_memory():
+    """A level trigger met only once the water has run to the ridge (dry at the start) starts the
+    breach at the same check, on the same levels, on a device with its own memory (review #64: the
+    depths it checked were those of the last mass row, not of now)."""
+    _need_cpu_build()
+    z, h, cells, pool, spec, sim = _ridge()
+    h[:] = 0.0
+    h[1:-1, 1:4] = 3.0
+    spec = dict(spec, trigger_level_m=11.0)
+    out = _same_in_own_memory((z, h, cells, pool, spec, sim), "level trigger", [1])
+    for quad, k in (("fvq", "breach"), ("accq", "breach_trigger")):
+        t = out[quad][0][k]["triggered_at_s"]
+        if t is None or not t > spec["start_s"]:
+            raise AssertionError("{}: triggered at {}".format(quad, t))
 
 
 def qt_breach_gpu_vs_cpu(backend):
