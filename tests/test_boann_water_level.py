@@ -450,8 +450,10 @@ def test_boann_water_level_on_a_slope_metal():
 def _against_a_fast_river(run):
     """A river at its normal depth (0.118 m, 1.70 m/s, Froude 1.58, conjugate depth 0.211 m) runs out through
     a level on a 2 % slope. The level is low for 300 s, rises over 60 s to `deep` over the edge cell's bed,
-    stays there to 600 s and falls again by 660 s. Below the conjugate depth (0.15 m) nothing at the edge may
-    move; above it (0.63 m) the edge stands at the level, and once the level is low the river runs as before."""
+    stays there to 600 s and falls again by 660 s. Below the conjugate depth (0.19 m) nothing at the edge may
+    move; above it the edge backs up, short of the level where the jump stands in the edge cell (0.30 m) and to
+    the level further up (0.63 m), and once the level is low the river runs as before. The mean over the rows
+    is what is held close: DG2 keeps a ripple of up to 0.01 m from row to row in such a sheet, tide or none."""
     slope, n, q, dx, nx = 0.02, 0.02, 0.2, 2.0, 40
     hn = (n * q / slope ** 0.5) ** 0.6
     z0 = np.tile(-slope * dx * np.arange(nx), (4, 1))
@@ -463,7 +465,7 @@ def _against_a_fast_river(run):
             rows, cols = np.nonzero(z == top)
             pts = "".join("P {} {} QVAR river\n".format((c + 0.5) * dx, (z.shape[0] - r - 0.5) * dx)
                           for r, c in zip(rows, cols))
-            for deep in (0.15, 0.63):
+            for deep in (0.19, 0.30, 0.63):
                 lo, hi = bed - 1.0, bed + deep
                 bdy = ("levels\nriver\n2 seconds\n{0} 0\n{0} 9999\ntide\n6 seconds\n{1} 0\n{1} 300\n{2} 360\n"
                        "{2} 600\n{1} 660\n{1} 9999\n").format(q, lo, hi)
@@ -480,9 +482,11 @@ def _against_a_fast_river(run):
                       for f in sorted(os.listdir(res)) if f.endswith(".wd")]
                 before, during, after = at[3], at[5], at[9]          # 300, 500 and 900 s
                 assert np.abs(before - hn).max() < 0.02, (side, deep, before)
-                want = deep if deep > 0.211 else before
-                assert np.abs(during - want).max() < 0.01, (side, deep, during, want)
-                assert np.abs(after - before).max() < 0.005, (side, deep, after, before)
+                low, high = {0.19: (before.mean() - 0.005, before.mean() + 0.005), 0.30: (0.25, 0.31),
+                             0.63: (0.62, 0.64)}[deep]
+                assert low < during.mean() < high, (side, deep, during, before)
+                assert np.ptp(during) < 0.02 and np.ptp(after) < 0.02, (side, deep, during, after)
+                assert abs(after.mean() - before.mean()) < 0.005, (side, deep, after, before)
                 assert abs(st["mass_error_m3"]) < 1e-3 * st["injected_m3"], (side, deep, st["mass_error_m3"])
     finally:
         shutil.rmtree(d, True)
