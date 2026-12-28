@@ -179,7 +179,7 @@ def _check_edge(backend):
              "S": (south, (23, 7)), "N": (south[::-1], (0, 7))}
     root = tempfile.mkdtemp(prefix="boann_first_step_")
     try:
-        for solver in ("fv1", "fvq"):
+        for solver in ("fv1", "fv2", "fvq"):
             for side, (z, cell) in sides.items():
                 peak = {}
                 for ts in (10.0, 0.02) if side == "E" else (10.0,):

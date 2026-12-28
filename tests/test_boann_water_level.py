@@ -285,6 +285,82 @@ def test_boann_water_level_subgrid_engines_refuse_it():
         shutil.rmtree(d, True)
 
 
+def _by_slope(d, side):
+    """1 m of water held along the whole side of a 10 % slope, open where it falls to: turned so that the
+    level is on `side`. Returns the deck and the depth of the lowest ground under the level."""
+    z = np.tile(-0.2 * np.arange(16.0)[:, None], (1, 20))       # falls south, level on W
+    z, low = {"W": (z, "S"), "E": (z[::-1], "N"), "N": (z.T, "E"), "S": (z.T[:, ::-1], "W")}[side]
+    return _deck(d, z, "{} 0 1e6 HFIX 1\n{} 0 1e6 FREE\n".format(side, low), sim=20.0, dx=2.0), 1.0 - z.min()
+
+
+def _check_by_slope(run):
+    d = tempfile.mkdtemp()
+    try:
+        for side in "WENS":
+            par, deep = _by_slope(os.path.join(d, side), side)
+            s = run(par)
+            peak = _res(par, "max").max()
+            assert peak < 1.1 * deep, (side, peak, deep)
+            # critical flow through every cell of the side at its own depth is the most there is
+            lev = 1.0 + 0.2 * np.arange(16.0)
+            most = (np.sqrt(9.81) * lev ** 1.5).sum() * 2.0 * 20.0
+            assert 0.9 * most < s["injected_m3"] < most, (side, s["injected_m3"], most)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_water_level_lets_fv2_take_in_no_more_than_critical_flow():
+    """Boann 16.1.9: the level's ghost cell copied the speed of the water inside, so where that ran off down
+    a slope to an open edge each step let in more than the last: over 8000 m of water within 1 s."""
+    _need_cpu_build()
+    _check_by_slope(lambda p: _run(p, "fv2"))
+
+
+def test_boann_water_level_critical_inflow_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL device here ({})".format(why))
+    _check_by_slope(lambda p: fve.run_par(p, backend="opencl", order=2))
+
+
+def test_boann_water_level_critical_inflow_metal():
+    ok, why = mfb.metal_available()
+    if not ok:
+        raise Skip("no Metal GPU here ({})".format(why))
+    _check_by_slope(lambda p: fve.run_par(p, backend="metal", order=2))
+
+
+def _check_beside_free(run):
+    """A side that is FREE in one reach and held at a level in the other: the cells under the level answer as
+    they do with no FREE reach. FV2 gave them a FREE edge's slope too: 240 to 1240 m of water."""
+    z = np.full((20, 40), -3.0)
+    z[:, :4] = (1.0, 0.0, -1.0, -2.0)
+    d = tempfile.mkdtemp()
+    try:
+        for side, a in (("W", z), ("E", z[:, ::-1]), ("N", z.T), ("S", z.T[::-1])):
+            got = []
+            for name, extra in (("level", ""), ("both", "{} 0 5 FREE\n".format(side))):
+                par = _deck(os.path.join(d, side + name), a, "{} 0 100 HFIX 1.5\n".format(side) + extra,
+                            h0=np.maximum(1.0 - a, 0.0), sim=200.0, dx=5.0)
+                got.append((run(par)["injected_m3"], _res(par, "max").max()))
+            (qa, ha), (qb, hb) = got
+            assert abs(qb - qa) < 0.02 * qa and abs(hb - ha) < 0.05, (side, got)
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_water_level_beside_a_free_reach():
+    _need_cpu_build()
+    _check_beside_free(lambda p: _run(p, "fv2"))
+
+
+def test_boann_water_level_beside_a_free_reach_opencl():
+    ok, why = ob.opencl_available()
+    if not ok:
+        raise Skip("no OpenCL device here ({})".format(why))
+    _check_beside_free(lambda p: fve.run_par(p, backend="opencl", order=2))
+
+
 def test_boann_water_level_gpu_matches_cpu_build():
     """The tide deck on the Metal GPU matches its CPU build on every solver, within the tolerance
     the other GPU-vs-CPU checks use. Runs only on a Mac with a Metal GPU."""

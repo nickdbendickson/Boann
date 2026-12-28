@@ -1850,8 +1850,14 @@ forward Euler in time:
   `test_boann_first_step.py`'s case at `initial_tstep` 10), and the depth clip could make water: on
   FV2 and DG2 with any large sudden inflow, on FV1 and `fvq` less, and most where it then fell at
   once. Where the source cell is on a FREE edge whose ground falls outward, FV1 and `fvq` count the
-  outflow speed too, also after the inflow stops (several times the steps on a steep edge); on FV2
-  and DG2 keep a point inflow a cell or more inside such an edge, or they can make water there.
+  outflow speed too, also after the inflow stops (several times the steps on a steep edge); FV2 needs
+  no such step from 16.1.9 where one side is open and the ground falls straight to it, as its outflow
+  floor there stops at the wave speed; in a corner between two open sides, or where the ground also
+  falls along the edge, it can still make some water at a large `initial_tstep` (the mass error shows
+  it): keep the inflow well inside, or `initial_tstep` at 0.5 s or less. On DG2 keep a point
+  inflow a cell or more inside such an edge, or it can make water there. A water level (HFIX / HVAR)
+  lets water in no faster than its own waves (FV1 and DG2 from 16.1.7, FV2 from 16.1.9; see the
+  water-level edge below).
   Sub-grid FV
   takes the rule by volume, on the wet part of the cell, and for the largest inflow in the step
   (`mf_src_dt_sub`, `mf_series_max`); while its source cell is still dry it takes short steps from
@@ -1868,14 +1874,14 @@ forward Euler in time:
   normal depth). A river leaves at its normal depth on every edge and cell size
   (`test_boann_free_edge.py`). Closed edges are reflective walls.
   A water-level edge (HFIX / HVAR) is a ghost cell at the level that takes the edge cell's
-  Riemann invariant. In FV1 and DG2 (16.1.7) water comes in through it no faster than the level's
+  Riemann invariant. In FV1 and DG2 (16.1.7) and FV2 (16.1.9) water comes in through it no faster than the level's
   own waves, which is critical flow at the level's depth: with the edge cell's speed alone a level
   along the side of a slope that drains out of an open edge let in more at every step, without end
   (a river held at its level along its side on a 0.2 % slope: 5.6 times its flow in FV1), and onto
   dry flat ground it let in 1.35 (FV1) to 1.6 (DG2) times the critical flow at first. So a dry basin
   now fills later than in 16.1.4 (a flat one behind a 1 m level is half full 12 to 25 % later), to
   the same level, and the stage of a supercritical flood wave lets in too little water (16 to 38 %
-  short for a dam-break wave's stage): give such a wave as a discharge
+  short for a dam-break wave's stage, in FV2 12 to 55 %): give such a wave as a discharge
   (`test_boann_water_level.py`).
 
 Same float32 care as the ACC scheme (bed relative to the lowest cell; host volumes in float64),
