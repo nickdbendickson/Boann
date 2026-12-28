@@ -236,3 +236,59 @@ def test_boann_toml_carries_culverts_and_bridges():
                     (name, ext)
     finally:
         shutil.rmtree(tmp, True)
+
+
+def test_boann_toml_solver_switches_can_be_turned_off():
+    """16.1.6: in [solver], `nitfloor = 0` was written 'nitfloor 0.0', which the engine took for
+    on, and `nitcrests = false` wrote nothing, which left the crests on (their default); a word
+    that is on by standing in the deck (`nolimitslopes = 0`) was written and so switched on.
+    false or 0 turns a switch off, and a whole number is written as it was typed."""
+    from boann.hydro import deckio, engine_nit, losses
+    tmp = tempfile.mkdtemp(prefix="boann_toml_sw_")
+    try:
+        valley_deck(tmp, sim_s=900.0)
+        toml = os.path.join(tmp, "case.toml")
+
+        def deck(more, solver="nit"):
+            with open(toml, "w") as f:
+                f.write(CASE.format(solver=solver) + more)
+            par = os.path.join(tmp, "case.par")
+            tomldeck.write_par(toml, par)
+            return deckio.read_par(par)
+
+        par = deck("subgrid = 4\nnitfloor = 0\nnitsubn = 0\nnitsinuosity = 0\n"
+                   "nitcoarse = false\nnitcrests = false\nrunon = false\nqt_dryskip = false\n"
+                   "nolimitslopes = 0\nupwind = false\ndepthoff = 0\n")
+        assert par["subgrid"] == "4", par["subgrid"]                    # was 4.0: refused by subfv
+        for word in ("nitfloor", "nitsubn", "nitsinuosity", "nitcoarse", "nitcrests", "runon",
+                     "qt_dryskip"):
+            assert par[word] == "0", (word, par.get(word))
+        for word in ("nolimitslopes", "upwind", "depthoff"):
+            assert word not in par, (word, par[word])
+        d = engine_nit.Deck(os.path.join(tmp, "case.par"))
+        assert not d.depth_floor and not d.sub_n and not d.sinuosity and not d.coarse_out
+        assert not d.crests
+        par = deck("subgrid = 4\nnitfloor = 1\nnitcrests = true\nnitsubn = true\n"
+                   "nolimitslopes = 1\nupwind = true\n")
+        assert par["nitfloor"] == "1" and par["nitcrests"] is True and par["nitsubn"] is True
+        assert par["nolimitslopes"] is True and par["upwind"] is True, par
+        d = engine_nit.Deck(os.path.join(tmp, "case.par"))
+        assert d.depth_floor and d.sub_n and d.crests
+        # a number keeps its value; a stand-alone word takes true or false only
+        assert deck("theta = 0.9\nsubgrid = 2\n")["theta"] == "0.9"
+        for bad in ("nolimitslopes = 2\n", "upwind = 0.5\n", 'depthoff = "no"\n'):
+            try:
+                deck(bad)
+            except tomldeck.TomlError as e:
+                assert "true or false" in str(e), (bad, e)
+            else:
+                raise AssertionError("took {!r}".format(bad))
+        # the engines read 0 as off however it is written (a deck written by an older Boann)
+        for off in ("0", "0.0", 0, 0.0, "no", "false", "off", " OFF "):
+            assert deckio.word_off(off), off
+            assert not engine_nit._flag({"nitfloor": off}, "nitfloor", True), off
+        for on in (True, "1", "1.0", "yes", "on", "bilinear"):
+            assert not deckio.word_off(on), on
+            assert engine_nit._flag({"nitfloor": on}, "nitfloor", False), on
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
