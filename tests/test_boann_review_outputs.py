@@ -638,6 +638,24 @@ def test_boann_condition_output_keeps_a_foot_height_unit_whose_system_has_no_eps
                 assert any("no EPSG codes" in w for w in js["warnings"]), js
 
 
+def test_boann_grid_cells_are_sized_by_the_coordinates_unit_not_the_heights():
+    """17.0.4: GDAL 3.4 (QGIS 3.34 on Ubuntu 22.04) gives the unit of the heights as that of a system with
+    both: 10 m cells under heights in feet were 10 ft, and `boann prep crest` raised nothing."""
+    need_osgeo()
+    from osgeo import osr
+    from boann.grid import condition as C
+    from boann.grid import crest, prep
+    for epsg, unit in ((26914, 1.0), ("EPSG:26914+6360", 1.0), ("EPSG:26914+5703", 1.0),
+                       (2265, FT), ("EPSG:2265+5703", FT), ("EPSG:2265+6360", FT)):
+        s = osr.SpatialReference()
+        s.SetFromUserInput(epsg if isinstance(epsg, str) else "EPSG:{}".format(epsg))
+        wkt = s.ExportToWkt()
+        with _folder() as p:
+            got = (C.horizontal_unit(s), C._crs_unit_m(wkt, "it"), prep._crs_unit_m(wkt),
+                   crest.pixel_size(_tif(p("a.tif"), _valley(), GT, epsg)) / DX)
+        assert np.allclose(got, unit, rtol=1e-9), (epsg, got)
+
+
 def test_boann_condition_takes_a_freeze_raster_in_another_realisation_of_the_datum():
     """NAD83 and NAD83(HARN) are about a metre apart without the HARN grid files: the raster froze the
     crest until it was refused as 'somewhere else'. The offset is said; one of 2 m or a cell is refused."""
@@ -816,10 +834,27 @@ def test_boann_prep_crest_reads_the_height_unit_the_dem_names():
             assert sum("WARNING" in t for t in said) == 2 * warned, (name, said)
 
 
+def _ngvd29_to_navd88(x, y):
+    """Metres to add to an NGVD 29 height here, as PROJ has it; 0.0 where it has no VERTCON grid (none
+    installed, and PROJ_NETWORK off or its server out of reach). About 0.36 m in North Dakota."""
+    from osgeo import osr
+    a, b = osr.SpatialReference(), osr.SpatialReference()
+    a.SetFromUserInput("EPSG:26914+7968")                          # NGVD 29 height in metres
+    b.SetFromUserInput("EPSG:26914+5703")
+    try:
+        z = osr.CoordinateTransformation(a, b).TransformPoint(x, y, 300.0)[2]
+    except RuntimeError:
+        return 0.0
+    return z - 300.0 if np.isfinite(z) else 0.0
+
+
 def test_boann_prep_crest_converts_the_lidars_heights_once():
     """gdal.Warp converts heights too, between two vertical systems in different units: a 2 m embankment
     in lidar on NAVD88 feet over a DEM in metres was raised 0.00 m, and lidar in metres over a DEM on
-    NAVD88 feet stood 3.28 times too high. Two vertical datums are compared as they are, with a warning."""
+    NAVD88 feet stood 3.28 times too high. Two vertical datums are shifted where PROJ knows the shift,
+    and else compared as they are, with a warning."""
+    need_osgeo()
+    shift = _ngvd29_to_navd88(GT[0] + (ROAD + 0.5) * DX, GT[3] - (NY // 2 + 0.5) * DX)
     with _folder() as p:
         flat = _valley(0.25)
         flat[:, ROAD] = _valley(-99.0)[:, ROAD]
@@ -840,10 +875,14 @@ def test_boann_prep_crest_converts_the_lidars_heights_once():
                         rc, said = _prep("crest", dem, p("up.tif"), "--lines", road, "--fine", src, *more)
                         assert rc == 0, (epsg, lidar, said)
                         mid = (_read(p("up.tif")) * k)[NY // 2, ROAD] - flat[NY // 2, ROAD]
-                        assert abs(mid - 2.0) < 1e-2, "DEM {}, lidar {}: raised {:.2f} m, and it is 2".format(
-                            epsg, lidar, mid)
-                        assert any("no shift between the two" in t for t in said) == (
-                            lidar == "EPSG:26914+5702" and epsg != 26914), (epsg, lidar, said)
+                        unshifted = any("no shift between the two" in t for t in said)
+                        two = lidar == "EPSG:26914+5702" and epsg != 26914      # two vertical datums
+                        want = 2.0 + (shift if two and not unshifted else 0.0)
+                        assert abs(mid - want) < 1e-2, "DEM {}, lidar {}: raised {:.2f} m, and it is {:.2f}".format(
+                            epsg, lidar, mid, want)
+                        assert two or not unshifted, (epsg, lidar, said)
+                        if two and (shift == 0.0 or epsg == "EPSG:26914+5703"):
+                            assert unshifted == (shift == 0.0), (epsg, lidar, shift, said)
 
 
 _GEOID = """
@@ -934,7 +973,8 @@ w = 'COMPD_CS["both",{},VERT_CS["",VERT_DATUM["unknown",2005],UNIT["metre",1],AX
 from boann.grid import crest as C
 assert a.ImportFromWkt(w.format(b.ExportToWkt())) == 0 and a.GetAttrValue("VERT_CS") == ""
 print("UNNAMED", C._height_unit(a), C._height_unit(b))
-del osr.CoordinateTransformation.GetInverse                         # some GDAL has none
+if hasattr(osr.CoordinateTransformation, "GetInverse"):             # some GDAL has none
+    del osr.CoordinateTransformation.GetInverse
 crest("NOINVERSE", dem, fine, 1.0)
 """
 
@@ -965,7 +1005,7 @@ def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():
     """What GDAL writes of a foot system with no EPSG codes: its heights are feet, and prep read them as
     metres (inverts 3.28 times too high, which check passed)."""
     need_osgeo()
-    from osgeo import osr
+    from osgeo import gdal, osr
     from boann.grid import condition as C
     s = osr.SpatialReference()
     s.SetFromUserInput("EPSG:26914")
@@ -975,8 +1015,10 @@ def test_boann_a_vertical_system_named_in_feet_that_says_metre_is_refused():
     with _folder() as p:
         road, chan = _road_and_channel(p, GT)
         dem = _tif(p("dem.tif"), _valley(0.25) / FT, GT, wkt)
-        for run in (lambda: C.condition_file(dem, p("o.tif"), backend="cpu"),
-                    lambda: C._z_unit(dem, wkt)):
+        runs = [lambda: C._z_unit(dem, wkt)]
+        if osr.SpatialReference(gdal.Open(dem).GetProjection()).GetAttrValue("VERT_CS"):
+            runs.append(lambda: C.condition_file(dem, p("o.tif"), backend="cpu"))   # GDAL 3.4 drops it
+        for run in runs:
             try:
                 run()
             except ValueError as e:
