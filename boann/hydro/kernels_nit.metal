@@ -42,6 +42,7 @@ typedef NIT_REAL nreal;
 #define NIT_G 9.81
 #define NIT_H_DRY 1.0e-3
 #define NIT_H_VEL 0.01
+#define NIT_FILL 1.25     // a level edge's water outside counts in the step where it is this much deeper
 #define NIT_A_DRY 1.0e-9
 #define NIT_K_MIN 1.0e-10
 #define NIT_BIG 1.0e30
@@ -1568,6 +1569,34 @@ kernel void k_track_nit(MF_ARGS_NIT) {
             nreal aL = nit_area(sc, p.m, asub, top);
             nreal aR = nit_area(s + (size_t)o * p.m, p.m, asub, top);
             nreal a = (aL < aR) ? aL : aR;
+            if (a < asub) a = asub;
+            nreal rr = sqrt((nreal)NIT_G * f.h / a);
+            if (rr > rate) rate = rr;
+        }
+    }
+    // a level edge's water outside, where it is about to fill this cell (kernels_acc9.metal a9_outside):
+    // its wave speed, and the storage rate of its face
+    for (uint side = 0; side < 4u; ++side) {
+        bool xa = side < 2u;
+        bool hi = (side & 1u) != 0u;
+        if (!(xa ? (hi ? i + 1u == nx : i == 0u) : (hi ? j + 1u == ny : j == 0u))) continue;
+        uint e = xa ? 2u * nx + (hi ? ny : 0u) + j : (hi ? nx : 0u) + i;
+        if (ekind[e] != E_HFIX && ekind[e] != E_HVAR) continue;
+        nreal lev = elev[e];
+        if (ekind[e] == E_HVAR) {
+            lev = nit_sample(eser[e], tn, ser_off, ser_t, ser_v);
+            nreal on = nit_sample(eser[e], tn + cst[C_DTMAX], ser_off, ser_t, ser_v);
+            if (on > lev) lev = on;
+        }
+        nreal H = lev - zbed;
+        if (!(H > (nreal)NIT_H_DRY && H > (nreal)NIT_FILL * h)) continue;
+        nreal w = sqrt((nreal)NIT_G * H);
+        if (w > rc[R_WSIG]) rc[R_WSIG] = w;
+        device const nreal* sill = (xa ? sx : sy)
+                                   + (size_t)(xa ? fx + (hi ? 1u : 0u) : c + (hi ? nx : 0u)) * p.sw;
+        NitFace f = nit_face_p(p, sill, lev, dxf, dx);
+        if (f.h > (nreal)NIT_H_DRY) {
+            nreal a = nit_area(sc, p.m, asub, lev);
             if (a < asub) a = asub;
             nreal rr = sqrt((nreal)NIT_G * f.h / a);
             if (rr > rate) rate = rr;

@@ -376,7 +376,7 @@ def _code_page():
 
 
 def test_boann_toml_deck_text_reads_the_computers_code_page():
-    """17.0.2: a deck that is not UTF-8 reads in the computer's code page also where Python's own
+    """17.0.3: a deck that is not UTF-8 reads in the computer's code page also where Python's own
     default encoding is UTF-8 (PYTHONUTF8, Python 3.15): the same words in both modes. A byte the
     code page does not have is no traceback."""
     enc = _code_page()
@@ -410,7 +410,7 @@ def test_boann_toml_deck_text_reads_the_computers_code_page():
 
 
 def test_boann_toml_copied_decks_need_not_be_utf8():
-    """17.0.2: `boann ensemble` and a case with a reservoirfile copy the deck's lines into a new
+    """17.0.3: `boann ensemble` and a case with a reservoirfile copy the deck's lines into a new
     one. They read the deck as UTF-8 alone, so one with a code-page letter, even in a comment,
     stopped with a decoding error after read_par had taken it."""
     from boann.hydro import ensemble, reservoir

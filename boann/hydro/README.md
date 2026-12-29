@@ -173,7 +173,8 @@ value holds up to that time and the last from then on. Every solver ends a time 
 ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
 read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
 to half a step of the change. On dry ground a step is `initial_tstep` long (shorter where a point
-inflow enters it: FV2 and DG2 from 15.0.1, the others from 16.0.2): a 10 minute storm in
+inflow enters it: FV2 and DG2 from 15.0.1, the others from 16.0.2; and on ACC, `accq` and NIT where
+a water level stands outside it, from 17.0.2): a 10 minute storm in
 one-minute rain data lost 4 % of its rain with `initial_tstep` 60, 1.6 to 1.9 % with 30, and 0.2 % or
 less with the default 10. Give these solvers an `initial_tstep` well under the spacing of the data,
 and write a sudden change as two knots at one time. They land on both knots of a lone jump written
@@ -551,6 +552,13 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   friction on the new discharge, no flow up the surface gradient, FREE / HFIX / HVAR edges); the
   positivity limiter with the step's point inflow and rain counted as the cell's water; continuity;
   point inflows in deck order; rain; the clamp at 0 (reported); point levels; maxima and arrival.
+- **A level that fills its edge (Boann 17.0.2; ACC, ACC quadtree and NIT).** The step also counts the
+  wave speed sqrt(g H) of the water outside a level edge (HFIX / HVAR), H deep over the edge cell's bed,
+  where H is over 1.25 times the depth in the cell (`a9_outside`; NIT counts the storage of the cell too).
+  Before, a level against dry ground met a step `initial_tstep` long and put g H dt^2 / dx^2 times H in
+  the cell: 325 m of water from a 2 m level on 2 m cells, which then ran over a levee above that level. A
+  stage that rises at once over shallow water did the same later in a run. A tide on standing water
+  never comes to 1.25, and its steps are as they were.
 - **Deep water and the wave limit (Boann 15.0.0; ACC, ACC quadtree and NIT).**
   *What was wrong.* Up to 14.19.1 (seen in 10.3.0, the oldest version tried, and in 14.16.2; the ACC
   quadtree since it exists) these three solvers could set a deep pool ringing, mostly at the default cfl, and

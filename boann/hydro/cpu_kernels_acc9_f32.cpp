@@ -63,7 +63,7 @@ int a9_real_size(void) { return (int)sizeof(real); }
 // the last step (mode 2)
 int mf_run_batch(void** b, const Params* pp, int nsteps) {
     const Params& p = *pp;
-    if (p.mode == 1u) {
+    if (p.mode == 1u || p.mode == 3u) {      // 3: the level edges' wave speed before a batch
         a9_dispatch<k_obs>(b, p, p.wc, p.wr);
         a9_dispatch<k_head>(b, p, 1, 1);
         return 0;

@@ -95,11 +95,12 @@ def n_tiles(ny, nx):
 
 
 def _plan(p):
-    """One step's dispatches (mode 0), the t = 0 sample (mode 1) or a batch's end (mode 2)."""
+    """One step's dispatches (mode 0), the t = 0 sample (mode 1), a batch's end (mode 2) or
+    the level edges' wave speed before a batch (mode 3)."""
     one = (1, 1, 1)
     faces = (p.wc + 1, p.wr + 1, 1)
     cells = (p.wc, p.wr, 1)
-    if p.mode == 1:
+    if p.mode in (1, 3):
         return [("k_obs", cells), ("k_head", one)]
     if p.mode == 2:
         return [("k_head", one)]
@@ -168,7 +169,7 @@ def _accq_plan(p):
     one = (1, 1, 1)
     faces = (p.gw, -(-max(p.nf, 1) // p.gw), 1)
     cells = (p.gw, -(-max(p.nc, 1) // p.gw), 1)
-    if p.mode == 1:
+    if p.mode in (1, 3):
         return [("k_obs", cells), ("k_head", one)]
     if p.mode == 2:
         return [("k_head", one)]

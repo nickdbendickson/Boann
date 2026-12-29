@@ -45,7 +45,7 @@ from . import deckwords
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC (local inertial)"
-VERSION = "14.8.0"    # 14.8.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 14.7.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py), off by default: without it every result is bit for bit as before.
+VERSION = "14.8.1"    # 14.8.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 14.8.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 14.7.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py), off by default: without it every result is bit for bit as before.
 # was: VERSION = "14.6.0"   # 14.6.0: ice cover (ice.py) and depth-varying n (roughness.py, k_ndep), off by default; 14.3.0: face structures (weirs, roads, gates; pumps on the culvert link; structure.py); 13.3.0: run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 13.0.0: friction on the new discharge (thin-sheet pulses); 11.2.0: rainfall losses (losses.py; off by default); 11.1.0: breaklines (crest faces); 11.0.0: bridge cap on the upstream energy level; 10.8.0: bridges
 
 G = 9.81                 # spec constant g
@@ -107,7 +107,9 @@ class LevelRows:
     REACH = 1.5 * 1.06            # a full step is at most 1.05 dt_max (a9_step)
     FAR = 3.0e37
 
-    def __init__(self, series, used, dt_max):
+    def __init__(self, series, edges, points, dt_max):
+        self.edges = np.unique(np.asarray(edges, np.int64))         # the level edges' own series
+        used = np.concatenate([self.edges, points])
         self.n = len(series)
         self.reach = self.REACH * float(dt_max)
         self.rows = [(k, series[k].series) for k in sorted({int(k) for k in used})
@@ -434,8 +436,8 @@ class Engine:
             zblock, zbits = (bl.kernel_pack(d.crest, d.nx) if d.crest else (np.zeros(0), []))
             self.n_slaw = 0
         self.loss = d.losses is not None and rain != 0
-        self.level_rows = LevelRows(series, np.concatenate([
-            eser[ekind == ab.LEVEL], s_ser[s_kind == ab.PLEVEL]]), d.dt_max)
+        self.level_rows = LevelRows(series, eser[ekind == ab.LEVEL],
+                                    s_ser[s_kind == ab.PLEVEL], d.dt_max)
         lay = ab.layout(d.ny, d.nx, len(s_cell), len(series), self.real,
                         n_cblock=cblock.size + bblock.size + zblock.size + self.level_rows.size,
                         loss=self.loss,
@@ -633,6 +635,25 @@ class Engine:
         if self.level_rows.size:
             self.level_rows.fill(ab_[self.lbase:self.lbase + self.level_rows.size], t0, t1)
 
+    def look_outside(self, span):
+        """Before a batch of span seconds: where a level edge's level stands higher at its start, or
+        rises more in a longest step, than the last step's end could see, the next step counts the
+        wave speed of the water outside (17.0.2; kernels_acc9.metal a9_outside, Params.mode 3). So
+        does the run's first."""
+        k = self.level_rows.edges
+        if not k.size:
+            return
+        ab_ = np.asarray(self.bk.arrays["ser_ab"][:2 * len(self.series)], np.float64)
+        a, b = ab_[2 * k], ab_[2 * k + 1]
+        top = np.maximum(a, a + b * min(self.d.dt_max, span))
+        seen, self.level_seen = getattr(self, "level_seen", None), a + b * span
+        if seen is None or np.any(top > seen + 1e-6 * np.maximum(1.0, np.abs(seen))):
+            self.p.mode = 3
+            try:
+                self.bk.run_batch(self.p, 1)
+            finally:
+                self.p.mode = 0
+
     def run_steps(self, t0, nsteps, due=None, sample=None):
         """nsteps steps of the batch from t0. due(): the time of the next product sample (tracker.py),
         and sample(t) takes it. The steps then run in as many launches as it takes to stop at the
@@ -689,6 +710,7 @@ class Engine:
         p.t_end = t_end - t0
         p.t_soft = (t_soft - t0) if t_soft < t_end else (t_end - t0) * 2.0 + 1.0
         self.set_series(t0, t_end)
+        self.look_outside(t_end - t0)
         self.run_steps(t0, nsteps, due, sample)
         st = self.bk.arrays["st"]
         tr = float(st[ab.S_T])
