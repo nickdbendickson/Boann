@@ -59,7 +59,7 @@ from . import qtmesh
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC on a quadtree (local inertial, block quadtree)"
-VERSION = "1.5.0"     # 1.5.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 1.4.1 (Boann 14.14.1): reports runon_subgrid: how many coarse leaves run run-on over ground that is not uniform, where the one-level-per-leaf pour can soak MORE than the uniform grid and leave the result shallow (post_run warns); no computed result moves. 1.4.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 1.3.0 (Boann 13.8.0): rainfall losses. 1.2.0 (Boann 13.7.0): dry-tile skip. 1.1.0 (Boann 13.6.0): in-terrain breach. 1.0.0 (Boann 13.0.0): friction on the new discharge (as ACC). 0.2.0 (Boann 12.4.0): culvert links and bridges. 0.1.0 (Boann 12.3.0): first quadtree ACC (CPU, Metal, OpenCL)
+VERSION = "1.5.1"     # 1.5.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 1.5.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 1.4.1 (Boann 14.14.1): reports runon_subgrid: how many coarse leaves run run-on over ground that is not uniform, where the one-level-per-leaf pour can soak MORE than the uniform grid and leave the result shallow (post_run warns); no computed result moves. 1.4.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 1.3.0 (Boann 13.8.0): rainfall losses. 1.2.0 (Boann 13.7.0): dry-tile skip. 1.1.0 (Boann 13.6.0): in-terrain breach. 1.0.0 (Boann 13.0.0): friction on the new discharge (as ACC). 0.2.0 (Boann 12.4.0): culvert links and bridges. 0.1.0 (Boann 12.3.0): first quadtree ACC (CPU, Metal, OpenCL)
 
 G, H_DRY, H_VEL, H_MAX = e9.G, e9.H_DRY, e9.H_VEL, e9.H_MAX
 NODATA = e9.NODATA
@@ -281,9 +281,8 @@ class Engine:
         self.nt = nty * ntx
         self.loss = d.losses is not None and rain != 0
         self.level_rows = e9.LevelRows(series, np.concatenate([
-            np.asarray(sers)[np.asarray(kinds) == ab.LEVEL] for kinds, sers in codes.values()]
-            + [s_ser[s_kind == ab.PLEVEL]]),
-            d.dt_max)
+            np.asarray(sers)[np.asarray(kinds) == ab.LEVEL] for kinds, sers in codes.values()]),
+            s_ser[s_kind == ab.PLEVEL], d.dt_max)
         lay = ab.accq_layout(nc, nf, m.cface.size, len(s_cell), len(series), real,
                              n_cblock=cblock.size + bblock.size + self.level_rows.size, nt=self.nt,
                              loss=self.loss, n_share=cv.share_words(cblock, len(d.culverts)))
@@ -572,8 +571,8 @@ class Engine:
         self.bk.run_batch(p, 1)
         p.mode = 0
 
-    set_series, held_step, run_steps = (e9.Engine.set_series, e9.Engine.held_step,
-                                        e9.Engine.run_steps)
+    set_series, look_outside, held_step, run_steps = (
+        e9.Engine.set_series, e9.Engine.look_outside, e9.Engine.held_step, e9.Engine.run_steps)
 
     def batch(self, t0, t_end, t_soft, nsteps):
         if not self.chunked:

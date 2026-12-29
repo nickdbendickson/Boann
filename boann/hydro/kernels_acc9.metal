@@ -142,7 +142,7 @@ struct Params {
     uint n_series;
     uint fric2d;          // 1: 2-D friction magnitude; 0: |q| (spec: ACC face update)
     uint rain;            // series index + 1 of the rainfall rate (m/s); 0: no rain
-    uint mode;            // 0: steps; 1: observe only (the t = 0 sample); 2: end the last step
+    uint mode;            // 0: steps; 1: observe only (the t = 0 sample); 2: end the last step; 3: the level edges' wave speed
     uint n_culv;          // culverts (their block follows the series in ser_ab); 0: none
     uint n_bface;         // bridge faces; 0: none
     uint bbase;           // where the bridge block starts in ser_ab
@@ -656,6 +656,21 @@ inline real a9_level(device const real* ser_ab, uint s, device const real* st, c
     return st[S_PART] > RL(0.0) ? a9_hat(ser_ab, s, st[S_T] + RL(0.5) * w, w, now, p) : now;
 }
 
+// The wave speed of the water outside a level edge, for a cell (bed zc, depth hc) it is about to fill; else 0
+// (Boann 17.0.2). The step knew only the water in the grid: against a dry cell it was initial_tstep long,
+// the edge's discharge grows with the step, and the cell took in g H dt^2 / dx^2 times the outside depth
+// H (325 m of water from a 2 m level, 2 m cells and 10 s). It counts only where H is over A9_FILL times
+// the cell's depth, which no slow rise or tide on standing water comes to: the steps there stay as they
+// were. The level is the higher of now's and the one a longest step on, no later than the batch's end.
+#define A9_FILL RL(1.25)
+inline real a9_outside(device const real* ser_ab, uint s, real zc, real hc, device const real* st,
+                       constant Params& p) {
+    const real t = st[S_T] + st[S_DT];
+    const real H = a9_max(a9_series(ser_ab, s, t),
+                          a9_series(ser_ab, s, a9_min(t + p.dt_max, p.t_end))) - zc;
+    return H > p.h_dry && H > A9_FILL * hc ? sqrt(p.g * H) : RL(0.0);
+}
+
 // the longest step the wave limit allows in a state whose largest wave speed is smax
 inline real a9_limit(real smax, constant Params& p) {
     return smax > RL(0.0) ? a9_min(p.dt_max, a9_min(p.alpha / A9_SLACK, A9_CFLMAX) * p.dx / smax)
@@ -813,8 +828,8 @@ inline void a9_end(device real* st, device uint* ust, device real* rows, device 
     ust[U_CLIP] = 0u;
     ust[U_SMAX] = 0u;
 #endif
-    if (p.mode == 1u) {
-        st[S_SMAX] = smax;               // the t = 0 sample
+    if (p.mode == 1u || p.mode == 3u) {  // the t = 0 sample; mode 3: the level edges' share alone
+        st[S_SMAX] = p.mode == 3u ? a9_max(st[S_SMAX], smax) : smax;
         return;
     }
     real dt = st[S_DT];
@@ -1301,7 +1316,7 @@ inline real a9_room(device const real* h, device const uint* s_cell, device cons
 
 // One thread: the end of the last step (when there was one), then the start of the next.
 // mode 0: a step's first dispatch; mode 1: after the t = 0 sample (the wave speed only);
-// mode 2: after a batch's last step (its end only).
+// mode 2: after a batch's last step (its end only); mode 3: the level edges' wave speed before a batch.
 kernel void k_head(A9_ARGS) {
     if (gid.x != 0u || gid.y != 0u) {
         return;
@@ -1787,7 +1802,24 @@ inline real a9_speed(real q, real hf, constant Params& p) {
     return hf > p.h_vel ? fabs(q) / hf : RL(0.0);
 }
 
+// a9_outside over the level edges of cell (r, c)
+inline real a9_edges_outside(device const real* ser_ab, device const uint* ekind,
+                             device const uint* eser, uint r, uint c, real zc, real hc,
+                             device const real* st, constant Params& p) {
+    const uint nx = p.nx, ny = p.ny;
+    const uint pos[4] = {a9_epos_n(c, nx), a9_epos_s(c, nx), a9_epos_w(r, nx), a9_epos_e(r, nx, ny)};
+    const bool on[4] = {r == 0u, r + 1u == ny, c == 0u, c + 1u == nx};
+    real s = RL(0.0);
+    for (uint k = 0u; k < 4u; ++k) {
+        if (on[k] && ekind[pos[k]] == A9_LEVEL) {
+            s = a9_max(s, a9_outside(ser_ab, eser[pos[k]], zc, hc, st, p));
+        }
+    }
+    return s;
+}
+
 // maxima, arrival and the wave speed of the new state (spec: Outputs and maxima, Time step)
+// mode 3 (a batch that starts with a level risen at once): the wave speed at the level edges alone
 kernel void k_obs(A9_ARGS) {
     if (p.mode == 0u && st[S_DT] <= RL(0.0)) {
         return;
@@ -1798,7 +1830,9 @@ kernel void k_obs(A9_ARGS) {
         (p.mode != 0u || a9_run(tile, p.r0 + gid.y, p.c0 + gid.x, p))) {
         const uint r = p.r0 + gid.y, c = p.c0 + gid.x;
         const uint C = r * nx + c;
-        if ((ok[C] & A9_OK_VALID) != 0) {
+        if ((ok[C] & A9_OK_VALID) != 0 && p.mode == 3u) {
+            s = a9_edges_outside(ser_ab, ekind, eser, r, c, z[C], h[C], st, p);
+        } else if ((ok[C] & A9_OK_VALID) != 0) {
             real hc = h[C], zc = z[C], etac = zc + hc;
             uint xw = r * (nx + 1u) + c;
             real hw = hc, he = hc, hn = hc, hs = hc;       // edge faces: the cell's own depth
@@ -1848,6 +1882,9 @@ kernel void k_obs(A9_ARGS) {
                 if (tile[t] < stamp) {
                     tile[t] = stamp;     // every writer of this step writes the same stamp
                 }
+            }
+            if (p.mode == 0u && (r == 0u || c == 0u || r + 1u == ny || c + 1u == nx)) {
+                s = a9_max(s, a9_edges_outside(ser_ab, ekind, eser, r, c, zc, hc, st, p));
             }
         }
     }

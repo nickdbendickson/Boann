@@ -142,7 +142,7 @@ struct Params {
     uint n_series;
     uint fric2d;          // 1: 2-D friction magnitude; 0: |q|
     uint rain;            // series index + 1 of the rainfall rate (m/s); 0: no rain
-    uint mode;            // 0: steps; 1: observe only (the t = 0 sample); 2: end the last step
+    uint mode;            // 0: steps; 1: observe only (the t = 0 sample); 2: end the last step; 3: the level edges' wave speed
     uint n_culv;          // 0 (no culverts on the quadtree yet)
     uint n_bface;         // 0 (no bridges on the quadtree yet)
     uint bbase;
@@ -495,6 +495,21 @@ inline real a9_level(device const real* ser_ab, uint s, device const real* st, c
     return st[S_PART] > RL(0.0) ? a9_hat(ser_ab, s, st[S_T] + RL(0.5) * w, w, now, p) : now;
 }
 
+// The wave speed of the water outside a level edge, for a cell (bed zc, depth hc) it is about to fill; else 0
+// (Boann 17.0.2). The step knew only the water in the grid: against a dry cell it was initial_tstep long,
+// the edge's discharge grows with the step, and the cell took in g H dt^2 / dx^2 times the outside depth
+// H (325 m of water from a 2 m level, 2 m cells and 10 s). It counts only where H is over A9_FILL times
+// the cell's depth, which no slow rise or tide on standing water comes to: the steps there stay as they
+// were. The level is the higher of now's and the one a longest step on, no later than the batch's end.
+#define A9_FILL RL(1.25)
+inline real a9_outside(device const real* ser_ab, uint s, real zc, real hc, device const real* st,
+                       constant Params& p) {
+    const real t = st[S_T] + st[S_DT];
+    const real H = a9_max(a9_series(ser_ab, s, t),
+                          a9_series(ser_ab, s, a9_min(t + p.dt_max, p.t_end))) - zc;
+    return H > p.h_dry && H > A9_FILL * hc ? sqrt(p.g * H) : RL(0.0);
+}
+
 // the longest step the wave limit allows in a state whose largest wave speed is smax
 inline real a9_limit(real smax, constant Params& p) {
     return smax > RL(0.0) ? a9_min(p.dt_max, a9_min(p.alpha / A9_SLACK, A9_CFLMAX) * p.dx / smax)
@@ -647,8 +662,8 @@ inline void a9_end(device real* st, device uint* ust, device real* rows, device 
     ust[U_CLIP] = 0u;
     ust[U_SMAX] = 0u;
 #endif
-    if (p.mode == 1u) {
-        st[S_SMAX] = smax;               // the t = 0 sample
+    if (p.mode == 1u || p.mode == 3u) {  // the t = 0 sample; mode 3: the level edges' share alone
+        st[S_SMAX] = p.mode == 3u ? a9_max(st[S_SMAX], smax) : smax;
         return;
     }
     real dt = st[S_DT];
@@ -1541,13 +1556,31 @@ kernel void k_cont(AQ_ARGS) {
 }
 
 // maxima, arrival and the wave speed of the new state; the speed per fine cell of side sets dt
+// a9_outside over the level edges of leaf i
+inline real aq_edges_outside(device const real* z, device const real* h, device const real* ser_ab,
+                             device const uint* finfo, device const uint* coff,
+                             device const uint* cface, uint i, device const real* st,
+                             constant Params& p) {
+    real s = RL(0.0);
+    for (uint k = coff[4u * i]; k < coff[4u * i + 4u]; ++k) {
+        const uint info = finfo[cface[k]], kind = (info >> 1) & 7u;
+        if ((kind == AQ_EDGE_L || kind == AQ_EDGE_R) && ((info >> 4) & 3u) == A9_LEVEL) {
+            s = a9_max(s, a9_outside(ser_ab, info >> 6, z[i], h[i], st, p));
+        }
+    }
+    return s;
+}
+
+// mode 3 (a batch that starts with a level risen at once): the wave speed at the level edges alone
 kernel void k_obs(AQ_ARGS) {
     if (p.mode == 0u && st[S_DT] <= RL(0.0)) {
         return;
     }
     real s = RL(0.0);
     const uint C = aq_index(gid, p);
-    if (C < p.nc && (p.skip == 0u || p.mode != 0u || aq_on(tsk, C, p))) {
+    if (C < p.nc && p.mode == 3u) {
+        s = aq_edges_outside(z, h, ser_ab, finfo, coff, cface, C, st, p) / sz[C];
+    } else if (C < p.nc && (p.skip == 0u || p.mode != 0u || aq_on(tsk, C, p))) {
         const real hc = h[C], zc = z[C], etac = zc + hc;
         const real ux = a9_max(aq_side_speed(z, h, qf, fcn, finfo, coff, cface, C, AQ_W, p),
                                aq_side_speed(z, h, qf, fcn, finfo, coff, cface, C, AQ_E, p));
@@ -1574,6 +1607,9 @@ kernel void k_obs(AQ_ARGS) {
                 emax[C] = etac;
             }
             s = (sqrt(p.g * hc) + a9_max(ux, uy)) / sz[C];
+        }
+        if (p.mode == 0u) {
+            s = a9_max(s, aq_edges_outside(z, h, ser_ab, finfo, coff, cface, C, st, p) / sz[C]);
         }
     }
 #if defined(A9_ROWS)
