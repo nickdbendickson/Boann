@@ -4,13 +4,18 @@
 - `boann convert` writes that .par, and `boann run CASE.toml` takes the solver from [solver];
 - the small TOML reader for Pythons without tomllib reads what tomllib reads;
 - an unknown table or key, a [terrain] table and a bad value stop with a message."""
+import codecs
 import filecmp
 import json
+import locale
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 
 from boann.hydro import cli
+from boann.hydro import deckio
 from boann.hydro import engine_fv
 from boann.hydro import engine_acc9
 from boann.hydro import tomldeck
@@ -334,7 +339,6 @@ def test_boann_toml_case_runs_in_a_folder_with_an_accent():
     """16.2.1: Boann writes a TOML case's .par in UTF-8 and read it back in the computer's code
     page, so on Windows a case under a folder like 'Jos\u00e9' stopped with 'No such file' and a
     garbled path. A .par is read as UTF-8, and in the code page only where it is not UTF-8."""
-    from boann.hydro import deckio
     _need_cpu_build()
     tmp = tempfile.mkdtemp(prefix="boann_toml_utf_")
     try:
@@ -352,9 +356,79 @@ def test_boann_toml_case_runs_in_a_folder_with_an_accent():
         p = os.path.join(tmp, "old.par")
         with open(p, "wb") as f:
             f.write("DEMfile caf\u00e9.asc\n".encode("latin-1"))
-        assert deckio.read_par(p)["demfile"].startswith("caf")
+        if _code_page() == "cp1252":
+            assert deckio.read_par(p) == {"demfile": "caf\u00e9.asc"}
         with open(p, "wb") as f:
             f.write(b"\xef\xbb\xbf" + "DEMfile caf\u00e9.asc\n".encode("utf-8"))
         assert deckio.read_par(p) == {"demfile": "caf\u00e9.asc"}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _code_page():
+    """The code page deck_text falls back on here: Windows' own, or cp1252 where the system's
+    encoding is UTF-8 (Linux, macOS)."""
+    if os.name == "nt":
+        import ctypes
+        n = ctypes.windll.kernel32.GetACP()
+        return "cp1252" if n == 65001 else "cp{}".format(n)
+    return "cp1252" if codecs.lookup(locale.getpreferredencoding(False)).name == "utf-8" else None
+
+
+def test_boann_toml_deck_text_reads_the_computers_code_page():
+    """17.0.3: a deck that is not UTF-8 reads in the computer's code page also where Python's own
+    default encoding is UTF-8 (PYTHONUTF8, Python 3.15): the same words in both modes. A byte the
+    code page does not have is no traceback."""
+    enc = _code_page()
+    if enc is None:
+        from common import Skip
+        raise Skip("this system's encoding is neither UTF-8 nor a Windows code page")
+    tmp = tempfile.mkdtemp(prefix="boann_codepage_")
+    try:
+        p = os.path.join(tmp, "old.par")
+        high = bytes(range(0xC0, 0x100))
+        try:
+            want = high.decode(enc)
+        except UnicodeDecodeError:              # a page of two-byte letters (Japanese, Chinese)
+            from common import Skip
+            raise Skip("{} has no single-byte letters to test".format(enc))
+        with open(p, "wb") as f:
+            f.write(b"DEMfile " + high + b".asc\nsim_time 5\n")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(cli.__file__)))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from boann.hydro import deckio; "
+                "print(ascii(deckio.read_par(sys.argv[2])))")
+        for mode in ("0", "1"):
+            r = subprocess.run([sys.executable, "-X", "utf8=" + mode, "-c", code,
+                                os.path.dirname(root), p], capture_output=True, text=True)
+            assert r.returncode == 0, r.stderr
+            assert r.stdout.strip() == ascii({"demfile": want + ".asc", "sim_time": "5"}), (mode, r.stdout)
+        with open(p, "wb") as f:
+            f.write(b"DEMfile a\x81\xff.asc\nsim_time 5\n")
+        assert deckio.read_par(p)["sim_time"] == "5"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_toml_copied_decks_need_not_be_utf8():
+    """17.0.3: `boann ensemble` and a case with a reservoirfile copy the deck's lines into a new
+    one. They read the deck as UTF-8 alone, so one with a code-page letter, even in a comment,
+    stopped with a decoding error after read_par had taken it."""
+    from boann.hydro import ensemble, reservoir
+    from test_boann_reservoir import _case
+    tmp = tempfile.mkdtemp(prefix="boann_copied_")
+    try:
+        case = _case(tmp)
+        with open(case, "rb") as f:
+            deck = f.read()
+        want = deckio.read_par(case)
+        # a code-page letter in a comment, a byte-order mark before the first word
+        for k, head in enumerate((b"# r\xe9servoir\n", b"\xef\xbb\xbf")):
+            with open(case, "wb") as f:
+                f.write(head + deck)
+            got = deckio.read_par(ensemble.write_member(case, {"name": "m"},
+                                                        os.path.join(tmp, "m{}".format(k))))
+            assert got["sim_time"] == want["sim_time"] and os.path.isfile(got["demfile"]), got
+            got = deckio.read_par(reservoir.prepare(case)[0])
+            assert got["demfile"] == want["demfile"] and "reservoirfile" not in got, got
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

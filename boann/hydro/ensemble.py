@@ -53,7 +53,7 @@ import numpy as np
 
 from . import deckio, deckwords, outputs, precision as pr, restart, roughness
 from .hazard import arr_classes
-from .deckio import NODATA, read_par, read_bdy, _read_asc, _write_asc
+from .deckio import NODATA, deck_text, read_par, read_bdy, _read_asc, _write_asc
 
 RES_KEYS = {"res_width": ("breach", "width"), "res_hours": ("breach", "hours"),
             "res_bottom": ("breach", "bottom"), "res_side_slope": ("breach", "side_slope"),
@@ -534,20 +534,19 @@ def write_member(case, member, folder, leave=(), base=None):
             return v
         p = _own_file(member, k, v, folder, base) if k in over else _abs(deck, v)
         return v if k == "crs" and not os.path.isfile(p) else p
-    with open(case, encoding="utf-8-sig") as f:
-        for line in f:
-            body = line.split("#", 1)[0].strip()
-            if not body:
-                continue
-            p = body.split(None, 1)
-            k = p[0].lower()
-            v = p[1].strip() if len(p) > 1 else None
-            if k in ("dirroot", "resroot", "restartfile"):
-                continue
-            if k in over:
-                v = over[k]
-                seen.add(k)
-            lines.append([p[0], found(k, v)])
+    for line in deck_text(case).splitlines():
+        body = line.split("#", 1)[0].strip()
+        if not body:
+            continue
+        p = body.split(None, 1)
+        k = p[0].lower()
+        v = p[1].strip() if len(p) > 1 else None
+        if k in ("dirroot", "resroot", "restartfile"):
+            continue
+        if k in over:
+            v = over[k]
+            seen.add(k)
+        lines.append([p[0], found(k, v)])
     for k, v in over.items():
         if k not in seen:
             lines.append([k, found(k, v)])

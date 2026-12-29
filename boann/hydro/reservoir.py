@@ -778,7 +778,7 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
     the engine stops (the breakline unit checks run there) leaves an earlier run's table as it
     was. The derived deck is written beside the deck either way (for a TOML case, in its results
     folder)."""
-    from .deckio import read_par
+    from .deckio import deck_text, read_par
     from . import bc9
     par = read_par(par_path)
     if not par.get("reservoirfile"):
@@ -870,8 +870,9 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
                     f.write("{},{!r},{!r}\n".format(name.replace(",", " "), x, y))
             f.write("{},{!r},{!r}\n".format(TW_NAME, *res.tail_point))
         swap["pointfile"] = pts_out
-    with open(par_path, encoding="utf-8-sig") as g, open(par_out, "w", encoding="utf-8") as f:
-        for line in g:
+    lines = deck_text(par_path).splitlines()
+    with open(par_out, "w", encoding="utf-8") as f:
+        for line in lines:
             body = line.split("#", 1)[0].strip()
             k = body.split(None, 1)[0].lower() if body else ""
             if k in swap or k == "reservoirfile":
@@ -879,7 +880,7 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
                     f.write("{} {}\n".format(k, os.path.basename(swap[k])))
                 seen.add(k)
                 continue
-            f.write(line if line.endswith("\n") else line + "\n")
+            f.write(line + "\n")
         for k, v in swap.items():
             if k not in seen:
                 f.write("{} {}\n".format(k, os.path.basename(v)))

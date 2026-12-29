@@ -1,6 +1,7 @@
 """Readers and writers of the .par deck (with its .dem.asc / .bci / .bdy / .n / .start / .gauge
 files) and of the ESRI ASCII result grids, for every Boann solver."""
 import contextlib
+import locale
 import os
 import warnings
 
@@ -335,26 +336,33 @@ def word_on(par, key):
     return key in par and not word_off(par[key])
 
 
+def deck_text(path):
+    """The text of a .par, without its byte-order mark: UTF-8, as Boann writes its own decks, or the
+    computer's own code page where it is not UTF-8, or else Windows-1252 (a deck from a Windows
+    editor on Linux or macOS, whose own encoding is UTF-8 too). On Windows the code page is asked
+    for by name, "mbcs": the default encoding is UTF-8 there as well when Python runs in UTF-8 mode
+    (PYTHONUTF8, and Python 3.15 on). A byte that is no letter in any of them reads as U+FFFD, so
+    the name it stands in is reported as not found."""
+    with open(path, "rb") as f:
+        data = f.read()
+    own = "mbcs" if os.name == "nt" else locale.getpreferredencoding(False)
+    for enc in ("utf-8-sig", own):
+        try:
+            return data.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            pass
+    return data.decode("cp1252", "replace")
+
+
 def read_par(path):
     """{keyword: value or True} from a .par deck file. Every word is kept as written; deckwords.py
     says what becomes of one Boann does not read. A byte-order mark (as Notepad writes) is dropped:
     it used to hide the deck's first word. The text is UTF-8, as Boann writes its own decks (a
     TOML case's, an ensemble member's), and the computer's own code page where it is not UTF-8
-    (16.2.1: the code page alone, so on Windows a deck Boann wrote for a case in a folder like
-    'Jos\u00e9' named files that were not there)."""
+    (deck_text; before 16.2.1 the code page alone, so on Windows a deck Boann wrote for a case in a
+    folder like 'Jos\u00e9' named files that were not there)."""
     par = {}
-    with open(path, "rb") as f:
-        data = f.read()
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            with open(path) as f:           # not UTF-8: the computer's own code page
-                text = f.read()
-        except UnicodeDecodeError:
-            # a UTF-8 locale cannot read a deck an editor saved with an accented path
-            text = data.decode("cp1252")
-    for line in text.splitlines():
+    for line in deck_text(path).splitlines():
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
