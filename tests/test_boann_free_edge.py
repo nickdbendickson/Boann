@@ -131,21 +131,23 @@ def test_boann_free_edge_quadtree_fv1_and_subgrid_fv_hold_normal_depth():
            extra=("subgrid 1",), booked=False)     # (its .mass books no Qout column)
 
 
-def test_boann_free_edge_fv2_lets_fast_water_out_without_a_spike():
-    """Water let go down a steep slope is as deep at a FREE edge as on ground that goes on past it (Boann
-    16.1.9). FV2 raised the outflow to the normal-depth speed while the water still sped up: it carried out
-    more momentum than came in, the edge cell stood still and a false spike stood behind it."""
+SPIKES = ((0.1, 1.0, 40, 2, 5.0, 0.015), (0.02, 8.0, 40, 10, 20.0, 0.015),    # slope, depth, wet and dry
+          (0.2, 8.0, 40, 30, 10.0, 0.03), (0.1, 3.0, 30, 30, 5.0, 0.03))      # cells, cell size, n
+
+
+def _no_spike(run, edges, extra=(), cells=1):
+    """Water let go down a slope is as deep at a FREE edge as on ground that goes on past it. cells: how
+    many DEM cells a side one cell of the solver has."""
     _need_cpu_build()
     d = tempfile.mkdtemp(prefix="fes_")
     try:
-        for k, (slope, deep, wet, gap, dx, n) in enumerate(((0.1, 1.0, 40, 2, 5.0, 0.015), (0.02, 8.0, 40, 10, 20.0, 0.015),
-                                                            (0.2, 8.0, 40, 30, 10.0, 0.03), (0.1, 3.0, 30, 30, 5.0, 0.03))):
-            for edge in "EWSN":
+        for k, (slope, deep, wet, gap, dx, n) in enumerate(SPIKES):
+            for edge in edges:
                 got = []
-                for more in (0, 25):
+                for more in (0, 26):
                     m = wet + gap + more
-                    z = np.tile(1000.0 - slope * dx * np.arange(m), (3, 1))
-                    h0 = np.tile(np.where(np.arange(m) < wet, deep, 0.0), (3, 1))
+                    z = np.tile(1000.0 - slope * dx * np.arange(m), (3 if cells == 1 else 2 * cells, 1))
+                    h0 = np.tile(np.where(np.arange(m) < wet, deep, 0.0), (z.shape[0], 1))
                     turn = {"E": lambda a: a, "W": lambda a: a[:, ::-1], "S": lambda a: a.T,
                             "N": lambda a: a.T[::-1]}[edge]
                     f = os.path.join(d, "{}{}{}".format(k, edge, more))
@@ -157,12 +159,92 @@ def test_boann_free_edge_fv2_lets_fast_water_out_without_a_spike():
                     with open(os.path.join(f, "run.par"), "w") as g:
                         g.write("\n".join(["DEMfile dem.asc", "startfile h0.asc", "bcifile run.bci", "resroot run",
                                            "sim_time {:g}".format(24 * dx), "saveint 1e4", "massint 1e4",
-                                           "initial_tstep 1", "fpfric {}".format(n), "dirroot res"]) + "\n")
-                    ef.run_par(os.path.join(f, "run.par"), backend="cpu", log=_quiet, order=2)
+                                           "initial_tstep 1", "fpfric {}".format(n), "dirroot res"] +
+                                          list(extra)) + "\n")
+                    run(os.path.join(f, "run.par"))
                     h = read_asc(os.path.join(f, "res", "run.max"))
                     got.append({"E": h[1], "W": h[1, ::-1], "S": h[:, 1], "N": h[::-1, 1]}[edge][:wet + gap])
                 off = np.abs(got[0] - got[1]).max() / got[1].max()
                 assert off < 0.1, (slope, deep, dx, edge, off, got[0][-4:], got[1][-4:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_free_edge_fv2_lets_fast_water_out_without_a_spike():
+    """Boann 16.1.9. FV2 raised the outflow to the normal-depth speed while the water still sped up: it
+    carried out more momentum than came in, the edge cell stood still and a false spike stood behind it."""
+    _no_spike(lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=2), "EWSN")
+
+
+def test_boann_free_edge_fv1_lets_fast_water_out_without_a_spike():
+    """Boann 17.0.5: FV1, DG2, the quadtree FV1 and sub-grid FV had FV2's fault still (12.35 m for 5.02)."""
+    _no_spike(lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=1), "EWSN")
+
+
+def test_boann_free_edge_dg2_lets_fast_water_out_without_a_spike():
+    _no_spike(lambda p: ef.run_par(p, backend="cpu", log=_quiet, order=3), "EWSN")
+
+
+def test_boann_free_edge_quadtree_fv1_lets_fast_water_out_without_a_spike():
+    _no_spike(lambda p: eq.run_par(p, backend="cpu", log=_quiet), "EWSN")
+
+
+def test_boann_free_edge_subgrid_fv_lets_fast_water_out_without_a_spike():
+    for r in (1, 2):
+        _no_spike(lambda p: es.run_par(p, backend="cpu", log=_quiet), "EWSN", ("subgrid {}".format(r),), r)
+
+
+def test_boann_free_edge_subgrid_fv_drains_a_narrow_channel():
+    """A channel one sub-cell wide in cells of five leaves a steep grid as deep as it runs on a longer one:
+    the floor is there for such channels, and the wave speed it stops at is that of the channel."""
+    _need_cpu_build()
+    r, w = 5, 2.0
+    d = tempfile.mkdtemp(prefix="fen_")
+    try:
+        for s0, n, q in ((0.002, 0.03, 8.0), (0.05, 0.02, 20.0), (0.1, 0.03, 30.0)):
+            got = []
+            for more in (0, 12):
+                m, ny = (30 + more) * r, 3 * r
+                z = np.tile(504.0 - s0 * (np.arange(m) + 0.5) * w, (ny, 1))
+                z[ny // 2] -= 4.0
+                f = os.path.join(d, "{}_{}".format(s0, more))
+                os.makedirs(f)
+                _asc(os.path.join(f, "dem.asc"), z, w)
+                with open(os.path.join(f, "run.bci"), "w") as g:
+                    g.write("E 0 1e6 FREE\nP {} {} QVAR q\n".format(0.5 * w, 0.5 * ny * w))
+                with open(os.path.join(f, "run.bdy"), "w") as g:
+                    g.write("channel\nq\n2 seconds\n{0} 0\n{0} 99999\n".format(q / w))
+                with open(os.path.join(f, "run.par"), "w") as g:
+                    g.write("DEMfile dem.asc\nbcifile run.bci\nbdyfile run.bdy\nresroot run\nsim_time 1200\n"
+                            "saveint 1200\nmassint 1200\ninitial_tstep 1\nfpfric {}\ndirroot res\n"
+                            "subgrid {}\n".format(n, r))
+                es.run_par(os.path.join(f, "run.par"), backend="cpu", log=_quiet)
+                h = read_asc(sorted(glob.glob(os.path.join(f, "res", "run-*.wd")))[-1])
+                got.append(h.max(0)[:30 * h.shape[1] // (30 + more)])
+            assert got[1].min() > 0.1 and np.abs(got[0] - got[1]).max() < 0.02, (s0, got[0][-6:], got[1][-6:])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_free_edge_dg2_makes_no_water_at_the_foot_of_a_steep_slope():
+    """Metres of water let go at a FREE edge at the foot of a 20 to 30 % slope: DG2 made 2,500 to 9,600 m3
+    of water (17.0.1 to 17.0.4 name the fault)."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp(prefix="fed_")
+    try:
+        for k, (slope, n, deep) in enumerate(((0.2, 0.01, 5.0), (0.3, 0.01, 5.0), (0.3, 0.02, 8.0), (0.25, 0.015, 3.0))):
+            f, i = os.path.join(d, str(k)), np.arange(60)
+            os.makedirs(f)
+            _asc(os.path.join(f, "dem.asc"), np.tile(1000.0 - slope * 10.0 * i, (4, 1)), 10.0)
+            _asc(os.path.join(f, "h0.asc"), np.tile(np.where(i > 45, deep, 0.0), (4, 1)), 10.0)
+            with open(os.path.join(f, "run.bci"), "w") as g:
+                g.write("E 0 1e6 FREE\n")
+            with open(os.path.join(f, "run.par"), "w") as g:
+                g.write("DEMfile dem.asc\nstartfile h0.asc\nbcifile run.bci\nresroot run\nsim_time 300\nsaveint 1e4\n"
+                        "massint 1e4\ninitial_tstep 1\nfpfric {}\ndirroot res\n".format(n))
+            s = ef.run_par(os.path.join(f, "run.par"), backend="cpu", log=_quiet, order=3)
+            peak = read_asc(os.path.join(f, "res", "run.max")).max()
+            assert abs(s["mass_error_m3"]) < 1e-3 * 5600.0 * deep and peak < 1.1 * deep, (slope, s["mass_error_m3"], peak)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -341,6 +341,51 @@ def test_boann_reservoir_grid_tailwater():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_reservoir_grid_tailwater_point_above_the_pool_stops():
+    """Boann 17.0.5: a dry tailwater point counts as its ground, so one on ground as high as the pool shut
+    the breach in every pass after the first: no flood, no warning, and the passes seemed settled. The case
+    now stops before anything is solved or written. Lower ground that by itself holds back a tenth of the
+    flow or more is named in run.json; a point low enough is not."""
+    _need_cpu_build()
+    tmp = tempfile.mkdtemp(prefix="boann_resg_")
+    try:
+        case = _case(tmp)
+        base = os.path.dirname(case)
+        rf = os.path.join(base, "dam.reservoir.json")
+        spec = json.load(open(rf))
+        spec["tailwater"] = "grid"
+        x0, y0 = spec["inject"][0][0], spec["inject"][0][1] - 300.0
+
+        def put(**kw):
+            json.dump(dict(spec, **kw), open(rf, "w"))
+        put(tailwater_point=[x0, y0 + 400.0])            # ground 312.1 m, the pool at most 310.5 m
+        try:
+            cli.run(case, solver="acc", backend="cpu", quiet=True, products="none")
+        except cli.CliError as e:
+            assert "312.1" in str(e) and "no flood" in str(e) and "tailwater_point" in str(e), e
+        else:
+            raise AssertionError("a tailwater point above the pool was run")
+        assert not os.path.exists(os.path.join(base, "results")) and \
+            not os.path.exists(os.path.join(base, "run.reservoir.par")), os.listdir(base)
+        put(tailwater_point=[x0, y0 + 400.0], passes=1)  # one pass never reads the point
+        assert reservoir.prepare(case, table_now=False)[1]["reservoir_peak_m3s"] > 500.0
+
+        def notes():
+            said = reservoir.prepare(case, table_now=False)[1].get("reservoir_warnings", ())
+            return [w for w in said if "tailwater point" in w]
+        put()                                            # the middle of the line: 307.9 m, bottom 304 m
+        assert len(notes()) == 1 and "307.89 m" in notes()[0] and "holds back about 21 %" in notes()[0], notes()
+        st = cli.run(case, solver="acc", backend="cpu", quiet=True, products="none")
+        assert st["reservoir_peak_m3s"] > 250.0
+        with open(os.path.join(base, "results", "run_run.json")) as f:
+            assert notes()[0] in json.load(f)["warnings"]        # from the last pass too
+        spec["breach"]["bottom"] = 307.3                 # 0.6 m under that ground: 6 %
+        put()
+        assert not notes(), notes()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_boann_hazard_arr_classes():
     d = np.array([0.01, 0.2, 0.4, 1.0, 1.5, 3.0, 5.0, 0.2])
     v = np.array([3.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 2.5])
