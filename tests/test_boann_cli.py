@@ -124,6 +124,52 @@ def test_boann_standalone_copy_runs_bit_for_bit():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_cli_stats_json_costs_no_results():
+    """Boann 17.0.5: --stats-json into a folder that is not there stopped the run once it was solved, with no
+    run.json and no maps. The folder is made; a path that cannot be written stops the case before the solve
+    and leaves nothing; a disk that fails at the end costs the statistics only."""
+    _need_cpu_build()
+    import json
+    from boann.hydro import cli, outputs
+    tmp = tempfile.mkdtemp(prefix="boann_sj_")
+    try:
+        def case(name):
+            p = valley_deck(os.path.join(tmp, name), sim_s=300.0)
+            return p, os.path.join(os.path.dirname(p), "results")
+        p, res = case("a")
+        js = os.path.join(tmp, "new", "folder", "s.json")
+        assert cli.main(["boann", "run", p, "--solver", "acc", "--backend", "cpu", "-q", "--stats-json", js]) == 0
+        st = json.load(open(js))
+        assert st["solver"] == "acc" and os.path.isfile(st["run_json"]) and \
+            os.path.isfile(os.path.join(res, "run_peak_depth.tif")), st
+        p, res = case("b")
+        for bad in (tmp, os.path.join(js, "s.json")):    # a folder, and a file taken for a folder
+            assert cli.main(["boann", "run", p, "--solver", "acc", "--backend", "cpu", "-q", "--stats-json", bad]) == 1
+            assert not os.path.exists(res), os.listdir(res)
+        # a case that stops leaves an earlier file as it was, and no empty one
+        with open(p, "a") as f:
+            f.write("extent_depths 0.3 1.0m\n")
+        old = open(js).read()
+        for path in (js, os.path.join(tmp, "none.json")):
+            assert cli.main(["boann", "run", p, "--solver", "acc", "--backend", "cpu", "-q", "--stats-json", path]) == 1
+        assert open(js).read() == old and not os.path.exists(os.path.join(tmp, "none.json"))
+        p, res = case("c")
+        gone = os.path.join(tmp, "gone")
+
+        def lose(*a, **k):
+            shutil.rmtree(gone)
+            return was(*a, **k)
+        was, outputs.post_run = outputs.post_run, lose
+        try:
+            assert cli.main(["boann", "run", p, "--solver", "acc", "--backend", "cpu", "-q",
+                             "--stats-json", os.path.join(gone, "s.json")]) == 1
+        finally:
+            outputs.post_run = was
+        assert os.path.isfile(os.path.join(res, "run_run.json"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_boann_cli_solver_words_and_sgc_retired():
     for word, key in (("gpu", "acc"), ("GPU-FV", "fv"), ("gpu-fv2", "fv2"), ("gpu-fv2h", "fv2h"), ("gpu-dg2", "dg2"),
                       ("gpu-subfv", "subfv"), ("gpu-subli", "nit"), ("nit", "nit"),

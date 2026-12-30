@@ -144,6 +144,17 @@ def test_boann_deckwords_slips_are_named_and_other_programs_words_are_not():
             assert deckwords.meant(k) in (None, w.lower()), (k, w, deckwords.meant(k))
 
 
+def test_boann_deckwords_lists_of_depths_and_hours_are_read_first():
+    """Boann 17.0.5: extent_depths and arrival_bands were read once the run was over, and a slip in one cost
+    it its run.json; no message named the word."""
+    for w in deckwords.LISTS:
+        for bad in ("0.3 0.6 1.0m", "0.3;x", ",", "nan", "0.3 inf"):
+            why = deckwords.refusal({w: bad})
+            assert why and w in why and bad in why, (w, bad, why)
+        for good in ("0.3 0.6 1", "0.3,0.6;1", " 0.5 ", "0", True, None):
+            assert deckwords.refusal({w: good}) is None, (w, good, deckwords.refusal({w: good}))
+
+
 def test_boann_deckwords_unused_words_warn_and_ordinary_decks_stay_silent():
     def go(d):
         def about(p, solver):
@@ -267,6 +278,13 @@ def test_boann_deckwords_leaves_an_external_solvers_deck_alone():
         os.environ["DAMSAFETY_EXTERNAL_SOLVER"] = "plug_deckwords"
         sys.path.insert(0, d)
         try:
+            # but the depths and hours Boann makes its own maps by are read before the plugin runs
+            try:
+                cli.run(_deck(d, ["extent_depths 0.3 1.0m"], "m.par"), solver="external", backend="cpu", quiet=True)
+            except cli.CliError as e:
+                assert "extent_depths" in str(e), e
+            else:
+                raise AssertionError("a slip in extent_depths was passed over")
             for fn in (lambda: cli.run(p, solver="external", backend="cpu", quiet=True),
                        lambda: ensemble.run(p, solver="external", backend="cpu", quiet=True,
                                             vary=["plugword=1,2"], out_dir=os.path.join(d, "e"))):
