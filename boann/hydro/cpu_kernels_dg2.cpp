@@ -52,8 +52,9 @@ int mf_abi_version(void) { return 1; }
 int mf_params_size(void) { return (int)sizeof(Params); }
 
 // n SSP-RK2 steps on the window in p; the same dispatch order as the Metal backend's DG2 plan:
-// predictor (stage 0) then corrector (stage 1), each a begin -> save -> limit -> faces -> cont
-// sweep. k_save_dg2 copies U^n once at stage 0; k_limit_dg2 is a no-op when the limiter is off.
+// predictor (stage 0) then corrector (stage 1), each a begin -> limit -> faces -> cont sweep.
+// k_save_dg2 copies U^n once, ahead of the predictor's limiter (Boann 17.1.2: the corrector no
+// longer calls it for nothing); k_limit_dg2 is a no-op when the limiter is off.
 int mf_run_batch(void** b, const Params* pp, int nsteps) {
     const Params& p = *pp;
     const uint nsh = mf_share_cells((const uint*)b[11], (const float*)b[15], p);
@@ -72,7 +73,6 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         mf_dispatch<k_cont_dg2>(b, p, p.wc, p.wr);
         mf_dispatch<k_stage_c_dg2>(b, p, 1, 1);
         mf_dispatch<k_begin_dg2>(b, p, 1, 1);
-        mf_dispatch<k_save_dg2>(b, p, p.wc, p.wr);
         mf_dispatch<k_limit_dg2>(b, p, p.wc, p.wr);
         mf_dispatch<k_faces_dg2>(b, p, p.wc + 1, p.wr + 1);
         if (nsh != 0u) {                       // links that share cells
@@ -130,7 +130,6 @@ long long mf_run_batch_tiles(void** b, const Params* pp, int nsteps, int chunk) 
         mf_dispatch<k_cont_dg2>(b, p, p.wc, p.wr, ton);
         mf_dispatch<k_stage_c_dg2>(b, p, 1, 1);
         mf_dispatch<k_begin_dg2>(b, p, 1, 1);
-        mf_dispatch<k_save_dg2>(b, p, p.wc, p.wr, ton);
         mf_dispatch<k_limit_dg2>(b, p, p.wc, p.wr, ton);
         mf_dispatch<k_faces_dg2>(b, p, p.wc + 1, p.wr + 1, ton);
         if (nsh != 0u) {                       // links that share cells
