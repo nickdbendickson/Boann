@@ -140,3 +140,23 @@ def test_nit_gauge_shows_a_channel_narrower_than_its_cell():
                      "subgrid 4\n", (), "mid,320,26\n")
     u = float(rows[-1][-1])
     assert abs(u / q - 1.0) < 0.05, (u, q, rows[-1])
+
+
+def test_nit_peak_speed_does_not_depend_on_the_channel_share_of_its_cell():
+    """A surge down a flat-floored channel between walls, 8-pixel cells: the channel one pixel wide has the
+    peak speeds it has 8 pixels wide. The bound went by the face's mean depth, an eighth of the
+    channel's there, and showed the narrow one up to 25 % slow (17.0.7)."""
+    need_cpu_build()
+    dx, r, nx, n, q = 4.0, 8, 320, 0.03, 8.0
+    peak = []
+    for rows in (range(r, 2 * r), [r + 3]):
+        z = np.full((3 * r, nx), 110.0)
+        bci = "E 0 9999 FREE\n"
+        for j in rows:
+            z[j] = 100.0 - 0.001 * dx * np.arange(nx)
+            bci += "P 14 {:g} QVAR b\n".format((3 * r - 1 - j) * dx + dx / 2)
+        out, _ = _run(z, dx, bci, "b\nb\n4 seconds\n0 0\n{0:g} 10\n{0:g} 300\n0 310\n".format(q), n, 900.0,
+                      "nit", "subgrid {}\n".format(r))
+        peak.append(out[".maxVc"][r + 3, 8:300:8])
+    ratio = peak[1] / peak[0]                        # the front's peaks wander by some percent
+    assert abs(ratio.mean() - 1.0) < 0.03 and np.abs(ratio - 1.0).max() < 0.12, ratio
