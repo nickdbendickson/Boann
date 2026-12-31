@@ -98,7 +98,7 @@ def test_dg2_padaptive_all_forces_every_on_tile_full_order():
         z = np.zeros((ny, nx))                               # flat, dry bed
         h0 = np.zeros((ny, nx))
         h0[6:30, 6:30] = 0.0008                              # an isolated sub-dry film (< dry = 1 mm),
-        #                                                      > one 16-cell tile, far from any wet cell
+        #                                                      > one tile, far from any wet cell
         folder = os.path.join(d, "film")
         os.makedirs(folder, exist_ok=True)
         write_asc(os.path.join(folder, "run.dem.asc"), z, 0.0, 0.0, dx)

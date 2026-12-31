@@ -1,12 +1,13 @@
 """Boann FV1 / FV2 / DG2 dry-tile skip on the GPU. Same shape as the ACC skip
-(tests/test_boann_gpu_tiles.py): tiles of 16 x 16, redrawn every chunk, a ring around each seed.
+(tests/test_boann_gpu_tiles.py): tiles of 8 x 8, redrawn every chunk, a ring around each seed.
 A cell left out stays exactly dry, which is what the whole window computes there, so every result
 file and every stat is the same bit for bit with the skip off. The cloud has no Metal GPU, so the
 CPU build runs the same tile kernels (on by default; DAMSAFETY_MF_CPU_TILES=0 turns it off). On a Mac the GPU is checked too.
 
 FV1: one faces-and-cont sweep per step, so water moves one cell a step (R = 1) and a 1-tile ring
-with a chunk of 8 is enough (17 > 8). FV2 and DG2 do two stages a step and their slopes read one
-more neighbour (R = 2, stencil 2), so the chunk is 4 (10 < 17)."""
+with a chunk of 8 is enough (9 > 8). FV2 and DG2 do two stages a step and their slopes read one
+more neighbour (R = 2, stencil 2), so the chunk is 3 (8 < 9); fv2h moves one cell a step and
+reads one more, so its chunk is 7."""
 import os
 import re
 import shutil
@@ -94,7 +95,7 @@ def test_boann_fv_tiles_kernels_match_the_backend():
     """Tile size, state word and ring agree with the backend in every solver that has the skip;
     the tile kernels are in the spec; no layout goes past 30 buffers plus Params; the ring covers
     the chunk."""
-    assert mfb.TILE == 16 and mfb.S_TILES == 18
+    assert mfb.TILE == 8 and mfb.S_TILES == 18
     for name, _order, chunk, reach, stencil in SOLVERS:
         src = _src(name)
         assert "#define MF_TILE {}u".format(mfb.TILE) in src, name
@@ -108,7 +109,7 @@ def test_boann_fv_tiles_kernels_match_the_backend():
         assert len(lay) <= 30, (name, len(lay))          # Params is the next slot, index <= 30
         names = [n for n, _, _ in lay]
         assert names[-2:] == ["tseed", "ton"], (name, names[-2:])
-        assert mfb.tile_count(17, 33) == 2 * 3
+        assert mfb.tile_count(17, 33) == 3 * 5
         # an off tile starts this many cells from a seed; the chunk must not reach it
         assert ring * mfb.TILE + 1 > chunk * reach + stencil, (name, ring, chunk, reach, stencil)
         p = mfb.Params()
@@ -169,6 +170,32 @@ def test_boann_fv_tiles_give_the_same_answer_bit_for_bit_on_the_cpu_build():
                                h.shape[1] // 2 + 2:h.shape[1] // 2 + 13]
                     wet = around[around != -9999.0]
                     assert wet.size and wet.max() > 0.0, (name, "water never reached the NoData wall")
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_boann_fv_tiles_cpu_loop_calls_every_thread_that_works():
+    """With the skip on, the CPU build calls only the threads of the marked tiles and of the tiles
+    whose faces touch them (mf_shim.h mf_tile_runs). Two cases the decks above do not hold: the
+    three kernels the eddy viscosity adds to a DG2 step, which go through the same loop, and grids
+    whose sides are one cell past a whole number of tiles or one short of it, so the last tile is
+    a single column or the closing face is a tile's first thread. Each matches the whole window
+    bit for bit."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp()
+    try:
+        runs = [("dg2", 3, 64, 97, ["visc wu 6 0.5"])]
+        runs += [(name, order, ny, nx, []) for name, order in (("fv", 1), ("fv2h", "one"))
+                 for ny, nx in ((65, 113), (63, 95))]
+        for name, order, ny, nx, extra in runs:
+            tag = "{}_{}x{}".format(name, ny, nx)
+            fa, fb = os.path.join(d, tag + "_tiles"), os.path.join(d, tag + "_full")
+            mk = lambda f: valley_deck(f, ny=ny, nx=nx, dx=8.0, sim_s=600.0, extra=extra)  # noqa: E731
+            sa = _run(mk(fa), order, "cpu")
+            sb = _run(mk(fb), order, "cpu", DAMSAFETY_MF_SKIP="0", DAMSAFETY_MF_CPU_TILES="0")
+            _same(_files(fa), _files(fb), sa, sb, "CPU tile loop " + tag)
+            assert sa["injected_m3"] > 0.0 and sa["final_volume_m3"] > 0.0, (tag, sa)
+            assert sa["cell_steps"] < sb["cell_steps"], (tag, sa["cell_steps"], sb["cell_steps"])
     finally:
         shutil.rmtree(d, True)
 

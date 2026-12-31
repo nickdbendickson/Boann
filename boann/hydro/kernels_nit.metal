@@ -1506,7 +1506,7 @@ inline nreal nit_speed(nreal q, NitFace f) {
 // than NIT_FR_SHOWN times the wave speed, or the Manning speed of the face where the surface falls
 // by S (> 0) down the flow on both sides of the cell. n <= 0: no friction, no bound. The wave speed is
 // that of the water over the face's lowest sill, d (nit_deep), as at the gauges: a channel narrower
-// than the cell runs faster than the face's mean depth would let it (17.0.8).
+// than the cell runs faster than the face's mean depth would let it (17.0.10).
 #define NIT_FR_SHOWN 2.0
 inline nreal nit_deep(constant Params& p, device const nreal* sill, nreal ef) {
     nreal z = sill[0];
