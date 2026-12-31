@@ -579,7 +579,8 @@ def _shown(v, h, eta, n, dx, axis):
 def cell_velocity(qx, qy, h, depth=VEL_DEPTH, surface=None):
     """East / north velocity at cell centres from face unit discharges: qx (ny, nx + 1) east
     positive, qy (ny + 1, nx) positive toward increasing row (south). surface: (water level, NaN off
-    the DEM; Manning n; cell size) holds each component to what the peak speed map shows (_shown)."""
+    the DEM; Manning n; cell size; the depth the bound goes by) holds each component to what the peak
+    speed map shows (_shown)."""
     qx = np.asarray(qx, np.float64)
     qy = np.asarray(qy, np.float64)
     h = np.asarray(h, np.float64)
@@ -589,6 +590,6 @@ def cell_velocity(qx, qy, h, depth=VEL_DEPTH, surface=None):
     hs = np.where(wet, h, 1.0)
     u, vs = np.where(wet, qe / hs, 0.0), np.where(wet, qs / hs, 0.0)
     if surface is not None:
-        eta, n, dx = surface
-        u, vs = (_shown(v, np.maximum(h, 0.0), eta, n, dx, ax) for v, ax in ((u, 1), (vs, 0)))
+        eta, n, dx, deep = surface
+        u, vs = (_shown(v, np.maximum(deep, 0.0), eta, n, dx, ax) for v, ax in ((u, 1), (vs, 0)))
     return u, -vs

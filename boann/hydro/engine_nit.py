@@ -967,8 +967,11 @@ def _run(d, bk, progress, cancel, say):
                 hc = a["V"].reshape(nyc, nxc).astype(np.float64) / (dxc * dxc)
                 upf = lambda x: np.repeat(np.repeat(x, r, axis=0), r, axis=1)[:d.nyf, :d.nxf]  # noqa
                 eta = np.where(m.ok, m.eta(), np.nan)
+                # the bound goes by the water over the cell's lowest ground: a channel narrower than
+                # the cell runs faster than the mean depth would let it
+                deep = np.where(m.ok, m.eta() - m.t.zbed, 0.0)
                 u, v = (upf(x) for x in
-                        tracker.cell_velocity(qx, qy, hc, surface=(eta, m.ncell, dxc)))
+                        tracker.cell_velocity(qx, qy, hc, surface=(eta, m.ncell, dxc, deep)))
             trk.sample(tt, m.fine_depth(m.eta()), u, v, faces=(qx, qy))
 
         if trk is not None:

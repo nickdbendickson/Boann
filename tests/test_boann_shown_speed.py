@@ -119,9 +119,24 @@ def test_sampled_velocity_is_bounded_like_the_peak_speed():
     top = 2.0 * (G * 0.1) ** 0.5
     eta = np.full((3, 5), 10.0)
     eta[1, 1] = np.nan
-    u, v = tracker.cell_velocity(qx, qy, h, surface=(eta, np.full((3, 5), 0.05), 4.0))
+    u, v = tracker.cell_velocity(qx, qy, h, surface=(eta, np.full((3, 5), 0.05), 4.0, h))
     assert np.allclose(u, top) and np.all(v == 0.0)
-    u, _v = tracker.cell_velocity(-qx, qy, h, surface=(eta, np.full((3, 5), 0.05), 4.0))
+    u, _v = tracker.cell_velocity(-qx, qy, h, surface=(eta, np.full((3, 5), 0.05), 4.0, h))
     assert np.allclose(u, -top)
-    u, _v = tracker.cell_velocity(qx, qy, h, surface=(eta, np.zeros((3, 5)), 4.0))
+    u, _v = tracker.cell_velocity(qx, qy, h, surface=(eta, np.zeros((3, 5)), 4.0, h))
     assert np.allclose(u, 50.0)
+
+
+def test_nit_gauge_shows_a_channel_narrower_than_its_cell():
+    """A 1 m deep, one-pixel channel in 4-pixel cells, steady: the gauge shows its speed, as .maxVc does,
+    though the cell's mean depth is a quarter of the channel's."""
+    need_cpu_build()
+    dx, nx, ny, n, S = 4.0, 160, 12, 0.03, 0.02
+    z = np.tile(100.0 - S * dx * np.arange(nx), (ny, 1)) + 5.0
+    z[5] -= 5.0
+    q = S ** 0.5 / n                                 # m2/s of the channel at a depth of 1 m
+    out, rows = _run(z, dx, "P 2 {:g} QVAR b\nE 0 9999 FREE\n".format((ny - 1 - 5) * dx + dx / 2),
+                     "b\nb\n3 seconds\n0 0\n{0:g} 120\n{0:g} 1200\n".format(q), n, 1200.0, "nit",
+                     "subgrid 4\n", (), "mid,320,26\n")
+    u = float(rows[-1][-1])
+    assert abs(u / q - 1.0) < 0.05, (u, q, rows[-1])

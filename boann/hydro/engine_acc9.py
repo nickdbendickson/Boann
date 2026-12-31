@@ -836,7 +836,7 @@ def _run(d, bk, progress, cancel, say):
             # the host's n, as looking the grid up on a GPU would send it back up; one that changes
             # with depth is the kernels' own
             nn = d.n if d.depth_n is None else np.asarray(eng.grid("nm"), np.float64)
-            u, v = tracker.cell_velocity(qx, qy, hh, surface=(eta, nn, d.dx))
+            u, v = tracker.cell_velocity(qx, qy, hh, surface=(eta, nn, d.dx, hh))
         trk.sample(t, eng.grid("h"), u, v, faces=(qx, qy), z=bed)
 
     # the batch halts for each product sample due on its way (run_steps)
