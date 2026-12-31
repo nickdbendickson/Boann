@@ -44,7 +44,8 @@ padapt_deta padapt_fr padaptive padaptive_all pointfile precision qt_areas qt_bl
 qt_channel_km2 qt_channels qt_coarsest qt_dryskip qt_finest qt_levels qt_line_buffer qt_maxlevel
 qt_point_radius qt_relief qt_tile qt_tol rainfall reservoirfile resroot restartfile restartint
 return_frac return_fracfile return_k_h runon sampleint saveint scs_dry_h scs_lambda sim_time
-snow_ddf snow_tbase snow_tempfile snowmelt sourcecfl startfile structurefile subgrid swe swefile
+snow_ddf snow_tbase snow_tempfile snowmelt sourcecfl startfile structurefile subgrid
+subgrid_crestheight subgrid_crests swe swefile
 theta upwind visc xy_units z_units
 """.split())
 
@@ -90,7 +91,8 @@ QUALIFIERS = frozenset("cm date ft h hr hrs id in label m min mm name no note nu
 # READ words that mean something standing alone
 FLAGS = frozenset("""
 1dfriction advection depthoff nitcoarse nitconvtable nitcrests nitdownscale nitfloor nitsinuosity
-nitsubn nolimitslopes padaptive padaptive_all qt_channels qt_dryskip runon sourcecfl upwind
+nitsubn nolimitslopes padaptive padaptive_all qt_channels qt_dryskip runon sourcecfl
+subgrid_crests upwind
 """.split())
 
 # READ words that standing alone leave Boann's own default in place, which the run then uses: named
