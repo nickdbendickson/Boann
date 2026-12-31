@@ -190,8 +190,10 @@ def main():
                             r["cell_steps"], (time.time() - t_all) / 60.0))
             a = [r for r in got[OLD[0]] if "error" not in r]
             b = [r for r in got[NEW[0]] if "error" not in r]
+            failed = sum(1 for rs in got.values() for r in rs if "error" in r)
+            if failed:
+                ok = False          # one run that stops fails the check, whatever its twin did
             if not a or not b:
-                ok = False
                 rows.append((solver, case, None, None, "RUN FAILED"))
                 continue
             # a file that differs between two runs of ONE version varies on this GPU by itself;
@@ -209,6 +211,8 @@ def main():
                     ", ".join(sorted(set(shaky))))
             else:
                 verdict = "same"
+            if failed:
+                verdict += "; {} RUN(S) FAILED".format(failed)
             rows.append((solver, case, min(r["engine_s"] for r in a),
                          min(r["engine_s"] for r in b), verdict))
 
