@@ -43,7 +43,8 @@ SOLVERS = ("acc", "fv", "fv2", "fv2h", "dg2", "subfv", "subli")
 # 14.19.1, and by 0.002 m (sub-grid FV) against 16.0.0. 16.2.1: NIT's arrival (.inittm) needs 1 mm
 # by default, as ACC's; it counted any depth over 0 (its other files do not move). 17.0.7: the peak
 # speed (.maxVc) of ACC and NIT no longer shows a late discharge over thin water; no other file moves.
-MOVED = {"acc": ("17.0.7", ("maxVc",)), "subli": ("17.0.7", ("maxVc",)),
+# 17.0.10: NIT's limit goes by the depth over the lowest sill, so .maxVc moves once more.
+MOVED = {"acc": ("17.0.7", ("maxVc",)), "subli": ("17.0.10", ("maxVc",)),
          "subfv": ("16.0.2", OLD_EXTS)}
 MOVED_M = 0.03
 # Solvers a version added: an older origin/main has no results of theirs to compare with.
@@ -135,7 +136,8 @@ def test_boann_peak_dv_results_may_differ_from_an_older_main_only():
     assert set(_moved("15.10.0")) == set(_moved("16.0.1")) == {"acc", "subfv", "subli"}
     assert _moved("16.0.2") == _moved("16.10.0") == _moved("17.0.6") \
         == {"acc": ("maxVc",), "subli": ("maxVc",)}
-    assert _moved("17.0.7") == _moved("17.1.0") == _moved("100.0.0") == {}
+    assert _moved("17.0.7") == _moved("17.0.9") == {"subli": ("maxVc",)}
+    assert _moved("17.0.10") == _moved("17.1.0") == _moved("100.0.0") == {}
     assert "fv2h" not in _in_main("16.1.1") and set(SOLVERS) - set(_in_main("16.1.1")) == {"fv2h"}
     assert _in_main("16.2.0") == _in_main("16.10.0") == SOLVERS
 
