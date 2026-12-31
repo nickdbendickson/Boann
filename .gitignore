@@ -7,3 +7,6 @@ __pycache__/
 
 # The zip tools/publish_release.sh makes; it refuses an unclean tree the next time otherwise.
 /dist/
+
+# Scratch of tools/tile_gpu_check.py: the two engine versions it unpacks and their runs.
+/_tile_gpu_work/
