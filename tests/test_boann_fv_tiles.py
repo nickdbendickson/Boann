@@ -173,6 +173,32 @@ def test_boann_fv_tiles_give_the_same_answer_bit_for_bit_on_the_cpu_build():
         shutil.rmtree(d, True)
 
 
+def test_boann_fv_tiles_cpu_loop_calls_every_thread_that_works():
+    """With the skip on, the CPU build calls only the threads of the marked tiles and of the tiles
+    whose faces touch them (mf_shim.h mf_tile_runs). Two cases the decks above do not hold: the
+    three kernels the eddy viscosity adds to a DG2 step, which go through the same loop, and grids
+    whose sides are one cell past a whole number of tiles or one short of it, so the last tile is
+    a single column or the closing face is a tile's first thread. Each matches the whole window
+    bit for bit."""
+    _need_cpu_build()
+    d = tempfile.mkdtemp()
+    try:
+        runs = [("dg2", 3, 64, 97, ["visc wu 6 0.5"])]
+        runs += [(name, order, ny, nx, []) for name, order in (("fv", 1), ("fv2h", "one"))
+                 for ny, nx in ((65, 113), (63, 95))]
+        for name, order, ny, nx, extra in runs:
+            tag = "{}_{}x{}".format(name, ny, nx)
+            fa, fb = os.path.join(d, tag + "_tiles"), os.path.join(d, tag + "_full")
+            mk = lambda f: valley_deck(f, ny=ny, nx=nx, dx=8.0, sim_s=600.0, extra=extra)  # noqa: E731
+            sa = _run(mk(fa), order, "cpu")
+            sb = _run(mk(fb), order, "cpu", DAMSAFETY_MF_SKIP="0", DAMSAFETY_MF_CPU_TILES="0")
+            _same(_files(fa), _files(fb), sa, sb, "CPU tile loop " + tag)
+            assert sa["injected_m3"] > 0.0 and sa["final_volume_m3"] > 0.0, (tag, sa)
+            assert sa["cell_steps"] < sb["cell_steps"], (tag, sa["cell_steps"], sb["cell_steps"])
+    finally:
+        shutil.rmtree(d, True)
+
+
 def test_boann_fv_tiles_reach_stays_inside_the_ring():
     """One wet cell on dry sloping ground. After 1, 2, 4 and 8 steps the nonzero state is no
     farther than R cells per step. That measured reach is what the ring and the chunk cover."""
