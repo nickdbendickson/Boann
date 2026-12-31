@@ -16,7 +16,7 @@ PKG = os.path.join(os.path.dirname(HERE), "boann")
 # the package prebuilt/<platform>/ sits under, so the package whose package-data must carry the
 # library extensions
 PREBUILT_PKG = "boann.hydro"
-STDLIB = {"argparse", "ast", "atexit", "codecs", "collections", "contextlib", "copy", "csv", "ctypes", "dataclasses",
+STDLIB = {"argparse", "ast", "atexit", "codecs", "collections", "contextlib", "copy", "csv", "ctypes", "dataclasses", "gc",
           "datetime", "enum", "errno", "fcntl", "functools", "glob", "hashlib", "heapq",
           "importlib", "io", "itertools", "json", "locale", "logging", "math", "os", "platform", "random",
           "re", "shutil", "site", "sqlite3", "stat", "string", "struct", "subprocess", "sys",
