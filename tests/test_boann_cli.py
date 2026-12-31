@@ -170,6 +170,45 @@ def test_boann_cli_stats_json_costs_no_results():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_boann_cli_names_the_products_error_first():
+    """Boann 17.0.6: where the products failed and --stats-json could not be written either, the run ended with
+    the statistics file's error and the products' was never shown."""
+    _need_cpu_build()
+    import contextlib
+    import io
+    import json
+    from boann.hydro import cli, outputs
+    tmp = tempfile.mkdtemp(prefix="boann_pe_")
+    was = outputs.post_run
+    try:
+        p = valley_deck(os.path.join(tmp, "a"), sim_s=300.0)
+        gone = os.path.join(tmp, "gone")
+        js = os.path.join(gone, "s.json")
+
+        def ends(lose):
+            def fail(*a, **k):
+                if lose:
+                    shutil.rmtree(gone)
+                raise OSError("no room for the maps")
+            outputs.post_run = fail
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                assert cli.main(["boann", "run", p, "--solver", "acc", "--backend", "cpu", "-q",
+                                 "--stats-json", js]) == 1
+            return [ln for ln in err.getvalue().splitlines() if ln.startswith("ERROR")]
+        # the products alone: their error, and the statistics are kept
+        said = ends(False)
+        assert said == ["ERROR: no room for the maps"], said
+        assert json.load(open(js))["solver"] == "acc"
+        # both: the statistics file is named too, and the run still ends with the products' error
+        said = ends(True)
+        assert len(said) == 2 and "--stats-json" in said[0] and "s.json" in said[0], said
+        assert said[1] == "ERROR: no room for the maps", said
+    finally:
+        outputs.post_run = was
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_boann_cli_solver_words_and_sgc_retired():
     for word, key in (("gpu", "acc"), ("GPU-FV", "fv"), ("gpu-fv2", "fv2"), ("gpu-fv2h", "fv2h"), ("gpu-dg2", "dg2"),
                       ("gpu-subfv", "subfv"), ("gpu-subli", "nit"), ("nit", "nit"),

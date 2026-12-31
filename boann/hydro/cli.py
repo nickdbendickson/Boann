@@ -532,13 +532,18 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
         manifest = outputs.post_run(par_path, stats, solver=key, products=products,
                                     command=command, started=started,
                                     log=None if quiet else out, earlier=earlier)
-        stats["run_json"] = manifest.get("_path")
-    finally:
-        # after the products, so that a disk that fails here costs the run none of them; and
-        # whether or not they could be made
-        if stats_json:
-            with open(stats_json, "w", encoding="utf-8") as f:
-                json.dump(stats, f, indent=2, default=str)
+    except BaseException:
+        # the statistics are kept all the same, and where they cannot be written either, the run
+        # still ends with the products' error (17.0.6)
+        try:
+            _write_stats(stats_json, stats)
+        except Exception as e:                                   # noqa: BLE001
+            print("ERROR: --stats-json {} was not written: {}".format(
+                stats_json, getattr(e, "strerror", None) or e), file=sys.stderr)
+        raise
+    stats["run_json"] = manifest.get("_path")
+    # after the products, so that a disk that fails here costs the run none of them
+    _write_stats(stats_json, stats)
     if not quiet:
         old = outputs.left_over(root, earlier)
         for ext, what in OUTPUTS:
@@ -555,6 +560,13 @@ def run(par_path, solver=None, backend=None, limiter=None, progress=False, quiet
             for line in profile_lines(stats):
                 out(line)
     return stats
+
+
+def _write_stats(path, stats):
+    """The run's statistics as JSON, where --stats-json asked for them."""
+    if path:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(stats, f, indent=2, default=str)
 
 
 def _can_write(path):
