@@ -1,12 +1,13 @@
 """Boann FV1 / FV2 / DG2 dry-tile skip on the GPU. Same shape as the ACC skip
-(tests/test_boann_gpu_tiles.py): tiles of 16 x 16, redrawn every chunk, a ring around each seed.
+(tests/test_boann_gpu_tiles.py): tiles of 8 x 8, redrawn every chunk, a ring around each seed.
 A cell left out stays exactly dry, which is what the whole window computes there, so every result
 file and every stat is the same bit for bit with the skip off. The cloud has no Metal GPU, so the
 CPU build runs the same tile kernels (on by default; DAMSAFETY_MF_CPU_TILES=0 turns it off). On a Mac the GPU is checked too.
 
 FV1: one faces-and-cont sweep per step, so water moves one cell a step (R = 1) and a 1-tile ring
-with a chunk of 8 is enough (17 > 8). FV2 and DG2 do two stages a step and their slopes read one
-more neighbour (R = 2, stencil 2), so the chunk is 4 (10 < 17)."""
+with a chunk of 8 is enough (9 > 8). FV2 and DG2 do two stages a step and their slopes read one
+more neighbour (R = 2, stencil 2), so the chunk is 3 (8 < 9); fv2h moves one cell a step and
+reads one more, so its chunk is 7."""
 import os
 import re
 import shutil
@@ -94,7 +95,7 @@ def test_boann_fv_tiles_kernels_match_the_backend():
     """Tile size, state word and ring agree with the backend in every solver that has the skip;
     the tile kernels are in the spec; no layout goes past 30 buffers plus Params; the ring covers
     the chunk."""
-    assert mfb.TILE == 16 and mfb.S_TILES == 18
+    assert mfb.TILE == 8 and mfb.S_TILES == 18
     for name, _order, chunk, reach, stencil in SOLVERS:
         src = _src(name)
         assert "#define MF_TILE {}u".format(mfb.TILE) in src, name
@@ -108,7 +109,7 @@ def test_boann_fv_tiles_kernels_match_the_backend():
         assert len(lay) <= 30, (name, len(lay))          # Params is the next slot, index <= 30
         names = [n for n, _, _ in lay]
         assert names[-2:] == ["tseed", "ton"], (name, names[-2:])
-        assert mfb.tile_count(17, 33) == 2 * 3
+        assert mfb.tile_count(17, 33) == 3 * 5
         # an off tile starts this many cells from a seed; the chunk must not reach it
         assert ring * mfb.TILE + 1 > chunk * reach + stencil, (name, ring, chunk, reach, stencil)
         p = mfb.Params()
