@@ -102,7 +102,7 @@ using namespace metal;
 // may have moved, and ton is not cleared between batches). k_tgrow_fv then sets S_TILES to 2,
 // and a later redraw of the same batch does not re-read a cell whose tile was off. Thread
 // (0, 0) still marks every source. k_tclear_fv still runs.
-// Tiles of 8 cells since Boann 17.0.8 (16 before): the ring of dry cells that runs around a flood
+// Tiles of 8 cells since Boann 17.0.9 (16 before): the ring of dry cells that runs around a flood
 // is half as wide. The result is the same bit for bit with any tile size the chunk fits.
 #define MF_TILE 8u
 #define MF_TILE_RING 1u

@@ -41,8 +41,9 @@ SOLVERS = ("acc", "fv", "fv2", "fv2h", "dg2", "subfv", "subli")
 # into the run). No other finite-volume solver may move. While a solver's files may differ its peak
 # depths stay within MOVED_M of main's: they move by 0.026 m (ACC) and 0.022 m (NIT) at most against
 # 14.19.1, and by 0.002 m (sub-grid FV) against 16.0.0. 16.2.1: NIT's arrival (.inittm) needs 1 mm
-# by default, as ACC's; it counted any depth over 0 (its other files do not move).
-MOVED = {"acc": ("15.0.0", OLD_EXTS), "subli": ("16.2.1", ("inittm",)),
+# by default, as ACC's; it counted any depth over 0 (its other files do not move). 17.0.7: the peak
+# speed (.maxVc) of ACC and NIT no longer shows a late discharge over thin water; no other file moves.
+MOVED = {"acc": ("17.0.7", ("maxVc",)), "subli": ("17.0.7", ("maxVc",)),
          "subfv": ("16.0.2", OLD_EXTS)}
 MOVED_M = 0.03
 # Solvers a version added: an older origin/main has no results of theirs to compare with.
@@ -131,10 +132,10 @@ def _moved(main):
 def test_boann_peak_dv_results_may_differ_from_an_older_main_only():
     """The exception for results a version moved ends by itself once origin/main is that version."""
     assert set(_moved("14.19.1")) == set(_moved("9.0.0")) == {"acc", "subli", "subfv"}
-    assert set(_moved("15.0.0")) == set(_moved("15.10.0")) == set(_moved("16.0.1")) \
-        == {"subfv", "subli"}
-    assert _moved("16.0.2") == _moved("16.2.0") == {"subli": ("inittm",)}
-    assert _moved("16.2.1") == _moved("16.10.0") == _moved("100.0.0") == {}
+    assert set(_moved("15.10.0")) == set(_moved("16.0.1")) == {"acc", "subfv", "subli"}
+    assert _moved("16.0.2") == _moved("16.10.0") == _moved("17.0.6") \
+        == {"acc": ("maxVc",), "subli": ("maxVc",)}
+    assert _moved("17.0.7") == _moved("17.1.0") == _moved("100.0.0") == {}
     assert "fv2h" not in _in_main("16.1.1") and set(SOLVERS) - set(_in_main("16.1.1")) == {"fv2h"}
     assert _in_main("16.2.0") == _in_main("16.10.0") == SOLVERS
 

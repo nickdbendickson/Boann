@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""GPU timing of the 8-cell dry-skip tiles (Boann 17.0.8) against the 16-cell tiles (17.0.7).
+"""GPU timing of the 8-cell dry-skip tiles (Boann 17.0.9) against the 16-cell tiles (17.0.8).
+
+The two commits it compares were made when those versions were still numbered 17.0.8 and 17.0.7,
+and the run lines and the header of the result file say so.
 
 The cloud CPU build shows that 8-cell tiles give the same result files and run fewer cells. It
 cannot show what they cost or gain on a GPU, where the tile buffers are four times larger and the
@@ -38,8 +41,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 
-OLD = ("16-cell", "3b6e2c890c02375ac84ef584b5f13f269a0ea40f")      # Boann 17.0.7
-NEW = ("8-cell", "3b6a860bd86c64582fabc145b302020e2ea78ae5")       # Boann 17.0.8
+OLD = ("16-cell", "3b6e2c890c02375ac84ef584b5f13f269a0ea40f")      # the CPU loop alone; numbered 17.0.7 in that commit, 17.0.8 on main
+NEW = ("8-cell", "3b6a860bd86c64582fabc145b302020e2ea78ae5")       # with the 8-cell tiles; numbered 17.0.8 in that commit, 17.0.9 on main
 PR_REF = "refs/pull/86/head"                                       # holds both commits for good
 
 GRIDS = ("run.max", "run.maxVc", "run.maxDV", "run.inittm", "run.maxtm", "run.mxe", "run.mass")
@@ -154,7 +157,8 @@ def main():
         print(s, flush=True)
         lines.append(s)
 
-    say("# Boann dry-skip tiles on a GPU: 16-cell (17.0.7) against 8-cell (17.0.8)")
+    say("# Boann dry-skip tiles on a GPU: 16-cell (commit {}) against 8-cell (commit {})".format(
+        OLD[1][:7], NEW[1][:7]))
     say("# {}   {} {}   python {}".format(time.strftime("%Y-%m-%d %H:%M"), platform.system(),
                                           platform.machine(), platform.python_version()))
     say("# backend asked: {}   size: {}   runs of each: {}   TEST={}".format(
