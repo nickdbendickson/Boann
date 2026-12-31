@@ -24,6 +24,7 @@ import numpy as np
 from . import deckio as bl
 from . import precision as pr
 from . import backends as be
+from . import autocrest as atc
 from . import bc9
 from . import breakline as brk
 from . import bridge as brg
@@ -59,6 +60,8 @@ _f, _setf = mfe._f, mfe._setf
 
 class Deck(mfe.Deck):
     """An ordinary Runner deck, plus the sub-grid coarsening factor r (deck keyword 'subgrid')."""
+
+    AUTOCREST = False        # the engine puts them on the coarse faces, not on the deck's own grid
 
     def __init__(self, par_path):
         super().__init__(par_path)
@@ -111,6 +114,17 @@ class Engine:
         # culverts, pumps, bridges, breaklines and weirs / roads / gates on the coarse grid
         self.notes = []
         self._place(d, t, okc)
+        if atc.asked(d.par):
+            # automatic crests (autocrest.py): where the lowest pass between two coarse cells stands
+            # over the lowest sub-edge between them
+            try:
+                self.crest = atc.load(d.par, d.wd, self.cgrid, t.zbed, self.crest,
+                                      base=(zfx.min(axis=2), zfy.min(axis=2)),
+                                      notes=d.breakline_warnings)
+            except brk.BreaklineError as e:
+                raise EngineError(str(e))
+            except (OSError, ValueError) as e:
+                raise EngineError("cannot read the autocrest DEM: {}".format(e))
         if self.crest:
             # a breakline face is reconstructed on its crest: each sub-edge's sill is raised to it
             # (FV1's Audusse crest reconstruction per sub-edge; the cells' bed source sees it too)
