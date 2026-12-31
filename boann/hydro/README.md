@@ -1747,6 +1747,33 @@ structurefile works.geojson
   without a structure file run bit for bit as before.
 - **Tests:** tests/test_boann_structure.py. TOML: `[sources] structures`.
 
+## Memory of a sub-grid FV run on a large fine grid (Boann 17.1.1)
+
+Sub-grid FV steps on the coarse cells but keeps the deck's fine grid, so its memory goes by the
+fine cells. From 17.1.1, at grouping 4 in single precision, count about **56 bytes per fine cell
+plus 0.15 GB at the peak**, which comes while the peak grids are written at the end of the run:
+about 8 GB for 144 million 2 m cells. 17.1.0 took 138 bytes per fine cell there and 148 in
+run.json's step after it, about 21 GB for the same grid.
+
+| bytes per fine cell | 17.1.0 | 17.1.1 |
+|---|---|---|
+| reading the deck | 48 | 50 |
+| building the engine | 117 | 48 |
+| stepping, with `.mass` rows and `.wd` grids | 100 | 42 to 46 |
+| writing the peak grids | 138 | 62 |
+| run.json's step after the run, `--outputs none` | 148 | 14 |
+
+Measured as the process's memory over what it held at the start, through `boann run --outputs
+none` on the CPU build: 17.1.0 on 6 million fine cells, 17.1.1 on 24 million (on 6 million its
+peak is 80, since about 0.15 GB of it does not grow with the grid). A GPU that shares the
+computer's memory (an Intel Arc, an Apple GPU) holds the same grids, not copies of them; that was
+not measured.
+
+No result moves: every file a run writes is the same byte for byte
+(`tests/test_boann_subfv_memory.py`). What was done is in `version.py`'s note. With a GeoTIFF,
+NetCDF or GeoJSON product asked for, the step after the run still holds every result grid it
+makes them from (8 bytes per fine cell each), so on a grid this size run with `--outputs none`.
+
 ## Structures, culverts, bridges and breaklines on sub-grid FV (`--solver subfv`, Boann 14.11.0)
 
 The same `structurefile`, `culvertfile`, `bridgefile` and `breaklinefile` as FV1, placed on the
