@@ -1428,6 +1428,51 @@ fine cells only runs the B1 channel (free outfall) to the uniform FV1's bits; on
 channel at 1 m with coarse cells away from the bridge, the steady depths along the channel match
 the uniform FV1's within a few cm in pressure flow (test_boann_qt_structures.py).
 
+## Automatic crests (`autocrest`; ACC, FV1, FV2, DG2 and sub-grid FV, Boann 17.1.0)
+
+A breakline needs a line somebody drew. `autocrest` reads the crests from finer ground alone.
+Off unless the deck names the DEM; without the word every result is bit for bit as before.
+
+```
+autocrest lidar1m.asc     # a DEM of finer cells than the model's, in its CRS, in metres
+autocrest_rise 0.1        # the least rise that makes a crest, m (default 0.1)
+```
+
+For each face between two cells the run takes the **lowest pass**: of all the ways over the fine
+ground from the lowest point of one cell to the lowest point of the other, inside those two cells,
+the one whose highest point is lowest. Water cannot cross the face below it. Where the pass stands
+more than `autocrest_rise` over the ground the solver already has there (the higher of the two
+cells; on sub-grid FV the lowest sub-edge of the coarse face), the face gets it as a crest, and
+from there on it is a breakline's crest. Where a drawn line gives the same face a crest, the higher
+one holds.
+
+- **What it is for.** A road or bank narrower than a cell is averaged away by the cell's mean
+  ground (a 1 m fill is a quarter of its height in 4 m cells). On sub-grid FV a bank that runs
+  through a coarse cell holds nothing back whatever its height, for the cell has one level: a 6 m
+  bank with no opening across a 1.6 km valley on 2 m ground held everything where it lay on a face
+  of the 8 m cells (r 4) and let 72 % of the pond through two cells along, or at r 8.
+- **The DEM.** A whole number of its cells, 2 or more, must fit a model cell, edges on edges
+  (resample it to the model's origin otherwise). For sub-grid FV the model cell is the coarse one,
+  so the deck's own DEM can be named (`autocrest dem.asc`); 1 m lidar under a 2 m deck reads a thin
+  berm at its full height.
+- **Gaps stay open.** A low spot in the fill sets the pass, so a creek or a gap in the fill passes
+  water as before. Steps go to the four neighbours, so a fill one fine cell wide at a slant holds.
+- **Culverts.** Bare ground shows a road over a culvert, or a bridge's approach fill, as a dam.
+  Give the culverts (`culvertfile`) and bridges, or cut the openings in the DEM named here;
+  otherwise the crest shuts them.
+- **Sub-grid FV keeps one level a cell.** The crest stands on a face, so the cell a fill cuts
+  still has the same water on both sides of it: nothing passes on, but the map can show a strip
+  up to a cell wide behind a fill that held. Cells near the fill's own width hold best.
+- **Checks** (`tests/test_boann_autocrest.py`, `tests/test_boann_autocrest_valley.py`): a slanted
+  fill 1 m wide and 2 m high that 4 m cells average away holds a 1.2 m pool on ACC, FV1, FV2 and
+  DG2 (572 m3 crossed without, none with) and on sub-grid FV, and a gap in it lets the pool
+  through; on a valley a bank inside one coarse cell holds all of the pond at r 4 and r 8, and a
+  1 m berm read on 1 m ground holds where the deck's 2 m ground lets it over. On 1.6 km valleys a
+  bank at 45 degrees held all of it too, and winding channels 17 m and 8 m wide, in bank and over
+  it, kept their peak depths (to the last digit at r 4, within 4 cm at r 8).
+- **Not on** NIT, the quadtree ACC or the quadtree FV1: they stop on the word. NIT's own
+  hidden-barrier scan (`nitcrests`) is a different rule and does not hold a thin fill at a slant.
+
 ## Breaklines (`breaklinefile`; ACC and FV1 Boann 11.1.0, DG2 14.5.0, FV2 14.10.0)
 
 A model cell holds the mean ground under it, so a road, rail, levee or dam crest narrower than a
