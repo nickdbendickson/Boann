@@ -194,6 +194,43 @@ def test_boann_free_edge_subgrid_fv_lets_fast_water_out_without_a_spike():
         _no_spike(lambda p: es.run_par(p, backend="cpu", log=_quiet), "EWSN", ("subgrid {}".format(r),), r)
 
 
+def test_boann_free_edge_subgrid_reference_steps_as_the_kernel_does():
+    """Boann 17.0.11: subfv_hllc_ref.py, the float64 copy the sub-grid kernel is checked against, was left
+    without 17.0.5's cap on the outflow floor. Deep water let go on a slope down to a FREE edge, with a
+    channel one sub-cell wide in it: both step alike, on every edge."""
+    _need_cpu_build()
+    from boann.hydro import subfv_backend as sb
+    from boann.hydro import subfv_hllc_ref as hv
+    from boann.hydro import subgrid as sg
+    r, nx, ny, dx, dt, steps = 4, 12, 3, 20.0, 0.02, 1000
+    sides = {"E": (hv.FREE_E, lambda a: a), "W": (hv.FREE_W, lambda a: a[:, ::-1]),
+             "S": (hv.FREE_S, lambda a: a.T), "N": (hv.FREE_N, lambda a: a.T[::-1])}
+    for slope, deep, n in ((0.02, 8.0, 0.015), (0.05, 8.0, 0.03), (0.002, 2.0, 0.03)):
+        z = np.tile(500.0 - slope * dx / r * np.arange(nx * r), (ny * r, 1))
+        z[ny * r // 2] -= 1.0
+        for edge, (mask, turn) in sides.items():
+            zt = turn(z)
+            t = sg.build_from_fine(zt, np.full(zt.shape, n), dx, r)
+            v0 = sg.cell_volume(t.zbank + deep, t.s, t.asub)
+            ref = hv.SubFVHLLCRef(t, free_mask=mask)
+            ref.V = v0.copy()
+            for _ in range(steps):
+                ref.step(dt)
+            back = mfb.CpuBackend(sb.SUBFV_SPEC)
+            a = back.allocate(sb.subfv_buffer_layout(t.ny, t.nx, 1, 1, 1, r))
+            for name, v in zip(("s", "nc2", "V", "zfx", "nf2x", "zfy", "nf2y"),
+                               (t.s, t.ncell ** 2, v0) + sg.all_faces(t)):
+                a[name][:] = v.reshape(-1).astype(np.float32)
+            a["ok"][:], a["arr"][:], a["ser_off"][:] = 1, -9999.0, (0, 1)
+            back.run_batch(sb.SubFVParams(
+                nx=t.nx, ny=t.ny, wr=t.ny, wc=t.nx, free_mask=mask, n_src=1, n_series=1, r=r, m=r * r, dx=dx,
+                dt0=dt, alpha=hv.CFL_CAP, g=sg.G, dry=1e-3, arr_depth=0.05, t_end=1e9, wsub=t.wsub), steps)
+            went = float(a["st"].view(np.float32)[0])
+            assert abs(went - steps * dt) < 1e-3 * steps * dt, (slope, edge, went)       # the same time steps
+            off = np.abs(a["eta"].reshape(t.ny, t.nx) - ref.eta).max()
+            assert ref.V.sum() < 0.9 * v0.sum() and off < 5e-3, (slope, edge, off, ref.V.sum() / v0.sum())
+
+
 def test_boann_free_edge_subgrid_fv_drains_a_narrow_channel():
     """A channel one sub-cell wide in cells of five leaves a steep grid as deep as it runs on a longer one:
     the floor is there for such channels, and the wave speed it stops at is that of the channel."""
