@@ -103,8 +103,19 @@ def _unpack(sha, folder):
             sha[:7], r.stderr.decode(errors="replace").strip()))
     shutil.rmtree(folder, True)
     os.makedirs(folder)
+    base = os.path.realpath(folder)
     with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf:
-        tf.extractall(folder)
+        for m in tf.getmembers():
+            # plain files and folders only, and none that would land outside `folder`
+            dest = os.path.realpath(os.path.join(base, m.name))
+            if dest != base and not dest.startswith(base + os.sep):
+                raise SystemExit("commit {} holds a path outside the package: {}".format(sha[:7], m.name))
+            if m.isdir():
+                os.makedirs(dest, exist_ok=True)
+            elif m.isfile():
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with tf.extractfile(m) as src, open(dest, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
 
 
 def _run(root, solver, size, case, out, scale, backend):
