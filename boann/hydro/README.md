@@ -337,7 +337,7 @@ The quadtree engines (`accq`, `fvq`) and the sub-grid FV do not sample.
 Velocity is the cell's discharge over its depth (none under 1 cm); NIT's is the coarse cell's,
 spread over its fine cells, while depths are the fine grid's. ACC, accq and NIT show no speed over
 twice the wave speed `sqrt(g h)`, unless the surface falls down the flow on both sides of the cell
-steeply enough to drive steady (Manning) flow faster; then that speed is the bound (Boann 17.0.7). They
+steeply enough to drive steady (Manning) flow faster; then that speed is the bound (Boann 17.0.7; on NIT the depth is that over the lowest ground of the face since 17.0.8). They
 carry a discharge, which follows late where water thins within a few steps, and `q / h` read hundreds
 of m/s there for a moment. The same holds for `.maxVc` and `.maxDV`. Depths and the time step do not
 use the bound.

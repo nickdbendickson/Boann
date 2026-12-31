@@ -1504,10 +1504,19 @@ inline nreal nit_speed(nreal q, NitFace f) {
 
 // the speed v of a face as the maps show it (Boann 17.0.7; why: kernels_acc9.metal a9_shown): no more
 // than NIT_FR_SHOWN times the wave speed, or the Manning speed of the face where the surface falls
-// by S (> 0) down the flow on both sides of the cell. n <= 0: no friction, no bound.
+// by S (> 0) down the flow on both sides of the cell. n <= 0: no friction, no bound. The wave speed is
+// that of the water over the face's lowest sill, d (nit_deep), as at the gauges: a channel narrower
+// than the cell runs faster than the face's mean depth would let it (17.0.8).
 #define NIT_FR_SHOWN 2.0
-inline nreal nit_shown(nreal v, NitFace f, nreal S, nreal n) {
-    nreal w2 = (nreal)(NIT_FR_SHOWN * NIT_FR_SHOWN) * (nreal)NIT_G * f.h;
+inline nreal nit_deep(constant Params& p, device const nreal* sill, nreal ef) {
+    nreal z = sill[0];
+    for (uint k = 1; k < p.r; ++k) {
+        if (sill[k] < z) z = sill[k];
+    }
+    return (ef > z) ? ef - z : (nreal)0;
+}
+inline nreal nit_shown(nreal v, NitFace f, nreal d, nreal S, nreal n) {
+    nreal w2 = (nreal)(NIT_FR_SHOWN * NIT_FR_SHOWN) * (nreal)NIT_G * d;
     if (v * v <= w2 || n <= 0) return v;
     nreal m = (S > 0) ? f.K * sqrt(S) / (n * f.h) : (nreal)0;
     nreal w = sqrt(w2);
@@ -1565,7 +1574,7 @@ kernel void k_track_nit(MF_ARGS_NIT) {
         if (edge) {
             NitFace f = nit_face_p(p, sill, ec, dxf, dx);
             v = nit_speed(q, f);
-            w = nit_shown(v, f, S, nf[c]);
+            w = nit_shown(v, f, nit_deep(p, sill, ec), S, nf[c]);
         } else {
             uint o = xa ? (hi ? c + 1u : c - 1u) : (hi ? c + nx : c - nx);
             if (ok[o] != 0) {
@@ -1574,7 +1583,7 @@ kernel void k_track_nit(MF_ARGS_NIT) {
                 nreal ef = nit_face_level(p, cst, s, V, eL, eR, L, R, zb, sill, r, dx);
                 NitFace f = nit_face_p(p, sill, ef, dxf, dx);
                 v = nit_speed(q, f);
-                w = nit_shown(v, f, S, (nreal)0.5 * (nf[c] + nf[o]));
+                w = nit_shown(v, f, nit_deep(p, sill, ef), S, (nreal)0.5 * (nf[c] + nf[o]));
             }
         }
         if (xa) {
