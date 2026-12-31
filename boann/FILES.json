@@ -1,5 +1,5 @@
 {
- "boann_version": "17.0.5",
+ "boann_version": "17.0.6",
  "files": {
   "__init__.py": "914d252890bef58dea7e3816e1c94f3912874b7c36cbd998154924fc54811f07",
   "grid/README.md": "97a6af121239b9efcb3d4a110ac39e6447663bf5c589d5e10726611ce0318586",
@@ -37,7 +37,7 @@
   "hydro/bridge.py": "4af4e299b3b52ff92b5410dfb232296d9697870708299f88c8d510570a3cba63",
   "hydro/case_template.py": "6a2a7918cfbe9331d8f6358c391c4a04be776449a0945d4aebcb1b4d2ad697a2",
   "hydro/cases.py": "07874ee992398d65d93ea5c0e3ee70ff42ff2506b3e91db69f168d79966e5c0a",
-  "hydro/cli.py": "b34f8129ce46415e9066daedbc949252dba5a98eaad93185a891e71105d524cf",
+  "hydro/cli.py": "78123dc9810b53d3e4cdb36ec523a48662cc6ee3faeb7b63043f365f73fe7c0d",
   "hydro/cpu_kernels_acc9.cpp": "21bc96bd1ab7dc8909e1fa4e25e8ba993b40b0dc95bad5d919dea514a7b483b7",
   "hydro/cpu_kernels_acc9_f32.cpp": "f90d94e611fbc4d082cfb503f8783ba397982c5efabb170dfd2f005ef3114eba",
   "hydro/cpu_kernels_accq.cpp": "9f1a84d406ca5b276c7aae2228a531354b153e59a47adc6123fd33b2f2046b54",
@@ -104,6 +104,6 @@
   "hydro/subgrid.py": "2b784500e21f294b5faeb012ce01855631ea6697df530e71c8321bb0d03e7710",
   "hydro/tomldeck.py": "4f65b214f6db69cec5d1c10cd223014fdb87b74948e27a804ab821021c8a413a",
   "hydro/tracker.py": "c3c67b083fb08c1fc8ff356bcd0c3506fb9821fa52f14a5f2773f2d1922f572b",
-  "hydro/version.py": "f98619b8d71a5b79fa374807eed41b4696637a720ccd2bd11d6669a9a9409e82"
+  "hydro/version.py": "7f26f877d6bce21656180cd48990537d5005062cf703221a9c8e4e969d49bae8"
  }
 }
