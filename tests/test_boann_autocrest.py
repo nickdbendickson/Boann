@@ -146,3 +146,38 @@ def test_boann_autocrest_stops():
             assert word in str(e), e
         else:
             raise AssertionError((eng.__name__, "ran"))
+
+
+def test_boann_autocrest_origin_must_fit_on_a_grid_of_any_size():
+    """The fine DEM's edges must fall on the model's however wide the model is: the allowance once
+    grew with the grid, and on 500 cells or more a DEM half a cell off was taken."""
+    from boann.hydro import autocrest as atc
+    from boann.hydro import bc9
+    from boann.hydro.breakline import BreaklineError
+
+    class Fine:
+        def __init__(self, nx, ny, dx, xll, yll):
+            self.nx, self.ny, self.dx, self.xll, self.yll = nx, ny, dx, xll, yll
+            self.ytop = yll + ny * dx
+            self.z = np.arange(ny * nx, dtype=float).reshape(ny, nx)
+
+    for nx in (8, 2000):
+        grid = bc9.Grid(nx, 3, 4.0, 1000.0, 500.0)
+        t = atc._tiles(Fine(4 * nx, 12, 1.0, 1000.0, 500.0), grid, "f")
+        assert t.shape == (3, nx, 4, 4) and t[0, 0, 0, 0] == 0.0 and t[0, 1, 0, 0] == 4.0
+        # a whole fine cell further west and north is the same ground, one cell on
+        t = atc._tiles(Fine(4 * nx + 1, 13, 1.0, 999.0, 500.0), grid, "f")
+        assert t[0, 0, 0, 0] == 4.0 * nx + 2.0
+        # a rounding's worth off passes; a part of a fine cell off does not, in x or in y
+        atc._tiles(Fine(4 * nx, 12, 1.0, 1000.0 + 1e-7, 500.0), grid, "f")
+        for xll, yll, dx in ((1000.4, 500.0, 1.0), (1000.0, 500.3, 1.0), (1000.01, 500.0, 1.0),
+                             (1000.0, 500.0, 1.0 + 0.2 / (4 * nx))):
+            try:
+                atc._tiles(Fine(4 * nx, 12, dx, xll, yll), grid, "f")
+            except BreaklineError as e:
+                # (a cell size that far out on a narrow grid is stopped as no whole number)
+                assert "do not fall on the model's" in str(e) or (
+                    dx != 1.0 and nx == 8 and "whole number" in str(e)), e
+            else:
+                raise AssertionError((nx, xll, yll, dx, "taken"))
+

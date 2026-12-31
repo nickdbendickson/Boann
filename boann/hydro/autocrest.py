@@ -30,7 +30,8 @@ import numpy as np
 from . import breakline as brk
 
 RISE = 0.1              # m
-FIT = 1e-3              # of a fine cell: how far the two grids' edges may be apart
+FIT = 1e-3              # of a fine cell: how far the two grids' edges may be apart at the origin
+DRIFT = 0.1             # of a fine cell: and at the far edge of the model's grid
 BATCH = 4_000_000       # fine cells worked on at once
 
 
@@ -92,7 +93,11 @@ def _tiles(fine, grid, name):
     x0, _y0, _x1, y1 = brk._extent(grid)
     c, r = (x0 - fine.xll) / fine.dx, (fine.ytop - y1) / fine.dx
     c0, r0 = int(round(c)), int(round(r))
-    if abs(c - c0) > FIT * grid.nx or abs(r - r0) > FIT * grid.ny:
+    # the origin within FIT of a fine cell's edge, whatever the size of the grid (up to 17.1.0 the
+    # allowance grew with the grid's width, and from 500 cells on any origin passed), and the far
+    # edge within DRIFT of one: the cell sizes may differ in their last printed digit
+    drift = abs(grid.dx - n * fine.dx) / fine.dx * max(grid.nx, grid.ny)
+    if abs(c - c0) > FIT or abs(r - r0) > FIT or drift > DRIFT:
         raise brk.BreaklineError(
             "the cell edges of the autocrest DEM {} do not fall on the model's: resample it to the "
             "model's origin".format(name))
