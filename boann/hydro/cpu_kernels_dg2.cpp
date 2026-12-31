@@ -53,7 +53,7 @@ int mf_params_size(void) { return (int)sizeof(Params); }
 
 // n SSP-RK2 steps on the window in p; the same dispatch order as the Metal backend's DG2 plan:
 // predictor (stage 0) then corrector (stage 1), each a begin -> limit -> faces -> cont sweep.
-// k_save_dg2 copies U^n once, ahead of the predictor's limiter (Boann 17.0.12: the corrector no
+// k_save_dg2 copies U^n once, ahead of the predictor's limiter (Boann 17.1.2: the corrector no
 // longer calls it for nothing); k_limit_dg2 is a no-op when the limiter is off.
 int mf_run_batch(void** b, const Params* pp, int nsteps) {
     const Params& p = *pp;

@@ -28,7 +28,7 @@
 #define atomic_fetch_add_explicit(a, v, o) atomic_add((volatile __global uint*)(a), (v))
 // A shared word that the work-items of a dispatch only raise (the next step's wave speed, a side of
 // the wet box, a tile's mark), only lower or only set bits in is read first, and the atomic is called
-// only when this work-item's value would move the word (Boann 17.0.12). The word moves one way
+// only when this work-item's value would move the word (Boann 17.1.2). The word moves one way
 // within a dispatch, so a value that does not move the word as read cannot move the word as it now
 // is: the word ends as it did when every work-item called the atomic. Before, each wet work-item
 // (each subgroup's first, in the subgroup build) wrote the same few addresses, one after another.

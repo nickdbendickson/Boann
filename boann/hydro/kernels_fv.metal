@@ -32,7 +32,7 @@ using namespace metal;
 #define GID [[thread_position_in_grid]]
 // A shared word that the threads of a dispatch only raise (the next step's wave speed, a side of the
 // wet box, a tile's mark) or only lower is read first, and the atomic is done only when this
-// thread's value would move the word (Boann 17.0.12). The word moves one way within a dispatch, so a
+// thread's value would move the word (Boann 17.1.2). The word moves one way within a dispatch, so a
 // value that does not move the word as read cannot move the word as it now is: the word ends as it
 // did when every SIMD group did the atomic. Far fewer atomics on one address. mf_shim.h (the CPU
 // build) and ocl_shim.h (OpenCL) do the same under these names. No kernel reads what they return.
@@ -113,7 +113,7 @@ inline uint mf_fetch_min(device atomic_uint* a, uint v) {
 //    read.
 // k_faces_fv and k_cont_fv still take part in every SIMD-group reduction with the value a dry
 // cell gives (0 outflow, 0 wave speed, not wet, 0 clip), so the groups and the sums do not move.
-// Only a group all of whose threads are idle returns ahead of them (MF_IDLE_RETURN, 17.0.12).
+// Only a group all of whose threads are idle returns ahead of them (MF_IDLE_RETURN, 17.1.2).
 // Rain wets every cell: the host does not turn the skip on, and k_tgrow_fv would mark every tile.
 // The host sets S_TILES to 1 once per batch, so the first redraw reads every cell (the window
 // may have moved, and ton is not cleared between batches). k_tgrow_fv then sets S_TILES to 2,
@@ -123,7 +123,7 @@ inline uint mf_fetch_min(device atomic_uint* a, uint v) {
 // is half as wide. The result is the same bit for bit with any tile size the chunk fits.
 #define MF_TILE 8u
 #define MF_TILE_RING 1u
-// Threads with nothing to do return before the kernel's reductions (Boann 17.0.12): they would add
+// Threads with nothing to do return before the kernel's reductions (Boann 17.1.2): they would add
 // only zeros to them and write nothing. A SIMD group (Metal) or a subgroup (OpenCL) returns only
 // when every thread of it is idle, so a group that goes on still holds all its threads, and its
 // sums and its first thread are what they were: an idle thread beside a busy one goes on with its
@@ -703,7 +703,7 @@ inline bool mf_on(device const uint* st, device const uint* ton, uint gx, uint g
 // is still computed and its flux is rewritten before the on cell reads it. `on` is the thread's own
 // mark, mf_on of (gx, gy). The cell west or north of the thread lies in the thread's own tile and
 // has that mark, unless the thread is in the tile's first column or row: only there is a second
-// tile looked up (Boann 17.0.12; before, every thread looked up both cells of both its faces). The
+// tile looked up (Boann 17.1.2; before, every thread looked up both cells of both its faces). The
 // closing face (gx = wc, gy = wr) belongs to the window's last tile, as the cell before it does.
 inline bool mf_face_x(bool on, device const uint* st, device const uint* ton, uint gx, uint gy,
                       constant Params& p) {
@@ -1941,7 +1941,7 @@ kernel void k_cont_fv(MF_ARGS_FV) {
     float h0 = h[i];
     float hun = 0.0f;
     float hvn = 0.0f;
-    // A dry cell that no face brings water to, with no source and no rain, stays dry (Boann 17.0.12):
+    // A dry cell that no face brings water to, with no source and no rain, stays dry (Boann 17.1.2):
     // the update below ends at the same three zeros, after work that is thrown away.
     if (!MF_DRY_EXIT(p.rain == 0u && h0 == 0.0f && src[i] == 0.0f && fxh[fx] == 0.0f &&
                      fxh[fx + 1u] == 0.0f && fyh[i] == 0.0f && fyh[i + nx] == 0.0f)) {

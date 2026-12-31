@@ -424,7 +424,7 @@ def _dg2_plan(p):
     cells = (p.wc, p.wr, 1)
     # one SSP-RK2 step: predictor sweep (stage 0), then corrector sweep (stage 1), then close.
     # k_save_dg2 copies U^n once at stage 0, so only the predictor calls it (the corrector's call
-    # returned at once in every thread and was dropped in Boann 17.0.12); k_limit_dg2 is a no-op
+    # returned at once in every thread and was dropped in Boann 17.1.2); k_limit_dg2 is a no-op
     # when Params.limiter is 0.
     # The culverts' plan follows the predictor's k_begin_dg2, only when the deck has them.
     return [("k_stage_p_dg2", one), ("k_begin_dg2", one)] + (

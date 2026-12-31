@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """GPU timing of one Boann commit against another: same result files? which is faster?
 
-Written for Boann 17.0.12 against 17.0.11. On the cloud CPU build 17.0.12 gives the same result
-files and FV2 and DG2 run a thin flood 1.4 to 1.7 times faster. What it gains on a GPU could not be
+Written for Boann 17.1.2 against 17.1.1. On the cloud CPU build 17.1.2 gives the same result
+files and FV2 and DG2 run a thin flood 1.4 to 1.7 times faster. What it gains on a GPU cannot be
 measured there, and part of it is for a GPU alone (thread groups with nothing to do return at
 once, fewer tile lookups, one dispatch less a step on DG2, fewer atomics on one address). This
 script answers that on the machine it is run on: Metal on a Mac, OpenCL on a PC (set
@@ -20,7 +20,7 @@ built or installed. Needs Python 3 with numpy, and git.
 
   python tools/gpu_ab_check.py --out GPU_AB_RESULTS.txt
 
-  --old SHA           the commit to compare against (default: main at Boann 17.0.11)
+  --old SHA           the commit to compare against (default: main at Boann 17.1.1)
   --new SHA           the commit under test (default: the commit this clone has checked out)
   SIZE=small|medium   grid of the floods: 150,000 or 1.1 million cells (default medium)
   REPS=n              runs of each commit of each flood (default 2; the fastest counts)
@@ -39,7 +39,7 @@ sys.path.insert(0, HERE)
 
 import tile_gpu_check as kit  # noqa: E402  (the runs, each in its own process, and the unpacking)
 
-OLD = "1ecc594c1a7033cf8e5dd4e69746e23125c7db58"      # main at Boann 17.0.11
+OLD = "f9da0f0cfaad52cf46baab545ab3fb318e7f2b27"      # main at Boann 17.1.1
 
 
 def main():

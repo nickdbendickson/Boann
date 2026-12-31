@@ -1,4 +1,4 @@
-"""The dry shortcuts of FV1, FV2, fv2h and DG2 against the full path they stand in for (Boann 17.0.12).
+"""The dry shortcuts of FV1, FV2, fv2h and DG2 against the full path they stand in for (Boann 17.1.2).
 
 A face between two dry cells is not worked out (nothing passes it), and a dry cell that no face
 brings water to, with no source and no rain, is not worked out either (it stays dry). On FV1, FV2

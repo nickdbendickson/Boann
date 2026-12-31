@@ -30,7 +30,7 @@ from boann.hydro.cases import valley_deck
 from common import Skip
 
 MF = os.path.dirname(os.path.abspath(mf.__file__))
-STDLIB_OK = {"argparse", "ast", "codecs", "ctypes", "ctypes.util", "dataclasses", "functools", "glob",
+STDLIB_OK = {"argparse", "ast", "codecs", "ctypes", "ctypes.util", "dataclasses", "functools", "gc", "glob",
              "hashlib", "importlib", "importlib.util", "json", "locale", "math", "os", "platform", "re",
              "shutil", "struct", "subprocess", "sys", "sysconfig", "tempfile", "textwrap",
              "threading", "time", "typing", "warnings", "collections", "itertools", "heapq",

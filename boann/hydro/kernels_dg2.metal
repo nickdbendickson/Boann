@@ -66,7 +66,7 @@ using namespace metal;
 #define GID [[thread_position_in_grid]]
 // A shared word that the threads of a dispatch only raise (the next step's wave speed, a side of the
 // wet box, a tile's mark), only lower or only set bits in is read first, and the atomic is done only when this
-// thread's value would move the word (Boann 17.0.12). The word moves one way within a dispatch, so a
+// thread's value would move the word (Boann 17.1.2). The word moves one way within a dispatch, so a
 // value that does not move the word as read cannot move the word as it now is: the word ends as it
 // did when every SIMD group did the atomic. Far fewer atomics on one address. mf_shim.h (the CPU
 // build) and ocl_shim.h (OpenCL) do the same under these names. No kernel reads what they return.
@@ -149,11 +149,11 @@ inline uint mf_fetch_or(device atomic_uint* a, uint v) {
 // 3. Uh0, Uhu0, Uhv0 are written by k_save_dg2 at stage 0, and the face fluxes by k_faces_dg2,
 //    before k_cont_dg2 reads them. A face runs when either cell beside it is on.
 // Reductions still include every lane of a group that works, with a dry cell's values (a group
-// that is all idle returns ahead of them: MF_IDLE_RETURN, 17.0.12). S_TILES is 1 for the batch's
+// that is all idle returns ahead of them: MF_IDLE_RETURN, 17.1.2). S_TILES is 1 for the batch's
 // first redraw and 2 after k_tgrow_dg2.
 #define MF_TILE 8u
 #define MF_TILE_RING 1u
-// Threads with nothing to do return before the kernel's reductions (Boann 17.0.12): they would add
+// Threads with nothing to do return before the kernel's reductions (Boann 17.1.2): they would add
 // only zeros to them and write nothing. A SIMD group (Metal) or a subgroup (OpenCL) returns only
 // when every thread of it is idle, so a group that goes on still holds all its threads, and its
 // sums and its first thread are what they were: an idle thread beside a busy one goes on with its
@@ -818,7 +818,7 @@ inline bool mf_p1(device const uint* st, device const uint* ton, uint gx, uint g
 // is still computed and its flux is rewritten before the on cell reads it. `on` is the thread's own
 // mark, mf_on of (gx, gy). The cell west or north of the thread lies in the thread's own tile and
 // has that mark, unless the thread is in the tile's first column or row: only there is a second
-// tile looked up (Boann 17.0.12; before, every thread looked up both cells of both its faces). The
+// tile looked up (Boann 17.1.2; before, every thread looked up both cells of both its faces). The
 // closing face (gx = wc, gy = wr) belongs to the window's last tile, as the cell before it does.
 inline bool mf_face_x(bool on, device const uint* st, device const uint* ton, uint gx, uint gy,
                       constant Params& p) {
@@ -1729,7 +1729,7 @@ kernel void k_culv_plan_dg2(MF_ARGS_DG2) {
 
 // every cell of the window: at the predictor (stage 0) save U^n (all three modal coefficients of
 // each variable) for the RK2 blend, before k_cont_dg2 overwrites the state. A no-op at the corrector,
-// so a step calls it at the predictor only (Boann 17.0.12); the stage test stays as a guard.
+// so a step calls it at the predictor only (Boann 17.1.2); the stage test stays as a guard.
 kernel void k_save_dg2(MF_ARGS_DG2) {
     device float* sf = (device float*)st;
     // The three tests are read into locals first (Boann 17.0.9). With the tile test inside the
@@ -1980,7 +1980,7 @@ kernel void k_faces_dg2(MF_ARGS_DG2) {
         if (c > 0u && c < nx) {       // interior face between l (+x edge) and rr (-x edge)
             uint l = r * nx + c - 1u;
             uint rr = l + 1u;
-            // between two dry cells nothing passes and the bed terms are 0 (Boann 17.0.12, as FV1):
+            // between two dry cells nothing passes and the bed terms are 0 (Boann 17.1.2, as FV1):
             // mf_fs_zero above and the zero flux are all the face needs. A crest, structure or
             // bridge face still runs in full
             if (ok[l] != 0 && ok[rr] != 0 &&
@@ -2351,7 +2351,7 @@ kernel void k_cont_dg2(MF_ARGS_DG2) {
     float half_g = 0.5f * g;
 
     // A dry cell that no face brings water to, with no source and no rain, stays dry: nine zeros
-    // (Boann 17.0.12). At the corrector only where U^n was dry too, as the blend takes half of it.
+    // (Boann 17.1.2). At the corrector only where U^n was dry too, as the blend takes half of it.
     // The update below ends there as well (a stage state with no water carries no momentum, and
     // an empty element average is first order), after work that is thrown away.
     if (MF_DRY_EXIT(p.rain == 0u && Uh[j] == 0.0f && src[i] == 0.0f && fxh[fx] == 0.0f &&
