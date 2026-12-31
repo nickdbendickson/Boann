@@ -1461,8 +1461,10 @@ one holds.
   Give the culverts (`culvertfile`) and bridges, or cut the openings in the DEM named here;
   otherwise the crest shuts them.
 - **Sub-grid FV keeps one level a cell.** The crest stands on a face, so the cell a fill cuts
-  still has the same water on both sides of it: nothing passes on, but the map can show a strip
-  up to a cell wide behind a fill that held. Cells near the fill's own width hold best.
+  still has the same water on both sides of it, and the map can show a strip up to a cell wide
+  behind a fill that held. Cells near the fill's own width hold best: of a 1.2 m pool behind a
+  1 m fill at a slant, 590 m3 in a closed box, none got past the cells the fill cuts at r 2 in
+  20 min, 0.7 % at r 4 and 3 % at r 8; a 6 m bank on 8 m and 16 m cells let none past.
 - **Checks** (`tests/test_boann_autocrest.py`, `tests/test_boann_autocrest_valley.py`): a slanted
   fill 1 m wide and 2 m high that 4 m cells average away holds a 1.2 m pool on ACC, FV1, FV2 and
   DG2 (572 m3 crossed without, none with) and on sub-grid FV, and a gap in it lets the pool
