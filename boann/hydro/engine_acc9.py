@@ -833,7 +833,9 @@ def _run(d, bk, progress, cancel, say):
         if vel:
             hh = h_now()
             eta = np.where(d.valid, hh + (d.z if bed is None else bed), np.nan)
-            nn = np.asarray(eng.grid("nm"), np.float64)
+            # the host's n, as looking the grid up on a GPU would send it back up; one that changes
+            # with depth is the kernels' own
+            nn = d.n if d.depth_n is None else np.asarray(eng.grid("nm"), np.float64)
             u, v = tracker.cell_velocity(qx, qy, hh, surface=(eta, nn, d.dx))
         trk.sample(t, eng.grid("h"), u, v, faces=(qx, qy), z=bed)
 

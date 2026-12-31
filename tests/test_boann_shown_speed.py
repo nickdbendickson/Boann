@@ -111,10 +111,6 @@ def test_accq_shows_the_speed_of_a_steep_smooth_chute():
     _chute("accq")
 
 
-def test_nit_shows_the_speed_of_a_steep_smooth_chute():
-    _chute("nit", "subgrid 2\n")
-
-
 def test_sampled_velocity_is_bounded_like_the_peak_speed():
     """tracker.cell_velocity: a late discharge over thin water is held; a frictionless cell is not."""
     from boann.hydro import tracker

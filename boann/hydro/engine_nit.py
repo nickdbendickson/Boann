@@ -967,8 +967,8 @@ def _run(d, bk, progress, cancel, say):
                 hc = a["V"].reshape(nyc, nxc).astype(np.float64) / (dxc * dxc)
                 upf = lambda x: np.repeat(np.repeat(x, r, axis=0), r, axis=1)[:d.nyf, :d.nxf]  # noqa
                 eta = np.where(m.ok, m.eta(), np.nan)
-                nn = a["nf"][:nyc * nxc].reshape(nyc, nxc)
-                u, v = (upf(x) for x in tracker.cell_velocity(qx, qy, hc, surface=(eta, nn, dxc)))
+                u, v = (upf(x) for x in
+                        tracker.cell_velocity(qx, qy, hc, surface=(eta, m.ncell, dxc)))
             trk.sample(tt, m.fine_depth(m.eta()), u, v, faces=(qx, qy))
 
         if trk is not None:
