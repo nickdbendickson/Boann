@@ -168,8 +168,7 @@ OFF_FLAGS = {("mesh", "dry_skip"): "qt_dryskip"}    # on by default; false write
 # [solver] words an engine reads by their value: false writes '<word> 0', so one that is on by
 # default (nitcrests, qt_dryskip) is turned off and not left on by being left out
 SOLVER_SWITCHES = frozenset("""
-nitcoarse nitcrests nitfloor nitsinuosity nitsubn qt_channels qt_dryskip runon
-subgrid_crests""".split())
+nitcoarse nitcrests nitfloor nitsinuosity nitsubn qt_channels qt_dryskip runon""".split())
 # [solver] words that are on by standing in the deck, whatever follows them: 0 leaves them out
 SOLVER_BARE = frozenset("""
 1dfriction advection depthoff nolimitslopes padaptive padaptive_all sourcecfl upwind""".split())

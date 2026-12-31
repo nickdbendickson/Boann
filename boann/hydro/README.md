@@ -1729,45 +1729,6 @@ is left out with a note in the run's stats.
 - **Still refused on sub-grid FV:** rainfall, an in-terrain breach (the sub-grid tables are built
   from the starting bed) and water-level boundaries (HFIX / HVAR).
 
-## Automatic crests on sub-grid FV (`subgrid_crests 1`, Boann 17.1.0)
-
-A coarse cell has one water level. A road fill or a bank that runs **through** a cell therefore
-holds nothing back: water enters the cell on one side and leaves on the other. Whether a bank
-holds depends on where it falls on the coarse grid: the same 6 m bank across a valley, no opening,
-held everything where it lay on a face of 8 m cells (r 4 on 2 m ground) and let 72 % of the pond
-through two cells along, or at r 8.
-
-```
-subgrid_crests 1            # off by default; [solver] subgrid_crests = true in a TOML case
-subgrid_crestheight 0.15    # the least barrier that counts, m (default 0.15)
-breaklinedem lidar1m.asc    # optional: read the crests on finer ground than the deck's DEM
-```
-
-With the word the run scans every coarse cell before the solve (NIT's hidden-barrier scan,
-`nit_terrain.barrier_crests`): the level water must reach to cross the cell west to east and north
-to south through its pixels. Where that level stands more than `subgrid_crestheight` above the
-higher of the two opposite faces' lowest sills, it goes onto the nearer of the two faces, whose
-sub-edge sills are raised to it as a breakline raises them. No kernel changes, and no line has to
-be drawn.
-
-- **Crests from finer ground.** With a `breaklinedem` finer than the deck's DEM (1 m lidar under a
-  2 m deck) the scan reads that grid, at the centres of f x f pixels per deck cell (f the ratio of
-  the two cell sizes; the grids need not line up, and a pixel it has no height for takes the deck
-  cell's ground). A coarse cell may be 64 of its pixels wide at most. A berm 1 m wide, which 2 m
-  ground shows at half its height, then holds to its own crest.
-- **Checks** (`tests/test_boann_subfv_crests.py`, and runs on a 1.6 km valley on 2 m ground): a
-  straight bank inside a cell and a bank at 45 degrees hold the whole pond at r 4 and r 8 (they
-  passed 24.5 of 25 m3/s without); a 1 m berm with the crests from 1 m ground holds the same volume
-  as a breakline drawn on it with the same `breaklinedem`; a winding channel 17 m or 8 m wide, in
-  bank and over it, keeps its peak depths (within 8 mm at r 8, to the last digit at r 4).
-- **Limits.** The crest stands on a face, not where the bank is, so the cell the bank runs through
-  still has one level on both sides of it: the map can show a strip of water up to a cell wide
-  behind a bank that held. The scan sees a barrier inside one cell; a bank that follows the faces
-  already holds without it. A real opening the ground does not show (a culvert, a bridge the lidar
-  left as fill) is closed by the crest as it is by the ground: give it as a culvert or bridge. The
-  run's stats carry `auto_crests` (cells with a hidden barrier, faces raised, the largest rise,
-  what it was read on).
-
 ## NIT, the sub-grid local-inertial scheme (`--solver nit`, Boann 8.6.0)
 
 The local-inertial scheme run on **coarse cells that keep the DEM's detail**, after Nithila Devi

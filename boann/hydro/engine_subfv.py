@@ -33,11 +33,9 @@ from . import subfv_backend as sb
 from . import subgrid as sg
 from . import fvdeck as mfe
 from . import engine_fv as mff
-from . import nit_terrain as nterr
 
 NAME = "Boann, sub-grid finite volume (coarse HLLC with LiDAR sub-cells, on the GPU via Metal)"
-VERSION = "0.7.0"   # 0.7.0 (Boann 17.1.0): `subgrid_crests 1` puts the crest of a road or bank that runs through a coarse cell on the nearer face (NIT's hidden-barrier scan), read on the breaklinedem where the deck has one. Off by default: without the word every result is bit for bit as before.
-# was: VERSION = "0.6.1"   # 0.6.1 (Boann 17.0.5): the outflow floor of a FREE edge stops at the wave speed; a flood that still sped up there left a false spike behind the edge.
+VERSION = "0.6.1"   # 0.6.1 (Boann 17.0.5): the outflow floor of a FREE edge stops at the wave speed; a flood that still sped up there left a false spike behind the edge.
 # was: VERSION = "0.6.0"   # 0.6.0 (Boann 17.0.0): FREE is taken per edge cell, links that share a cell are held to the water it has; 0.5.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt_sub), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell.
 # was: VERSION = "0.5.0"    # 0.5.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
 # was: VERSION = "0.4.1"   # 0.4.1 (Boann 14.14.1): reports initial_volume_m3 (see engine_fv 0.15.1); no computed result moves. 0.4.0 (Boann 14.11.0): weirs / roads / gates / pumps, culverts, bridges and breaklines on the coarse grid (no existing result moves). 0.3.0 (Boann 14.0.0): FREE edge face against a ghost on the falling ground, floor capped by the bed fall (results move at FREE edges)
@@ -47,8 +45,6 @@ DRY_M = bl.DRY_M
 BATCH_STEPS = mff.BATCH_STEPS
 DEFAULT_R = 4
 MAX_R = 8                                   # kernel per-cell scratch cap (MF_MSUB = r*r <= 64)
-CREST_HEIGHT = 0.15                         # subgrid_crestheight: the least hidden barrier that counts (m; NIT's)
-CREST_CHUNK = 1 << 22                       # crest-DEM pixels read at a time (crest_ground)
 
 EngineError = bl.EngineError
 Cancelled = bl.Cancelled
@@ -71,67 +67,6 @@ class Deck(mfe.Deck):
             raise EngineError("subgrid r must be between 1 and {} (got {})".format(MAX_R, r))
         self.subgrid_r = r
         self.wd = os.path.dirname(os.path.abspath(par_path))
-        # Boann 17.1.0: automatic crests (off unless asked for)
-        v = self.par.get("subgrid_crests")
-        self.crests = v is not None and (v is True or not bl.word_off(v))
-        try:
-            self.crest_height = float(self.par.get("subgrid_crestheight", CREST_HEIGHT))
-        except (TypeError, ValueError):
-            raise EngineError("subgrid_crestheight must be a height in metres (got {!r})".format(
-                self.par.get("subgrid_crestheight")))
-        if not (self.crest_height >= 0.0) or not math.isfinite(self.crest_height):
-            raise EngineError("subgrid_crestheight must be 0 or more (got {:g})".format(
-                self.crest_height))
-
-
-def crest_ground(d, dem, vpad, r, say=None):
-    """(ground, f, source) for the hidden-barrier scan of `subgrid_crests`: the padded deck DEM
-    `dem` with NaN outside the domain, or, with a `breaklinedem` finer than the deck's DEM, that
-    grid read at the centres of f x f pixels per deck cell (f = the deck cell over its cell,
-    rounded; the nearest pixel, so the two grids need not line up). A pixel the breaklinedem has no
-    height for takes its deck cell's ground. One coarse cell is then r f pixels wide."""
-    base = np.where(vpad, dem, np.nan)
-    name = d.par.get("breaklinedem")
-    if name in (None, True):
-        return base, 1, "the deck's DEM"
-    try:
-        fine = brk.FineDEM(os.path.join(d.wd, str(name)), bl._read_asc)
-    except (OSError, ValueError) as e:
-        raise EngineError("cannot read the breaklinedem {}: {}".format(name, e))
-    f = int(round(d.dx / fine.dx)) if fine.dx > 0 else 1
-    if f < 2:
-        return base, 1, "the deck's DEM (the breaklinedem {} is no finer)".format(name)
-    if r * f > 64:
-        raise EngineError("subgrid_crests: a coarse cell is {} pixels of the breaklinedem {} wide; "
-                          "the scan takes 64 at most (a coarser breaklinedem, or a smaller "
-                          "subgrid)".format(r * f, name))
-    nyp, nxp = dem.shape
-    out = np.repeat(np.repeat(base, f, axis=0), f, axis=1)
-    px = d.dx / f
-    ytop = d.yll + d.ny * d.dx
-    x = d.xll + (np.arange(nxp * f) + 0.5) * px
-    rows = max(1, CREST_CHUNK // max(nxp * f, 1))
-    for j0 in range(0, nyp * f, rows):
-        j1 = min(j0 + rows, nyp * f)
-        y = ytop - (np.arange(j0, j1) + 0.5) * px
-        z = fine.at(np.broadcast_to(x, (j1 - j0, x.size)), np.broadcast_to(y[:, None], (j1 - j0, x.size)))
-        blk = out[j0:j1]
-        take = np.isfinite(z) & np.isfinite(blk)
-        blk[take] = z[take]
-    return out, f, "the breaklinedem {} ({:g} m pixels)".format(name, fine.dx)
-
-
-def auto_crests(d, dem, vpad, r):
-    """(crest_x (nyc, nxc + 1), crest_y (nyc + 1, nxc), record) of `subgrid_crests`: NIT's
-    hidden-barrier scan (nit_terrain.barrier_crests) of the ground crest_ground gives. -inf where a
-    face has no crest."""
-    t0 = time.perf_counter()
-    z, f, source = crest_ground(d, dem, vpad, r)
-    cx, cy, rec = nterr.barrier_crests(z, r * f, d.crest_height)
-    rec["read_on"] = source
-    rec["pixels_per_cell"] = r * f
-    rec["scan_s"] = round(time.perf_counter() - t0, 3)
-    return cx, cy, rec
 
 
 class Engine:
@@ -167,19 +102,6 @@ class Engine:
         self.okc = okc
         self.share = vpad.reshape(nyc, r, nxc, r).mean(axis=(1, 3))    # of the cell, inside the grid
         zfx, nf2x, zfy, nf2y = sg.all_faces(t)
-        # Boann 17.1.0, `subgrid_crests`: a road or bank that runs through a coarse cell holds no
-        # water back, for the cell has one level. The scan finds the level water must reach to
-        # cross each cell and raises the nearer face's sub-edge sills to it, as a breakline does
-        self.auto_crests = "off"
-        if d.crests:
-            cx, cy, rec = auto_crests(d, dem, vpad, r)
-            n = 0
-            for sill, crest in ((zfx, cx), (zfy, cy)):
-                c = crest[..., None]
-                n += int((c > sill).sum())
-                np.maximum(sill, c, out=sill)
-            rec["subedges_raised"] = n
-            self.auto_crests = rec
         # a side that is FREE on some cells only: the others' sub-edges stand as high as a NoData
         # cell's do (hi), so the coarse edge face passes water over its FREE sub-edges alone
         for side, shut in mfe.shut_cells(d).items():
@@ -499,12 +421,6 @@ def _run(d, bk, progress, cancel, say):
 
     for note in eng.notes:
         say(note)
-    if eng.auto_crests != "off":
-        ac = eng.auto_crests
-        say("Automatic crests (subgrid_crests): {} coarse cells hide a barrier of {:g} m or more, "
-            "{} faces raised (largest {:.2f} m), read on {}.".format(
-                ac["cells_with_hidden_barrier"], ac["min_height_m"], ac["faces_raised"],
-                ac["largest_leak_m"], ac["read_on"]))
     culvert_rows = []
     struct_rows = []
     struct_on = eng.structures is not None and bool(eng.structures.rows)
@@ -593,7 +509,6 @@ def _run(d, bk, progress, cancel, say):
              "wall_s": round(wall, 2), "injected_m3": vin, "outflow_m3": vout,
              "initial_volume_m3": vol0,   # Boann 14.14.1: see engine_fv.py
              "final_volume_m3": vol, "mass_error_m3": vol - (vol0 + vin - vout), "clipped_m3": clip}
-    stats["auto_crests"] = eng.auto_crests          # Boann 17.1.0: "off" or the scan's record
     stats.update(tally.stats(d, t))
     stats["outflow_rounding_m3"] = mfe.outflow_rounding(d, t, bk.spec.real)
     if eng.notes:
