@@ -1684,7 +1684,15 @@ kernel void k_culv_plan_dg2(MF_ARGS_DG2) {
 // each variable) for the RK2 blend, before k_cont_dg2 overwrites the state. A no-op at the corrector.
 kernel void k_save_dg2(MF_ARGS_DG2) {
     device float* sf = (device float*)st;
-    if (sf[S_DT] <= 0.0f || st[S_STAGE] != 0u || !mf_on(st, ton, gid.x, gid.y, p)) {
+    // The three tests are read into locals first (Boann 17.0.8). With the tile test inside the
+    // `if`, PoCL 7.2 (the CPU OpenCL device of CI) built a kernel that saved nothing where the
+    // window's first tile was off: the corrector then blended against a stale U^n and the water
+    // went, with no clip booked. Intel's CPU OpenCL, the C++ build and Metal read either form the
+    // same way.
+    const bool on = mf_on(st, ton, gid.x, gid.y, p);
+    const uint stage = st[S_STAGE];
+    const float dt = sf[S_DT];
+    if (dt <= 0.0f || stage != 0u || !on) {
         return;
     }
     uint r = p.r0 + gid.y;
