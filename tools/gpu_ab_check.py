@@ -24,8 +24,15 @@ built or installed. Needs Python 3 with numpy, and git.
   --new SHA           the commit under test (default: the commit this clone has checked out)
   SIZE=small|medium   grid of the floods: 150,000 or 1.1 million cells (default medium)
   REPS=n              runs of each commit of each flood (default 2; the fastest counts)
-  SOLVERS=fv,dg2      a subset of fv,fv2h,fv2,dg2
+  SOLVERS=fv,dg2      a subset of fv,fv2h,fv2,dg2 (and acc)
   TEST=1              small grid, short clock, CPU build: checks the kit end to end, no GPU needed
+
+CPU=1 times the CPU build in place of a GPU. Boann 17.1.3 changed how the CPU build shares the
+rows of a flood between its cores (ACC, FV1, FV2, fv2h, DG2), and what that gains depends on the
+number of cores, so it is worth timing on the machine that runs the floods. With CPU=1 the
+solvers are acc,fv,fv2h,fv2,dg2, the floods have 150,000 cells unless SIZE says otherwise, --old
+defaults to main at Boann 17.1.2, and the run is not asked to be on a GPU. DAMSAFETY_MF_THREADS=n
+sets the cores (default: the engine's own choice, which the result file names).
 """
 import argparse
 import os
@@ -40,28 +47,32 @@ sys.path.insert(0, HERE)
 import tile_gpu_check as kit  # noqa: E402  (the runs, each in its own process, and the unpacking)
 
 OLD = "f9da0f0cfaad52cf46baab545ab3fb318e7f2b27"      # main at Boann 17.1.1
+OLD_CPU = "a5dbdda0161a16820cfb535adf0a2cdc88a3f5aa"  # main at Boann 17.1.2: what CPU=1 compares against
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", default="GPU_AB_RESULTS.txt")
     ap.add_argument("--work", default=os.path.join(kit.REPO, "_gpu_ab_work"))
-    ap.add_argument("--old", default=OLD)
+    ap.add_argument("--old", default=None)
     ap.add_argument("--new", default="HEAD")
     args = ap.parse_args()
 
     test = os.environ.get("TEST", "") not in ("", "0")
-    backend = "cpu" if test else os.environ.get("DAMSAFETY_MF_BACKEND", "auto")
-    size = "small" if test else os.environ.get("SIZE", "medium")
+    cpu = os.environ.get("CPU", "") not in ("", "0")
+    backend = "cpu" if (test or cpu) else os.environ.get("DAMSAFETY_MF_BACKEND", "auto")
+    size = "small" if test else os.environ.get("SIZE", "small" if cpu else "medium")
     scale = 0.1 if test else float(os.environ.get("SIM", "1.0"))
     reps = max(1, int(os.environ.get("REPS", "2")))
-    solvers = [s for s in os.environ.get("SOLVERS", ",".join(kit.ALL_SOLVERS)).split(",") if s]
-    bad = [s for s in solvers if s not in kit.ALL_SOLVERS]
+    known = ("acc",) + kit.ALL_SOLVERS
+    solvers = [s for s in os.environ.get(
+        "SOLVERS", ",".join(known if cpu else kit.ALL_SOLVERS)).split(",") if s]
+    bad = [s for s in solvers if s not in known]
     if bad or size not in ("small", "medium", "large"):
         raise SystemExit("unknown solver or size: {} {}".format(bad, size))
 
     shas = {}
-    for label, ref in (("old", args.old), ("new", args.new)):
+    for label, ref in (("old", args.old or (OLD_CPU if cpu else OLD)), ("new", args.new)):
         r = kit._git("rev-parse", "--verify", "-q", ref + "^{commit}")
         shas[label] = r.stdout.decode().strip() if r.returncode == 0 else ref
     if shas["old"] == shas["new"]:
@@ -78,12 +89,13 @@ def main():
     for label in ("old", "new"):
         roots[label] = os.path.join(work, "engine_" + label)
         kit._unpack(shas[label], roots[label])
-    say("# Boann on a GPU: commit {} (old) against commit {} (new)".format(
-        shas["old"][:7], shas["new"][:7]))
+    say("# Boann on {}: commit {} (old) against commit {} (new)".format(
+        "the CPU build" if cpu else "a GPU", shas["old"][:7], shas["new"][:7]))
     say("# {}   {} {}   python {}".format(time.strftime("%Y-%m-%d %H:%M"), platform.system(),
                                           platform.machine(), platform.python_version()))
-    say("# backend asked: {}   size: {}   runs of each: {}   TEST={}".format(
-        backend, size, reps, int(test)))
+    say("# backend asked: {}   size: {}   runs of each: {}   TEST={}{}".format(
+        backend, size, reps, int(test), "   CPU=1, DAMSAFETY_MF_THREADS={}".format(
+            os.environ.get("DAMSAFETY_MF_THREADS", "(not set)")) if cpu else ""))
     say()
 
     rows, ok, gpu_ok, device, versions = [], True, True, None, {}
@@ -102,7 +114,7 @@ def main():
                         continue
                     device = device or "{} / {}".format(r["backend"], r["device"])
                     versions[label] = r["version"]
-                    if not test and r["is_gpu"] is not True:
+                    if not test and not cpu and r["is_gpu"] is not True:
                         gpu_ok = False
                     say("  {:5s} {:8s} {:4s} run {}  engine {:8.2f} s  steps {:6d}  cell-steps {}  "
                         "[{:.0f} min so far]".format(

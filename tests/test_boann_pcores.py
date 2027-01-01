@@ -4,8 +4,10 @@ unless DAMSAFETY_MF_THREADS says otherwise (backends.default_threads / threads_w
 - boann_cpu_threads_default_to_the_performance_cores: the choice from the core counts, the
   environment variable over it, and the CPU backend reporting what it got.
 - boann_cpu_build_gives_the_same_answer_on_any_core_count: the reason the default can change
-  freely: every solver's result files are byte-identical on 1, 3 and 4 cores (FV1, FV2, DG2 and
-  sub-grid FV run the static row split; ACC's dry-cell skip is tested in test_boann_dry_skip)."""
+  freely: every solver's result files are byte-identical on 1, 3 and 4 cores. FV1, FV2, fv2h,
+  DG2 and ACC give each core a block of rows and let it take rows from the others (mf_rows,
+  Boann 17.1.3; which threads that calls is test_boann_cpu_rows); the sub-grid solvers run
+  OpenMP's own split of the rows."""
 import filecmp
 import os
 import shutil
@@ -89,7 +91,7 @@ def test_boann_cpu_build_gives_the_same_answer_on_any_core_count():
     _need_omp_build()
     d = tempfile.mkdtemp(prefix="boann_pcores_")
     try:
-        for solver in ("fv", "fv2", "fv2h", "dg2", "subfv", "subli"):
+        for solver in ("acc", "fv", "fv2", "fv2h", "dg2", "subfv", "subli"):
             runs = []
             for threads in ("1", "3", "4"):
                 f = os.path.join(d, solver, threads)
