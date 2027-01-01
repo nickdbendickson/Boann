@@ -864,11 +864,12 @@ def run(case, vary=(), members_csv=None, solver=None, backend=None, out_dir=None
     # Soft understatement: if too many (often high-flow) members diverge, the maps are built
     # from a milder subset. Refuse by default when more than DROP_FRAC of the members drop
     # (DAMSAFETY_ENSEMBLE_DROP_FRAC, default 0.25). Set to 1 to keep writing maps anyway.
+    # Fewer than 4 members may lose one, but not all but one (17.1.7: 2 of 3 dropped wrote maps).
     try:
         drop_frac = float(os.environ.get("DAMSAFETY_ENSEMBLE_DROP_FRAC", "0.25"))
     except ValueError:
         drop_frac = 0.25
-    if len(members) >= 4 and len(dropped) > drop_frac * len(members) + 1e-12:
+    if (len(members) >= 4 or n_used < 2) and len(dropped) > drop_frac * len(members) + 1e-12:
         raise EnsembleError(
             "{}/{} members diverged (over {:.0%} of the ensemble, limit DAMSAFETY_ENSEMBLE_DROP_FRAC="
             "{:g}): maps would understate the attempted scenarios. Narrow the ranges or raise the "

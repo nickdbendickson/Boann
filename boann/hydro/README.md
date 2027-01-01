@@ -1124,6 +1124,8 @@ stay in metres.
   .culvert) would hit before a run: an end off the grid, no cell under the soffit, inlet and
   outlet patches that overlap or two culverts sharing cells (errors, exit 1), and an invert
   more than 0.5 m (1.6 ft) above the lowest ground at its end (warning).
+- `prep culverts` and `prep check` stop on a DEM in degrees (17.1.7): their distances are in
+  metres, and a degree was read as one. Reproject the DEM first.
 
 The Runner calls the same code (its crest burn, culvert guesses, LiDAR inverts and culvert
 file writer), so a standalone case and a Runner run burn and guess the same way.
@@ -1463,8 +1465,18 @@ one holds.
 - **Gaps stay open.** A low spot in the fill sets the pass, so a creek or a gap in the fill passes
   water as before. Steps go to the four neighbours, so a fill one fine cell wide at a slant holds.
 - **Culverts.** Bare ground shows a road over a culvert, or a bridge's approach fill, as a dam.
-  Give the culverts (`culvertfile`) and bridges, or cut the openings in the DEM named here;
-  otherwise the crest shuts them.
+  Give the culverts (`culvertfile`), or cut the openings in the DEM named here; otherwise the crest
+  shuts them.
+- **Bridges** (`bridgefile`). A bridge's opening must be cut out of the DEM named here too, down
+  to the ground under the deck: the solvers take a crest on a bridge's face for the opening's bed,
+  and a crest on the face beside it walls the bridge off. Until 17.1.7 a deck left in that DEM shut
+  the bridge on every solver with no warning: of 2.5 m of water behind a 4 m fill, none passed a
+  32 m bridge. Now the run **stops** when an automatic crest stands at or over the low chord on
+  every face of a bridge, and **warns** (the run's breakline warnings) when two faces in three or
+  more have a crest over the middle of the opening on them or on the next face along the flow.
+  The warning may also name levees or a sill that are really there; look at the fine DEM at that
+  bridge. A deck that crosses less of the opening, or a bridge drawn more than a cell from its
+  deck, gets neither.
 - **Sub-grid FV keeps one level a cell.** The crest stands on a face, so the cell a fill cuts
   still has the same water on both sides of it, and the map can show a strip up to a cell wide
   behind a fill that held. Cells near the fill's own width hold best: of a 1.2 m pool behind a

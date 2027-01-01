@@ -18,6 +18,7 @@ line gives the same face a crest the higher one holds.
 
 A bare-earth DEM shows a road over a culvert, or a bridge's approach fill, as a dam. Give the
 culverts (culvertfile) or cut the openings in the DEM named here; otherwise the crest shuts them.
+A bridge (bridgefile) needs its opening cut too: the run stops or warns at one (at_bridges).
 
 A cell keeps one water level. On sub-grid FV a large cell cut by a fill therefore still joins the
 water on its two sides, and only its faces hold: cells near the fill's own width hold best.
@@ -145,9 +146,40 @@ def cell_base(z):
     return bx, by
 
 
-def load(par, wd, grid, z, crest, base=None, notes=None):
+def at_bridges(auto, bridges, grid, name):
+    """(shut, notes) of the automatic crests `auto` {(axis, f): crest} at the bridges. The solvers
+    take a crest on a bridge's face for the opening's bed. shut: the names of the bridges with a
+    crest at or over the low chord on every face that has an opening, so nothing passes under the
+    deck. notes: a line for each other bridge where two faces in three or more have a crest over
+    the middle of the opening (half way from the face's bed to the low chord) on them or on the
+    next face along the flow. That may be the deck or a fill beside the bridge's faces, or a sill
+    or levees that are really there, so it only warns. (Two in three: on 720 layouts at ten
+    angles every deck right across had as many, and 2 of the 360 sound openings had; 48 of 360
+    with a levee at each end, at bridges two or three cells long.)"""
+    shut, notes = [], []
+    for pb in bridges:
+        faces = [(ax, f, bed) for (ax, f, _, _), bed in zip(pb.faces, pb.face_bed)
+                 if pb.low_chord > bed]
+        on = near = 0
+        for ax, f, bed in faces:
+            step = 1 if ax == 0 else grid.nx
+            c = [auto.get((ax, f + k * step), -np.inf) for k in (-1, 0, 1)]
+            on += c[1] >= pb.low_chord
+            near += max(c) > 0.5 * (bed + pb.low_chord)
+        if faces and on == len(faces):
+            shut.append(pb.b.name)
+        elif 3 * near >= 2 * len(faces) > 0:
+            notes.append("bridge {}: an automatic crest stands over the middle of the opening on, "
+                         "or next to, {} of its {} faces, and a crest on a bridge's face is the "
+                         "opening's bed. If {} has the deck or a fill in the opening, cut it out of "
+                         "that DEM".format(pb.b.name, near, len(faces), name))
+    return shut, notes
+
+
+def load(par, wd, grid, z, crest, base=None, notes=None, bridges=()):
     """crest (the drawn lines' CrestFaces) with the automatic crests put in, the higher one of a
-    face kept. z: the model's ground, for the height checks; base: (base_x, base_y), else from z."""
+    face kept. z: the model's ground, for the height checks; base: (base_x, base_y), else from z.
+    bridges: the deck's placed bridges (bridge.Placed), for at_bridges' stop and warnings."""
     from . import deckio as dio
     name = str(par["autocrest"])
     try:
@@ -165,7 +197,17 @@ def load(par, wd, grid, z, crest, base=None, notes=None):
     out = brk.CrestFaces(crest or {})
     for a in ("unread", "open", "carried"):
         setattr(out, a, list(getattr(crest, a, [])))
-    for key, zc in faces(fine, grid, *(base or cell_base(z)), rise=rise, name=name).items():
+    auto = faces(fine, grid, *(base or cell_base(z)), rise=rise, name=name)
+    shut, said = at_bridges(auto, bridges, grid, name)
+    if shut:
+        raise brk.BreaklineError(
+            "the automatic crests from {0} stand at or over the low chord on every face of the "
+            "bridge{1} {2}: nothing would pass under the deck. That DEM has the deck, or a fill, "
+            "in the opening. Cut the opening out of {0}, down to the ground under the deck".format(
+                name, "s" if len(shut) > 1 else "", ", ".join(shut)))
+    if notes is not None:
+        notes.extend(said)
+    for key, zc in auto.items():
         out.put(key, zc)
     return out
 

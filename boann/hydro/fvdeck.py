@@ -223,7 +223,7 @@ class Deck:
         if self.AUTOCREST and atc.asked(par):
             try:
                 self.crest = atc.load(par, wd, grid, self.z, self.crest,
-                                      notes=self.breakline_warnings)
+                                      notes=self.breakline_warnings, bridges=self.bridges)
             except brk.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:

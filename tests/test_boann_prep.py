@@ -335,6 +335,25 @@ def test_boann_prep_reads_the_shape_whatever_its_case_and_refuses_an_unknown_one
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_boann_prep_culverts_and_check_stop_on_a_dem_in_degrees():
+    """17.1.7: on a DEM in degrees a degree was taken for a metre: crossings 800 m apart were
+    merged into one and the guessed culvert was 12 degrees long. Both stop, as conditioning does."""
+    need_osgeo()
+    d = tempfile.mkdtemp()
+    try:
+        p = lambda name: os.path.join(d, name)                   # noqa: E731
+        _tif(p("dem.tif"), _valley(2.0)[0], 2e-5, x0=-97.0, y0=47.0, epsg=4326)
+        _lines_geojson(p("road.geojson"), [[(-96.998, 46.9999), (-96.998, 46.9961)]])
+        _hand_edited(p("known.geojson"), span_ft=4.0, rise_ft=3.0)
+        for words in (["culverts", p("dem.tif"), p("out.geojson"), "--roads", p("road.geojson"),
+                       "--min-area", "0.0077"], ["check", p("known.geojson"), p("dem.tif")]):
+            rc, err, said = _prep_rc(words)
+            assert rc == 1 and "degrees" in err, (words[0], rc, err, said)
+        assert not os.path.exists(p("out.geojson"))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_prep_deck_and_check_read_a_culvert_with_one_size():
     """A pipe's one size is its diameter, in feet or metres, absent or null. A box needs both, and
     a row without the sizes it needs stops with its name; both ended in a KeyError traceback."""

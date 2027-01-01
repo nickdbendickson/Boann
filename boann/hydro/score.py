@@ -38,7 +38,8 @@ Grids: ESRI ASCII (.asc, Boann's .max and friends) is read without GDAL; any oth
 (GeoTIFF ...) needs GDAL. The two grids need not line up: the model is read at each reference
 cell's centre (nearest cell), and only cells where the reference has data are scored, so a
 satellite map that covers part of the run scores only that part. A --mask grid (any non-zero,
-non-no-data cell) leaves cells out, such as permanent water. Point and footprint files are
+non-no-data cell) leaves cells out, such as permanent water; one that covers no cell of the
+reference grid stops the command. Point and footprint files are
 GeoJSON in the grids' own coordinates (not longitude / latitude).
 
 Command line:
@@ -258,6 +259,9 @@ def score_cells(model, ref, threshold=DEFAULT_THRESHOLD, ref_threshold=None, mas
     m = model.sample(X, Y)
     valid = np.isfinite(ref.a)
     if mask is not None:
+        if not mask.index(X, Y)[2].any():
+            raise ValueError("the mask grid covers no cell of the reference grid (another place, "
+                             "or another coordinate system?): it would leave no cell out")
         k = mask.sample(X, Y)
         valid &= ~(np.isfinite(k) & (k != 0))
     out = score(wet(m, threshold), wet(ref.a, rt), valid)
@@ -556,6 +560,8 @@ def main(argv=None):
     ns = ap.parse_args(argv)
     if not (ns.ref or ns.points or ns.buildings or ns.marks):
         ap.error("give --ref, --points, --buildings and/or --marks")
+    if ns.mask and not ns.ref:
+        ap.error("--mask needs --ref: it leaves cells of the reference grid out")
     if ns.buildings and not (ns.ref or ns.building_label):
         ap.error("--buildings needs --ref or --building-label")
     from .deckio import EngineError

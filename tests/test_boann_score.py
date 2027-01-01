@@ -174,6 +174,33 @@ def test_score_cli_writes_json():
     assert (b["tp"], b["fn"]) == (1, 1), b
 
 
+def test_score_cli_stops_on_a_mask_that_misses_the_reference():
+    """17.1.7: a --mask grid that lay somewhere else left no cell out, and the score was printed as
+    if it had. One on the reference's cells still counts."""
+    tmp = tempfile.mkdtemp(prefix="boann_score_mask_")
+    p = lambda name: os.path.join(tmp, name)                     # noqa: E731
+    wet = np.zeros((4, 4))
+    wet[:, :2] = 0.5
+    _write_asc(p("run.max"), wet, 0.0, 0.0, 10.0)
+    _write_asc(p("ref.asc"), np.ones((4, 4)), 0.0, 0.0, 10.0)
+    _write_asc(p("mask.asc"), 1.0 - 2.0 * wet, 0.0, 0.0, 10.0)     # the dry half left out
+    _write_asc(p("away.asc"), 1.0 - 2.0 * wet, 500000.0, 0.0, 10.0)
+    words = ["boann", "score", p("run.max"), "--ref", p("ref.asc"), "--json", p("s.json"), "--mask"]
+    assert cli.main(words + [p("away.asc")]) == 1 and not os.path.exists(p("s.json"))
+    _write_asc(p("edge.asc"), 1.0 - 2.0 * wet, 36.0, 0.0, 10.0)   # on the box, on no cell centre
+    assert cli.main(words + [p("edge.asc")]) == 1 and not os.path.exists(p("s.json"))
+    try:
+        cli.main(["boann", "score", p("run.max"), "--points", p("none.geojson"), "--mask",
+                  p("mask.asc")])
+    except SystemExit as e:
+        assert e.code == 2, e
+    else:
+        raise AssertionError("took --mask without --ref")
+    assert cli.main(words + [p("mask.asc")]) == 0
+    with open(p("s.json")) as f:
+        assert json.load(f)["results"]["cells"]["csi"] == 1.0
+
+
 def test_score_kappa_matches_hand_value():
     # 2 x 2 table from a textbook case: po 0.7, pe 0.5 -> kappa 0.4
     assert _close(sc.metrics(20, 5, 10, 15)["kappa"], 0.4)

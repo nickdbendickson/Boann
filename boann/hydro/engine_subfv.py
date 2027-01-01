@@ -140,7 +140,7 @@ class Engine:
             try:
                 self.crest = atc.load(d.par, d.wd, self.cgrid, t.zbed, self.crest,
                                       base=(zfx.min(axis=2), zfy.min(axis=2)),
-                                      notes=d.breakline_warnings)
+                                      notes=d.breakline_warnings, bridges=self.bridges)
             except brk.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:

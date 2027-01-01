@@ -107,7 +107,8 @@ document is the place that does.
 Diverged members (non-finite or large mass error) are dropped from percentile / exceedance maps
 rather than treated as dry. If more than `DAMSAFETY_ENSEMBLE_DROP_FRAC` (default 0.25) of the
 members drop, the ensemble refuses to write maps so a milder subset cannot silently understate
-hazard. Set the env to `1` only when you deliberately accept that.
+hazard. Set the env to `1` only when you deliberately accept that. An ensemble of fewer than four
+members may lose one, but not all but one (17.1.7).
 
 ## GPU mass-balance diagnostic
 

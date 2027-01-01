@@ -3,6 +3,7 @@ model's faces, off unless the deck names the DEM."""
 import glob
 import heapq
 import os
+import re
 import shutil
 import tempfile
 
@@ -118,6 +119,63 @@ def test_boann_autocrest_sub_grid_holds_a_fill_inside_a_cell():
         on, s1, _w = _run(es, 2, True, extra=extra)
         assert s1["breaklines"]["faces"] > 0
         assert off > 50.0 and on < 0.03 * r * off, (r, off, on)
+
+
+def _bridge_run(engine, col, wide, how, extra=()):
+    """Water (m3) past a road fill 4 m high right across a 64 m valley of flat 4 m cells, 4 min
+    after a 2.5 m pool above it is let go. The fill is `wide` fine cells from column `col` and is
+    in the fine DEM only. how: 'dam' no bridge; 'deck' a bridge 32 m long, its deck still in the
+    fine DEM; 'cut' the same bridge with its opening cut out of the fine DEM."""
+    d = tempfile.mkdtemp(prefix="atb_")
+    try:
+        fine = np.zeros((2 * NY, 2 * NX))
+        fine[:, col:col + wide] = 4.0
+        if how == "cut":
+            fine[16:48, col:col + wide] = 0.0
+        z = np.zeros((2 * NY // 4, 2 * NX // 4))
+        h = np.where(np.arange(z.shape[1]) < 13, 2.5, 0.0) * np.ones_like(z)
+        _asc(os.path.join(d, "dem.asc"), z, 4)
+        _asc(os.path.join(d, "h0.asc"), h, 4)
+        _asc(os.path.join(d, "fine.asc"), fine, 1.0)
+        open(os.path.join(d, "run.bci"), "w").write("\n")
+        open(os.path.join(d, "b.bridge"), "w").write(
+            "br {0} 16 {0} 48 deck_top=4 low_chord=3\n".format(col + 0.5))
+        par = os.path.join(d, "run.par")
+        with open(par, "w") as f:
+            f.write("DEMfile dem.asc\nstartfile h0.asc\nresroot run\ndirroot res\nsim_time 240\n"
+                    "initial_tstep 0.5\nmassint 240\nsaveint 240\nbcifile run.bci\nfpfric 0.03\n"
+                    "autocrest fine.asc\n" + "\n".join(extra)
+                    + ("\n" if how == "dam" else "\nbridgefile b.bridge\n"))
+        s = engine.run_par(par, backend="cpu", log=_quiet)
+        w = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])
+        return float(w[:, (col + wide) // 4 + 2:].sum() * 16.0), s
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_autocrest_stops_or_warns_on_a_deck_at_a_bridge():
+    """17.1.7: a deck in the fine DEM put a crest on the bridge's face, or the one beside it, and
+    the solver took it for the opening's bed: no water passed, on any solver, with no warning. A
+    crest at the low chord on every face of the bridge stops the run now (the deck 10 m wide); one
+    on the faces beside them is warned of (column 61), for it may be levees that are there. With
+    the opening cut out of the fine DEM the run says nothing and the water passes."""
+    need_cpu_build()
+    for eng, extra in ((e9, ()), (ef, ()), (e2, ()), (ed, ()), (es, ("subgrid 2",))):
+        for col, wide in ((61, 1), (58, 10)):
+            what = (eng.__name__, col, wide)
+            cut, s0 = _bridge_run(eng, col, wide, "cut", extra)
+            assert cut > 500.0 and "warnings" not in s0["breaklines"], (what, cut, s0["breaklines"])
+            try:
+                deck, s = _bridge_run(eng, col, wide, "deck", extra)
+            except EngineError as e:
+                assert "every face of the bridge br" in str(e), (what, e)
+                deck = None
+            else:
+                said = [m for m in s["breaklines"].get("warnings", ()) if m.startswith("bridge br:")]
+                assert deck < 1.0 and len(said) == 1 and re.search(
+                    r" (\d+) of its \1 faces", said[0]), (what, deck, said)
+            # on the 8 m cells of sub-grid FV the two decks fall the other way round
+            assert (deck is None) == ((wide == 10) != (eng is es)), (what, deck)
 
 
 def test_boann_autocrest_smooth_slope_gives_no_crest():

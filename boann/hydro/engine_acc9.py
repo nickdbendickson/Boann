@@ -307,7 +307,7 @@ class Deck:
         if atc.asked(par):                  # automatic crests (autocrest.py), off unless asked for
             try:
                 self.crest = atc.load(par, self.wd, self.grid, self.z, self.crest,
-                                      notes=self.breakline_warnings)
+                                      notes=self.breakline_warnings, bridges=self.bridges)
             except bl.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:
