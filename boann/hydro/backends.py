@@ -13,7 +13,11 @@ CpuBackend     the same kernel source built as C++ (mf_shim.h + cpu_kernels_fv.c
                on a Mac, its performance cores only unless DAMSAFETY_MF_THREADS says otherwise),
                else one core. FV1, FV2, fv2h, DG2 and ACC keep one team of threads for a batch
                of steps (mf_batch in mf_shim.h, Boann 17.1.5); DAMSAFETY_MF_TEAM=0 starts a team
-               for every dispatch again, as before, which changes the time and nothing else. It
+               for every dispatch again, as before, which changes the time and nothing else.
+               Built with MinGW-w64 (Windows), depth to the 4/3 in the friction is worked out
+               without that C library's slow powf wherever the float it returns is certain
+               (MF_POW43 in mf_shim.h, Boann 17.1.6); DAMSAFETY_MF_POW43=0 calls powf every
+               time, as before, which again changes the time and nothing else. It
                is how Boann runs on Windows and Linux, and how the engine is tested where there
                is no Apple GPU (Linux CI, the cloud).
 
@@ -1328,8 +1332,20 @@ class CpuBackend:
             self.lib.mf_team_on.restype = ctypes.c_int
             want = os.environ.get("DAMSAFETY_MF_TEAM", "1").strip() != "0"
             self.team = bool(self.lib.mf_team_on(1 if want else 0)) and self.threads > 1
+        # Boann 17.1.6: pow(x, 4.0f / 3.0f) without the C library's powf where that one is slow
+        # (MF_POW43 in mf_shim.h; MinGW-w64 builds only, so most libraries have no such switch).
+        # The library turns it on only after its own try against powf, and it is the library's,
+        # so it is set for every backend made on it.
+        self.pow43 = False
+        if hasattr(self.lib, "mf_pow43_on"):
+            self.lib.mf_pow43_on.argtypes = [ctypes.c_int]
+            self.lib.mf_pow43_on.restype = ctypes.c_int
+            want = os.environ.get("DAMSAFETY_MF_POW43", "1").strip() != "0"
+            self.pow43 = bool(self.lib.mf_pow43_on(1 if want else 0))
         self.device = ("CPU ({} cores, C++ build of the Metal kernels)".format(self.threads)
                        if self.threads > 1 else "CPU (one core, C++ build of the Metal kernels)")
+        if self.pow43 and "4.0f / 3.0f" in spec.text(spec.kernel_source):
+            self.device += ", quick 4/3 power"      # a run's record says which way it took
         if spec.generated:
             self.device += ", double precision"
         self.arrays = {}

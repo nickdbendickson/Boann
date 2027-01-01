@@ -31,10 +31,11 @@ CPU=1 times the CPU build in place of a GPU. Boann 17.1.3 changed how the CPU bu
 rows of a flood between its cores (ACC, FV1, FV2, fv2h, DG2), and 17.1.5 keeps one team of
 threads for a batch of steps. What those gain depends on the number of cores and on the OpenMP
 runtime the compiler brings (17.1.5 is meant for Windows above all, and was not timed there), so
-they are worth timing on the machine that runs the floods. With CPU=1 the solvers are
-acc,fv,fv2h,fv2,dg2, the floods have 150,000 cells unless SIZE says otherwise, --old defaults to
-main at Boann 17.1.4, and the run is not asked to be on a GPU. DAMSAFETY_MF_THREADS=n sets the
-cores (default: the engine's own choice, which the result file names).
+they are worth timing on the machine that runs the floods; 17.1.6 works the friction's depth to
+the 4/3 out without MinGW-w64's slow powf, which only a Windows machine can time. With CPU=1 the
+solvers are acc,fv,fv2h,fv2,dg2, the floods have 150,000 cells unless SIZE says otherwise, --old
+defaults to main at Boann 17.1.5, and the run is not asked to be on a GPU. DAMSAFETY_MF_THREADS=n
+sets the cores (default: the engine's own choice, which the result file names).
 """
 import argparse
 import os
@@ -49,7 +50,7 @@ sys.path.insert(0, HERE)
 import tile_gpu_check as kit  # noqa: E402  (the runs, each in its own process, and the unpacking)
 
 OLD = "f9da0f0cfaad52cf46baab545ab3fb318e7f2b27"      # main at Boann 17.1.1
-OLD_CPU = "70a336e54003f45436dccb678d57d06681e0657a"  # main at Boann 17.1.4: what CPU=1 compares against
+OLD_CPU = "7dab1975091e6d3838c3caec95e88b66cd69b360"  # main at Boann 17.1.5: what CPU=1 compares against
 
 
 def main():
@@ -101,6 +102,7 @@ def main():
     say()
 
     rows, ok, gpu_ok, device, versions = [], True, True, None, {}
+    others = []                 # device lines unlike the first one's (another solver's, the new commit's)
     t_all = time.time()
     for solver in solvers:
         for case in kit.CASES:
@@ -114,7 +116,10 @@ def main():
                         say("  {:5s} {:8s} {:4s} run {}  ERROR: {}".format(
                             solver, case, label, rep + 1, r["error"]))
                         continue
-                    device = device or "{} / {}".format(r["backend"], r["device"])
+                    line = "{} / {}".format(r["backend"], r["device"])
+                    device = device or line
+                    if line != device and (label, line) not in others:
+                        others.append((label, line))
                     versions[label] = r["version"]
                     if not test and not cpu and r["is_gpu"] is not True:
                         gpu_ok = False
@@ -150,6 +155,8 @@ def main():
 
     say()
     say("# device: {}".format(device))
+    for label, line in others:
+        say("# device, {}: {}".format(label, line))
     say("# old: Boann {} ({})   new: Boann {} ({})".format(
         versions.get("old", "?"), shas["old"][:7], versions.get("new", "?"), shas["new"][:7]))
     say("# engine seconds, the fastest of {} run(s) each; above 1.00 the new commit is faster".format(
