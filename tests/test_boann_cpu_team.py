@@ -276,11 +276,24 @@ def test_boann_cpu_team_calls_every_thread_of_every_dispatch_once():
                 assert d[:3] == (0, 0, 1) and np.all(calls == 1), \
                     "a dispatch after a batch went over that batch's team: {}".format(d)
                 # a master that idles for long between the steps: the others go to sleep meanwhile,
-                # and each dispatch wakes them
-                before = _stat(lib)
-                calls, bad = _batches(lib, ton, 160, 96, 160, 96, 1, rounds=3, steps=4, idle=3000)
-                d = _since(lib, before)
-                assert bad == 0 and np.all(calls == _added(3, 4)), (bad, calls.min(), calls.max())
+                # and each dispatch wakes them. 3 ms is fifteen times MF_AWAKE_US, but how long a
+                # thread really takes to go to sleep is the machine's affair: once it offers its
+                # core between looks, it reads the clock only after every 32nd offer, and an offer
+                # lasts as long as whoever takes the core keeps it (macOS puts the thread that
+                # offered below every other one for up to 10 ms). Where an offer takes 100 us or
+                # more, no thread sleeps in twelve idles of 3 ms: a Mac runner did that once, with
+                # the numbers a Linux machine gives when its sched_yield is made that slow. So the
+                # idle grows until a thread has slept, and only a team none of whose threads sleeps
+                # in a whole second with nothing to do fails.
+                for idle, rounds, steps in ((3000, 3, 4), (30000, 2, 4), (1000000, 1, 3)):
+                    before = _stat(lib)
+                    calls, bad = _batches(lib, ton, 160, 96, 160, 96, 1, rounds=rounds, steps=steps,
+                                          idle=idle)
+                    d = _since(lib, before)
+                    assert bad == 0 and np.all(calls == _added(rounds, steps)), \
+                        (idle, bad, calls.min(), calls.max())
+                    if d[3] > 0:
+                        break
                 assert d[3] > 0, "no thread of an idle team went to sleep: {}".format(d)
                 _others_took_rows(d, "after the team slept")
                 # the team switched off: every dispatch over the cores makes a region of its own
