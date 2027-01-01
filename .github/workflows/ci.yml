@@ -147,6 +147,28 @@ jobs:
       - run: python tests/run_tests.py --shard ${{ matrix.shard }}/3
         env:
           DAMSAFETY_TEST_FLOOR: "30"
+  macos-openmp:
+    # The macos legs above build the CPU kernels for one core: Apple clang has no OpenMP of its
+    # own. With Homebrew's libomp the build finds one (backends.openmp_flag_sets), as it does on a
+    # Mac that has it, and this leg runs the tests of how the build uses its threads there
+    # (the batch team of Boann 17.1.5, the row plan, the choice of cores). The floor fails the
+    # job if the OpenMP build was not made and the tests skipped.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: brew install libomp
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+      - run: pip install numpy scipy
+      - run: python tests/run_tests.py test_boann_cpu_team test_boann_cpu_rows test_boann_pcores
+        env:
+          DAMSAFETY_TEST_FLOOR: "6"
   windows-oldpython:
     runs-on: windows-latest
     steps:
