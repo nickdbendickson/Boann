@@ -109,6 +109,19 @@ int p43_threads(void) {
     return 1;
 #endif
 }
+// Which MinGW-w64 this is: out[0].out[1] its version (0 when the compiler is not MinGW-w64), out[2]
+// 1 when it is built on the UCRT, whose powf is Microsoft's, and 0 on the older MSVCRT, where
+// MinGW-w64 links its own x87 powf.
+void p43_runtime(int* out) {
+    out[0] = out[1] = out[2] = 0;
+#if defined(__MINGW64_VERSION_MAJOR)
+    out[0] = (int)__MINGW64_VERSION_MAJOR;
+    out[1] = (int)__MINGW64_VERSION_MINOR;
+#if defined(_UCRT)
+    out[2] = 1;
+#endif
+#endif
+}
 // The x87 unit's precision in bits: out[0] in the calling thread, out[1] and out[2] the least and
 // the most among the threads of a parallel loop (where the engine's kernels run).
 void p43_x87(int* out) {

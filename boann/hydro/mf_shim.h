@@ -63,8 +63,11 @@ using std::sqrt;
 // ---- pow(x, 4.0f / 3.0f) without the C library's powf, where that one is slow (Boann 17.1.6) ----
 // The friction of FV1, FV2, fv2h, DG2, the quadtree FV and sub-grid FV divides by the depth to the
 // 4/3 for every wet cell of every step, so their loops call powf millions of times a second.
-// MinGW-w64's powf (the Windows build) works on the x87 unit as exp2l(y * log2l(x)) and takes many
-// times longer than glibc's, which takes under ten nanoseconds.
+// glibc's powf takes under ten nanoseconds. MinGW-w64's own pow works on the x87 unit as
+// exp2l(y * log2l(x)), many times slower, and its powf is that pow in doubles. A MinGW-w64 made
+// for the older MSVCRT runtime links those two (MSYS2's MINGW64 is one); a MinGW-w64 made for the
+// UCRT links Microsoft's powf, which is as fast as glibc's and, like it, now and then a last bit
+// off the rounded true value.
 //
 // MF_POW43 builds a quick way beside it that gives the same float, bit for bit. For a float x of
 // ordinary size (2^-64 <= x < 2^64) and y = 4.0f / 3.0f exactly, mf_pow43_est works x^y out in
@@ -78,9 +81,11 @@ using std::sqrt;
 //
 // Which C library is underneath is not taken on trust: mf_pow43_on(1) first tries 65,536 depths
 // with the narrower margin of one part in 2^37, and leaves the quick way off for the life of the
-// library if powf differs for any of them. A powf that works in single precision (glibc's is a
-// last bit away from the rounded true value about once in 2,000 calls) fails that at once; one
-// that passes has shown itself finer than the wider margin a call uses. So the switch changes the
+// library if powf differs for any of them. A powf that is not that fine fails it (glibc's is a
+// last bit away from the rounded true value about once in 2,000 calls, Microsoft's far more
+// seldom, and both fail); one that passes has shown itself finer than the wider margin a call
+// uses. So the quick way comes on over MinGW-w64's own pow and stays off over Microsoft's, whose
+// floats it would not always give, and it changes the
 // time and no bit of any result (tests/test_boann_cpu_pow43.py; tools/pow43_check.py tries every
 // float of the tables' range against the C library). Built only for MinGW-w64 on x86-64
 // (-DMF_POW43=1 builds it anywhere, for the tests; -DMF_NO_POW43=1 leaves it out), and a library

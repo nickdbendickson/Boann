@@ -65,9 +65,9 @@ def main(argv=None):
             BOANN_VERSION, platform.system(), platform.machine(), platform.python_version()))
         print("compiler: {} ({})".format(version, cxx))
         print("built with: " + " ".join(cmd[1:-5] + ["..."]))
-        print("long double has {} bits; {} threads; the x87 unit works to {} bits in this thread "
-              "and {} to {} in the others".format(lib.p43_ldbl_bits(), lib.p43_threads(),
-                                                  *t.x87_bits(lib)))
+        print("C runtime: {}; long double has {} bits; {} threads; the x87 unit works to {} bits "
+              "in this thread and {} to {} in the others".format(
+                  t.runtime(lib), lib.p43_ldbl_bits(), lib.p43_threads(), *t.x87_bits(lib)))
 
         lib.mf_pow43_on(2)
         s0, s1 = ctypes.c_double(), ctypes.c_double()

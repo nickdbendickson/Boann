@@ -102,8 +102,8 @@ def _declare(lib):
     lib.p43_edges.restype = None
     lib.p43_worst.argtypes = [u32, u32, u32, u32]
     lib.p43_worst.restype = ctypes.c_double
-    lib.p43_x87.argtypes = [ctypes.POINTER(ctypes.c_int)]
-    lib.p43_x87.restype = None
+    lib.p43_x87.argtypes = lib.p43_runtime.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    lib.p43_x87.restype = lib.p43_runtime.restype = None
     lib.p43_time.argtypes = [i32, i32, ctypes.POINTER(ctypes.c_double)]
     lib.p43_time.restype = ctypes.c_double
     lib.mf_pow43_on.argtypes = [i32]
@@ -137,6 +137,15 @@ def x87_bits(lib):
     out = (ctypes.c_int * 3)()
     lib.p43_x87(out)
     return tuple(out)
+
+
+def runtime(lib):
+    """The C runtime the check was built on, in words."""
+    out = (ctypes.c_int * 3)()
+    lib.p43_runtime(out)
+    if not out[0]:
+        return "not MinGW-w64"
+    return "MinGW-w64 {}.{} on the {}".format(out[0], out[1], "UCRT" if out[2] else "MSVCRT")
 
 
 def _bits(x):
@@ -195,17 +204,20 @@ def test_boann_pow43_leaves_every_other_call_to_the_c_library():
     try:
         assert lib.mf_pow43_on(2) == 1
         y43 = f32(4.0) / f32(3.0)
-        tiny = np.nextafter(f32(0), f32(1))
-        odd = [0.0, -0.0, float(tiny), -float(tiny), 1e-40, 1.17549435e-38, float("inf"),
+        # floats by their bits (numpy before 2.0 makes float32 ** int a float64): 0x1f800000 is
+        # 2^-64 and 0x5f800000 is 2^64, the ends of the tables' range; 1 is the smallest float
+        low, high = 0x1f800000, 0x5f800000
+        odd = [0.0, -0.0, _float(1), -_float(1), 1e-40, 1.17549435e-38, float("inf"),
                float("-inf"), float("nan"), -1.0, -2.5, -1e-3, 3.4028234663852886e+38, 1e30, 1e20,
-               float(np.nextafter(f32(2.0) ** -64, f32(0))), float(f32(2.0) ** 64),
-               float(np.nextafter(f32(2.0) ** 64, f32(np.inf)))]
+               _float(low - 1), _float(high), _float(high + 1), -_float(low), -_float(high - 1)]
+        assert _float(low) == 2.0 ** -64 and _float(high) == 2.0 ** 64
         for x in odd:
             assert lib.p43_is_sure(_bits(x)) == 0, "the quick way takes x = {!r}".format(x)
             a, b = lib.p43_pow(x, y43), lib.p43_lib(x, y43)
             assert (a != a and b != b) or _bits(a) == _bits(b), (x, a, b)
         # the two floats at the ends of the tables' range are the quick way's to take
-        for x in (float(f32(2.0) ** -64), float(np.nextafter(f32(2.0) ** 64, f32(0)))):
+        for x in (_float(low), _float(high - 1)):
+            assert lib.p43_is_sure(_bits(x)) == 1, "the quick way leaves x = {!r}".format(x)
             a, b = lib.p43_pow(x, y43), float(f32(np.float64(x) ** np.float64(y43)))
             assert _bits(a) == _bits(b), (x, a, b)
         rng = np.random.default_rng(43)
@@ -239,10 +251,10 @@ def test_boann_pow43_is_on_only_where_the_c_library_agrees():
         lib.mf_pow43_on(0)
         says = lib.mf_pow43_on(1)
         print("      powf here takes {:.1f} ns a call, the quick way {:.1f} ns; the library's try "
-              "says {}; {} of {} floats would differ; x87 precision {} bits here, {} to {} in "
-              "the other threads".format(
+              "says {}; {} of {} floats would differ; C runtime: {}; x87 precision {} bits here, "
+              "{} to {} in the other threads".format(
                   libm_ns, quick_ns, "yes" if says else "no", differ, sum(g[0] for g in forced),
-                  *x87_bits(lib)), flush=True)
+                  runtime(lib), *x87_bits(lib)), flush=True)
         assert says in (0, 1)
         assert bool(says) == (differ == 0), \
             "the try says {} but {} floats differ from this C library's powf ({})".format(
