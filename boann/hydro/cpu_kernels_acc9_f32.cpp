@@ -136,18 +136,21 @@ static const uchar* a9_idle_cells(void** b, const Params& p, const mf_plan& plan
 
 // The threads of one dispatch, w x hgt: those of the plan's rows (every one without a plan), less
 // the cells marked idle. The marks are of cells only: the faces past the window's last row and
-// column are always called. (The argument is call, not thread: mf_shim.h defines that word of the
-// kernel language away, and a name spelled so would vanish without an error.)
+// column are always called. call gets the row's own copy of the buffers' addresses and of the
+// parameters (MF_ROW_COPY, mf_shim.h). (The argument is call, not thread: mf_shim.h defines that
+// word of the kernel language away, and a name spelled so would vanish without an error.)
+#define A9_NBUF 27    // the buffers a kernel takes
 template <typename F>
-static inline void a9_threads(const Params& p, uint w, uint hgt, const mf_plan* pl, const uchar* idle,
-                              F&& call) {
+static inline void a9_threads(void** b, const Params& p, uint w, uint hgt, const mf_plan* pl,
+                              const uchar* idle, F&& call) {
     mf_rows(pl, w, hgt, [&](uint y, uint x0, uint x1) {
-        const uchar* skip = idle != nullptr && y < p.wr ? idle + (size_t)y * p.wc : nullptr;
+        MF_ROW_COPY(q, pr, b, p, A9_NBUF);    // this row's own copy of the addresses and the parameters
+        const uchar* skip = idle != nullptr && y < pr.wr ? idle + (size_t)y * pr.wc : nullptr;
         for (uint x = x0; x < x1; ++x) {
-            if (skip != nullptr && x < p.wc && skip[x] != 0) {
+            if (skip != nullptr && x < pr.wc && skip[x] != 0) {
                 continue;                // nothing to do at this cell (a9_idle_cells)
             }
-            call(x, y);
+            call(q, pr, x, y);
         }
     });
 }
@@ -160,9 +163,9 @@ static inline void a9_threads(const Params& p, uint w, uint hgt, const mf_plan* 
 template <void (*K)(const float*, const float*, const uchar*, float*, float*, float*, float*, float*, float*, float*, float*, float*, float*, float*, float*, float*, const uint*, const uint*, const uint*, const float*, const uint*, const uint*, float*, uint*, float*, uint*, float*, const Params&, uint2)>
 static void a9_dispatch(void** b, const Params& p, uint w, uint hgt, const mf_plan* pl = nullptr,
                         const uchar* idle = nullptr) {
-    a9_threads(p, w, hgt, pl, idle, [&](uint x, uint y) {
+    a9_threads(b, p, w, hgt, pl, idle, [](void* const* q, const Params& pr, uint x, uint y) {
         uint2 g = {x, y};
-        K((const float*)b[0], (const float*)b[1], (const uchar*)b[2], (float*)b[3], (float*)b[4], (float*)b[5], (float*)b[6], (float*)b[7], (float*)b[8], (float*)b[9], (float*)b[10], (float*)b[11], (float*)b[12], (float*)b[13], (float*)b[14], (float*)b[15], (const uint*)b[16], (const uint*)b[17], (const uint*)b[18], (const float*)b[19], (const uint*)b[20], (const uint*)b[21], (float*)b[22], (uint*)b[23], (float*)b[24], (uint*)b[25], (float*)b[26], p, g);
+        K((const float*)q[0], (const float*)q[1], (const uchar*)q[2], (float*)q[3], (float*)q[4], (float*)q[5], (float*)q[6], (float*)q[7], (float*)q[8], (float*)q[9], (float*)q[10], (float*)q[11], (float*)q[12], (float*)q[13], (float*)q[14], (float*)q[15], (const uint*)q[16], (const uint*)q[17], (const uint*)q[18], (const float*)q[19], (const uint*)q[20], (const uint*)q[21], (float*)q[22], (uint*)q[23], (float*)q[24], (uint*)q[25], (float*)q[26], pr, g);
     });
 }
 
@@ -190,7 +193,7 @@ long long a9_idle_selftest(void** b, const Params* pp, uchar* idle, uint* calls)
     std::fill(idle, idle + (size_t)p.wc * p.wr, (uchar)2);
     size_t n = 0;
     const uchar* skip = a9_idle_cells(b, p, plan, idle, busy.data(), &n);
-    a9_threads(p, p.wc + 1u, p.wr + 1u, &plan, skip, [&](uint x, uint y) {
+    a9_threads(b, p, p.wc + 1u, p.wr + 1u, &plan, skip, [&](void* const*, const Params&, uint x, uint y) {
         __atomic_fetch_add(&calls[(size_t)y * (p.wc + 1u) + x], 1u, __ATOMIC_RELAXED);
     });
     return skip != nullptr ? (long long)n : -1;

@@ -34,10 +34,12 @@ runtime the compiler brings (17.1.5 is meant for Windows above all, and was not 
 they are worth timing on the machine that runs the floods; 17.1.6 works the friction's depth to
 the 4/3 out without MinGW-w64's slow powf, which only a Windows machine can time; 18.0.1 brings
 NIT, the sub-grid FV and the two quadtree solvers into the team of threads (time those with
-SOLVERS=nit,subfv,fvq,accq). With CPU=1 the solvers are acc,fv,fv2h,fv2,dg2 unless SOLVERS says
-otherwise, the floods have 150,000 cells unless SIZE says otherwise, --old defaults to main at
-Boann 18.0.0, and the run is not asked to be on a GPU. DAMSAFETY_MF_THREADS=n sets the cores
-(default: the engine's own choice, which the result file names).
+SOLVERS=nit,subfv,fvq,accq); 18.0.2 gives every row its own copy of the buffers' addresses, for
+every solver (SOLVERS=acc,fv,fv2h,fv2,dg2,nit,subfv,fvq,accq times them all). With CPU=1 the
+solvers are acc,fv,fv2h,fv2,dg2 unless SOLVERS says otherwise, the floods have 150,000 cells
+unless SIZE says otherwise, --old defaults to main at Boann 18.0.0, and the run is not asked to
+be on a GPU. DAMSAFETY_MF_THREADS=n sets the cores (default: the engine's own choice, which the
+result file names).
 """
 import argparse
 import os

@@ -143,18 +143,21 @@ static const uchar* a9_idle_cells(void** b, const Params& p, const mf_plan& plan
 
 // The threads of one dispatch, w x hgt: those of the plan's rows (every one without a plan), less
 // the cells marked idle. The marks are of cells only: the faces past the window's last row and
-// column are always called. (The argument is call, not thread: mf_shim.h defines that word of the
-// kernel language away, and a name spelled so would vanish without an error.)
+// column are always called. call gets the row's own copy of the buffers' addresses and of the
+// parameters (MF_ROW_COPY, mf_shim.h). (The argument is call, not thread: mf_shim.h defines that
+// word of the kernel language away, and a name spelled so would vanish without an error.)
+#define A9_NBUF 27    // the buffers a kernel takes
 template <typename F>
-static inline void a9_threads(const Params& p, uint w, uint hgt, const mf_plan* pl, const uchar* idle,
-                              F&& call) {
+static inline void a9_threads(void** b, const Params& p, uint w, uint hgt, const mf_plan* pl,
+                              const uchar* idle, F&& call) {
     mf_rows(pl, w, hgt, [&](uint y, uint x0, uint x1) {
-        const uchar* skip = idle != nullptr && y < p.wr ? idle + (size_t)y * p.wc : nullptr;
+        MF_ROW_COPY(q, pr, b, p, A9_NBUF);    // this row's own copy of the addresses and the parameters
+        const uchar* skip = idle != nullptr && y < pr.wr ? idle + (size_t)y * pr.wc : nullptr;
         for (uint x = x0; x < x1; ++x) {
-            if (skip != nullptr && x < p.wc && skip[x] != 0) {
+            if (skip != nullptr && x < pr.wc && skip[x] != 0) {
                 continue;                // nothing to do at this cell (a9_idle_cells)
             }
-            call(x, y);
+            call(q, pr, x, y);
         }
     });
 }
@@ -167,9 +170,9 @@ static inline void a9_threads(const Params& p, uint w, uint hgt, const mf_plan* 
 template <void (*K)(const double*, const double*, const uchar*, double*, double*, double*, double*, double*, double*, double*, double*, double*, double*, double*, double*, double*, const uint*, const uint*, const uint*, const double*, const uint*, const uint*, double*, uint*, double*, uint*, double*, const Params&, uint2)>
 static void a9_dispatch(void** b, const Params& p, uint w, uint hgt, const mf_plan* pl = nullptr,
                         const uchar* idle = nullptr) {
-    a9_threads(p, w, hgt, pl, idle, [&](uint x, uint y) {
+    a9_threads(b, p, w, hgt, pl, idle, [](void* const* q, const Params& pr, uint x, uint y) {
         uint2 g = {x, y};
-        K((const double*)b[0], (const double*)b[1], (const uchar*)b[2], (double*)b[3], (double*)b[4], (double*)b[5], (double*)b[6], (double*)b[7], (double*)b[8], (double*)b[9], (double*)b[10], (double*)b[11], (double*)b[12], (double*)b[13], (double*)b[14], (double*)b[15], (const uint*)b[16], (const uint*)b[17], (const uint*)b[18], (const double*)b[19], (const uint*)b[20], (const uint*)b[21], (double*)b[22], (uint*)b[23], (double*)b[24], (uint*)b[25], (double*)b[26], p, g);
+        K((const double*)q[0], (const double*)q[1], (const uchar*)q[2], (double*)q[3], (double*)q[4], (double*)q[5], (double*)q[6], (double*)q[7], (double*)q[8], (double*)q[9], (double*)q[10], (double*)q[11], (double*)q[12], (double*)q[13], (double*)q[14], (double*)q[15], (const uint*)q[16], (const uint*)q[17], (const uint*)q[18], (const double*)q[19], (const uint*)q[20], (const uint*)q[21], (double*)q[22], (uint*)q[23], (double*)q[24], (uint*)q[25], (double*)q[26], pr, g);
     });
 }
 
@@ -197,7 +200,7 @@ long long a9_idle_selftest(void** b, const Params* pp, uchar* idle, uint* calls)
     std::fill(idle, idle + (size_t)p.wc * p.wr, (uchar)2);
     size_t n = 0;
     const uchar* skip = a9_idle_cells(b, p, plan, idle, busy.data(), &n);
-    a9_threads(p, p.wc + 1u, p.wr + 1u, &plan, skip, [&](uint x, uint y) {
+    a9_threads(b, p, p.wc + 1u, p.wr + 1u, &plan, skip, [&](void* const*, const Params&, uint x, uint y) {
         __atomic_fetch_add(&calls[(size_t)y * (p.wc + 1u) + x], 1u, __ATOMIC_RELAXED);
     });
     return skip != nullptr ? (long long)n : -1;

@@ -860,6 +860,28 @@ template <typename S> static inline void mf_batch(int nsteps, S&& step) {
     }
 }
 
+// A row's own copy of the buffers' addresses and of the parameters (Boann 18.0.2), made by the
+// drivers at the top of a row's span of threads: MF_ROW_COPY(q, pr, b, p, n) declares q, the
+// first n addresses of the driver's list b, and pr, the parameters p. The CPU build is compiled
+// with -fno-strict-aliasing (the kernels keep whole-number totals in the words of a float buffer,
+// and read a float's bits as a number), so the compiler must take every store a kernel makes for
+// one that may have changed an address in the driver's list, or a parameter, and read each again
+// before its next use: a good part of the kernels' instructions was nothing but that. No store
+// reaches a copy in the row's own stack frame, so the compiler can keep those in registers. A
+// span's copy is some thirty addresses and a hundred or two bytes of parameters. MF_NO_ROW_COPY:
+// no copies, q and pr are the driver's own, as before (tests/test_boann_cpu_row_copy.py compares
+// the two builds' result files).
+#if defined(MF_NO_ROW_COPY)
+#define MF_ROW_COPY(q, pr, b, p, n) \
+    void* const* const q = (b);     \
+    const Params& pr = (p)
+#else
+#define MF_ROW_COPY(q, pr, b, p, n)                                    \
+    void* q[n];                                                        \
+    for (int mf_i_ = 0; mf_i_ < (n); ++mf_i_) q[mf_i_] = (b)[mf_i_];   \
+    const Params pr = (p)
+#endif
+
 // One run of a row's threads: the drivers' loop over them, with its kernel and everything the
 // kernel calls built into this one function, which begins on a cache line of its own.
 // The compiler built the helpers in of its own accord, but only while its allowance for the growth
@@ -870,11 +892,15 @@ template <typename S> static inline void mf_batch(int nsteps, S&& step) {
 // of it: a helper is built in however large the file grows. A driver keeps a helper of rare cells
 // a call by marking it noinline after the kernel source (cpu_kernels_acc9.cpp). The line of its
 // own does the same for where the loop lands in memory: a loop that moved by a few bytes when
-// code was added elsewhere ran up to 1 % slower or faster. Which instructions run is the
-// compiler's matter alone: no bit of any result moves. (GCC; another compiler sees a plain inline
-// call, as before.)
+// code was added elsewhere ran up to 1 % slower or faster. `noclone` (18.0.2): with a row's own
+// copies the function reads what the driver's lambda holds at its top only, and GCC then made a
+// variant of it that is handed those things one by one (mf_span.isra). flatten builds nothing
+// into such a variant ("SSA form does not match"), and the helpers were calls again: FV1's
+// Riemann solver, FV2's and DG2's slopes. noclone keeps the function as it is written. Which
+// instructions run is the compiler's matter alone: no bit of any result moves. (GCC; another
+// compiler sees a plain inline call, as before.)
 #if defined(__GNUC__) && !defined(__clang__)
-#define MF_SPAN __attribute__((noinline, flatten, aligned(64)))
+#define MF_SPAN __attribute__((noinline, noclone, flatten, aligned(64)))
 #else
 #define MF_SPAN inline
 #endif

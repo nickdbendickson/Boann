@@ -32,15 +32,16 @@ typedef void (*nit_kernel)(const nreal*, const nreal*, const nreal*, const nreal
 template <nit_kernel K>
 static void nit_dispatch(void** b, const Params& p, uint w, uint hgt) {
     mf_rows(nullptr, w, hgt, [&](uint y, uint x0, uint x1) {
+        MF_ROW_COPY(q, pr, b, p, 30);    // this row's own copy of the addresses and the parameters
         for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
-            K((const nreal*)b[0], (const nreal*)b[1], (const nreal*)b[2], (const nreal*)b[3],
-              (const nreal*)b[4], (nreal*)b[5], (nreal*)b[6], (nreal*)b[7], (nreal*)b[8],
-              (nreal*)b[9], (const uchar*)b[10], (nreal*)b[11], (const uint*)b[12],
-              (const nreal*)b[13], (const uint*)b[14], (const uint*)b[15], (const uint*)b[16],
-              (const uint*)b[17], (nreal*)b[18], (const uint*)b[19], (const nreal*)b[20],
-              (const nreal*)b[21], (const uint*)b[22], (nreal*)b[23], (nreal*)b[24],
-              (nreal*)b[25], (nreal*)b[26], (nreal*)b[27], (nreal*)b[28], (nreal*)b[29], p, g);
+            K((const nreal*)q[0], (const nreal*)q[1], (const nreal*)q[2], (const nreal*)q[3],
+              (const nreal*)q[4], (nreal*)q[5], (nreal*)q[6], (nreal*)q[7], (nreal*)q[8],
+              (nreal*)q[9], (const uchar*)q[10], (nreal*)q[11], (const uint*)q[12],
+              (const nreal*)q[13], (const uint*)q[14], (const uint*)q[15], (const uint*)q[16],
+              (const uint*)q[17], (nreal*)q[18], (const uint*)q[19], (const nreal*)q[20],
+              (const nreal*)q[21], (const uint*)q[22], (nreal*)q[23], (nreal*)q[24],
+              (nreal*)q[25], (nreal*)q[26], (nreal*)q[27], (nreal*)q[28], (nreal*)q[29], pr, g);
         }
     });
 }

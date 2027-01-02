@@ -15,6 +15,9 @@ CpuBackend     the same kernel source built as C++ (mf_shim.h + cpu_kernels_fv.c
                (mf_batch in mf_shim.h: FV1, FV2, fv2h, DG2 and ACC since Boann 17.1.5, NIT, the
                sub-grid FV and the two quadtree solvers since 18.0.1); DAMSAFETY_MF_TEAM=0 starts
                a team for every dispatch again, as before, which changes the time and nothing else.
+               Every driver gives a row of threads its own copy of the buffers' addresses and of
+               the parameters (MF_ROW_COPY in mf_shim.h, Boann 18.0.2), which the compiler can
+               keep in registers where it had to read the driver's own again after every store.
                Built with MinGW-w64 (Windows), depth to the 4/3 in the friction is worked out
                without that C library's slow powf wherever the float it returns is certain
                (MF_POW43 in mf_shim.h, Boann 17.1.6); DAMSAFETY_MF_POW43=0 calls powf every

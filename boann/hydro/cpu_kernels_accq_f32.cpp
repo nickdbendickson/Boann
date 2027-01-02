@@ -15,14 +15,15 @@ typedef void (*AqKernel)(const real*, const real*, const uchar*, real*, real*, r
 template <AqKernel K>
 static void aq_dispatch(void** b, const Params& p, uint w, uint hgt) {
     mf_rows(nullptr, w, hgt, [&](uint y, uint x0, uint x1) {
+        MF_ROW_COPY(q, pr, b, p, 30);    // this row's own copy of the addresses and the parameters
         for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
-            K((const real*)b[0], (const real*)b[1], (const uchar*)b[2], (real*)b[3], (real*)b[4],
-              (real*)b[5], (real*)b[6], (real*)b[7], (real*)b[8], (real*)b[9], (real*)b[10],
-              (real*)b[11], (real*)b[12], (real*)b[13], (const uint*)b[14], (const uint*)b[15],
-              (const uint*)b[16], (const real*)b[17], (real*)b[18], (uint*)b[19], (real*)b[20],
-              (real*)b[21], (const real*)b[22], (const uint*)b[23], (const uint*)b[24],
-              (const real*)b[25], (const real*)b[26], (const uint*)b[27], (const uint*)b[28], (uint*)b[29], p,
+            K((const real*)q[0], (const real*)q[1], (const uchar*)q[2], (real*)q[3], (real*)q[4],
+              (real*)q[5], (real*)q[6], (real*)q[7], (real*)q[8], (real*)q[9], (real*)q[10],
+              (real*)q[11], (real*)q[12], (real*)q[13], (const uint*)q[14], (const uint*)q[15],
+              (const uint*)q[16], (const real*)q[17], (real*)q[18], (uint*)q[19], (real*)q[20],
+              (real*)q[21], (const real*)q[22], (const uint*)q[23], (const uint*)q[24],
+              (const real*)q[25], (const real*)q[26], (const uint*)q[27], (const uint*)q[28], (uint*)q[29], pr,
               g);
         }
     });
