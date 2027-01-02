@@ -144,7 +144,7 @@ library only). The engine's own files do not change.
 | `<resroot>_extent.geojson` | Polygons of the peak depth by class (`extent_depths`, default 0.001 0.3 0.6 1 2 3 m). |
 | `<resroot>_arrival.geojson` | Polygons of arrival-time bands (`arrival_bands`, default 0.25 0.5 1 2 4 8 12 24 48 h). |
 | `<resroot>_results.nc` | Only when asked for (`nc`): the peak grids in one CF-1.8 NetCDF (classic, 64-bit offsets). |
-| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, water over 10 m deep on ACC or its quadtree, no coordinate system). |
+| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, water over 10 m deep on ACC or its quadtree, no coordinate system); NIT and sub-grid FV add their `notes`. |
 
 Case keys: `crs` (`EPSG:26914`, `26914`, `ESRI:102003`, WKT, or a path to a .prj; without it a `.prj` beside the
 DEM is used), `outputs` (`tif`, `csv`, `geojson`, `nc`, `all` or `none`; default
@@ -1969,7 +1969,25 @@ DEM cells.
   r 4, with the mass balance at 0 %. A grid of whole coarse cells is unchanged.
 - **Hidden barriers** (on; `nitcrests 0` turns it off): a road or levee crest a sub-cell path
   climbs over between two coarse cells is raised into the face sills when it stands 0.15 m or more
-  above the lowest path (`nitcrestheight`).
+  above the lowest path (`nitcrestheight`). From 18.0.0 a run with the scan on and `subgrid` over 1
+  says in its log and in `run.json`'s `notes` that the scan has two limits. Where either matters, check the map with
+  `subgrid 1`, which has neither.
+  - **A thin levee at a slant can leak.** The scan looks for a bank right across one coarse cell,
+    west-east or north-south. A bank at a slant often cuts only the corner of a cell, is not seen,
+    and lets the flood through. Checked with a 1 m pool behind a 2 m levee, in 11 directions: levees
+    that run north-south or west-east held at every width. At a slant all held from 5 pixels wide at
+    r 4 and 11 at r 8, about one and a half coarse cells. Thinner ones let up to 79 % of the pool
+    past in 5 min at r 4, and up to 87 % at r 2 where the levee was one pixel wide.
+  - **A tight bend can be dammed.** Where a channel winds inside a few coarse cells the raised face
+    can lie across it. A 6 m channel with a bend every 40 m, 16 m coarse cells (r 8): 34 % of the
+    inflow left the grid, 77 % at `subgrid 1`, 76 % at r 4.
+
+  The pass rule of `autocrest` was tried here and not taken. It holds the slanted levee, but it dams
+  two low lines that lie side by side in one coarse cell: with a road and its two ditches at r 4,
+  0 to 2 % of the inflow left the grid, 72 to 78 % at `subgrid 1` and 77 to 80 % with this scan.
+- **Gauges** (`gaugefile`) are in map coordinates, as on ACC and FV1, and one off the grid stops the
+  run. Until 18.0.0 NIT left the DEM's corner out of the sum, and on a DEM whose corner is not at
+  0, 0 the `.discharge` file read 0 all run.
 - **Channel sinuosity** (off; `nitsinuosity 1`): n x sinuosity^1.5 in channel cells. Off by default
   because on Lake Delhi it raised the surveyed marks by 0.45 ft (the fine pixels already hold the
   meander).

@@ -210,6 +210,14 @@ class Deck:
         self.rule = rule
         self.crests = _flag(par, "nitcrests", True)
         self.crest_height = float(par.get("nitcrestheight", 0.15))
+        if r > 1 and self.crests:
+            # always said: a check for banks that leak takes longer than the scan, and rough ground trips it
+            notes.append("hidden barriers (nitcrests): a levee or road thinner than about one and a "
+                         "half coarse cells ({:g} m) holds water back for certain only where it runs "
+                         "west-east or north-south. At a slant it can let the flood through with "
+                         "no other sign. The scan can also dam a channel that bends inside a few "
+                         "coarse cells. Where either matters, check the map with subgrid 1."
+                         .format(1.5 * r * self.dxf))
         self.sinuosity = _flag(par, "nitsinuosity", SINUOSITY_DEFAULT)
         self.coarse_out = _flag(par, "nitcoarse", False)
         # 10.5.0 face options from Segais's clean-room NIT (segais #24 / #25), off by default here:
@@ -816,13 +824,18 @@ class Model:
 
 def _gauge_cells(m, gauges):
     """Per gauge: (face array name, [flat face indices], sign) on the coarse grid (spec "Gauge
-    file"): ceil(length / dx) cells from the cell holding (x, y), x and y from the lower-left."""
+    file"): ceil(length / dx) cells from the cell holding (x, y), map coordinates as bc9.load_gauges
+    reads them."""
     out = []
+    d = m.d
     dxc = m.t.dx
     nyc, nxc = m.nyc, m.nxc
-    ytop = m.d.nyf * m.d.dxf
+    fgrid = bc9.Grid(d.nxf, d.nyf, d.dxf, d.xll, d.yll)
+    ytop = fgrid.ytop                    # the coarse grid starts there; its padding is south and east
     for x, y, dirn, length in gauges:
-        i = int(math.floor(x / dxc))
+        if not fgrid.inside(*fgrid.cell_of(x, y)):
+            raise EngineError("gauge ({}, {}) is off the grid".format(x, y))
+        i = int(math.floor((x - d.xll) / dxc))
         j = int(math.floor((ytop - y) / dxc))
         n = max(1, int(math.ceil(length / dxc - 1e-9)))
         faces = []

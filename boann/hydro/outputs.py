@@ -1513,6 +1513,8 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
             "is made in several passes and cannot go on from a restart file"]
     if left:
         run["warnings"] = list(run["warnings"]) + [left_over_warning(left)]
+    if stats.get("notes"):              # NIT, sub-grid FV: what the run ignored, and its limits
+        run["notes"] = list(stats["notes"])
     if stats.get("losses"):
         run["losses"] = dict(stats["losses"])
         for k in ("rain_gross_m3", "loss_m3", "runon_m3", "melt_m3", "runon_subgrid"):
