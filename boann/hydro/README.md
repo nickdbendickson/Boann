@@ -1756,9 +1756,27 @@ structurefile works.geojson
   a finite number (in a gate a `crest_z` of NaN counts as not given).
 - **Share.** A line drawn at an angle runs along more cell edges than its own length; each face's
   law is scaled by (line length) / (staircase length), and a gate by `width` / staircase length.
+- **Two structures on one cell face (18.0.0).** A face takes one. To put a gated opening or a low
+  spillway in a dam or levee, draw the crest as one line, with a vertex at each end of the opening, and the
+  gate or low weir from the one vertex to the other, in the same direction. Each line is snapped to the cells
+  from its own ends: without the two vertices an opening in a crest that is not along the grid can stand one
+  cell beside it, and the crest stands whole behind it and holds the water. The run stops when that is so for
+  every face of a gate drawn on the line (within half a cell of it), and warns when it is so for some, or for
+  a low weir, or for a gate up to one cell off (`structure_warnings`). It does not look at a gate on a line of
+  the `breaklinefile`: give that line the two vertices too. A gate keeps its faces in any order. Of two weirs or roads the later in the file has the face, so put the low one after
+  the long one; the run warns and says which has it, also where two lines only cross. A structure left with
+  no face by a gate, or by a line over 0.3 m higher, stops the run, and so do two gates on one face: use
+  finer cells, or one gate with the `width` of both. Two roads of about one height on the same coarse faces
+  only warn: the later one acts for both. Before 18.0.0 the later in the file took the face
+  from a gate too, and nothing said so. The `faces` in the run stats are those a structure really has.
 - **Output.** `<resroot>.structure`: each structure's signed Q at every mass row, and for a road
   that names a culvert, a `<name>_crossing_Q` column (culvert + overtopping); run stats
-  `structures`. Pumps are in `<resroot>.culvert` with `pump: true`.
+  `structures`. Pumps are in `<resroot>.culvert` with `pump: true`. Q is the net flow across the line,
+  positive to the east or south, whichever the line faces more (east when even); round a closed ring,
+  to the left of the way it is drawn. Before 18.0.0 the flow of a line from north-west to south-east, or
+  of one that turns back, was too small, down to 0. The crossing's Q is positive the way the culvert
+  runs, from its upstream to its downstream end; before 18.0.0 a road's flow to the west or north was
+  taken from the culvert's in place of added to it.
 - **Checks** on 2 m channels: weir free and drowned (q 0.5-2 m2/s) ACC and NIT within 1 % of the
   law, FV1 within 1.5 %; submerged gates within 0.5 %; closed gate passes nothing; pump stops at
   its off level, mass exact. A road + culvert crossing reports the culvert and overtopping flow

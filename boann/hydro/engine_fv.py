@@ -881,7 +881,8 @@ def _run(d, bk, progress, cancel, say, limiter=False):
     if eng.bridges:
         stats["bridges"] = brg.summary(eng.bridges, eng.d.bridge_settings, say)
     if struct_on:
-        stc.write_series(root, eng.structures, struct_rows, [lk.c.name for lk in eng.culverts])
+        stc.write_series(root, eng.structures, struct_rows, [lk.c.name for lk in eng.culverts],
+                         eng.culverts)
         peaks = [max([abs(r[1][k]) for r in struct_rows] or [0.0])
                  for k in range(len(eng.structures.rows))]
         stats["structures"] = stc.summary(eng.structures, peaks, say)

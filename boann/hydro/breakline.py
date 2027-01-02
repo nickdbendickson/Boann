@@ -379,12 +379,8 @@ def densify(xy, spacing):
     return np.column_stack([np.interp(ss, s, xy[:, 0]), np.interp(ss, s, xy[:, 1])]), ss, s
 
 
-def snap(xy, nx, ny, dx, xll, ytop, past=0):
-    """The polyline snapped to cell edges: a staircase of unit edges from corner to corner.
-    Returns [(axis, r, c, x_mid, y_mid)]: axis 0 = the x face west of cell (r, c) (a vertical
-    edge), axis 1 = the y face north of cell (r, c) (a horizontal edge); edges on the grid's
-    border are left out (they are domain edges, not faces between cells). With past > 0 the edges
-    on the border and up to `past` cells off the grid are kept too (_edge_lows)."""
+def corner_path(xy, nx, ny, dx, xll, ytop):
+    """The cell corners (i, j) the polyline is snapped to, in order along it (snap)."""
     corners = []
     for x, y in xy:
         corners.append((int(round((x - xll) / dx)), int(round((ytop - y) / dx))))
@@ -416,6 +412,16 @@ def snap(xy, nx, ny, dx, xll, ytop, past=0):
                 path.pop()
             else:
                 path.append((i, j))
+    return path
+
+
+def snap(xy, nx, ny, dx, xll, ytop, past=0):
+    """The polyline snapped to cell edges: a staircase of unit edges from corner to corner.
+    Returns [(axis, r, c, x_mid, y_mid)]: axis 0 = the x face west of cell (r, c) (a vertical
+    edge), axis 1 = the y face north of cell (r, c) (a horizontal edge); edges on the grid's
+    border are left out (they are domain edges, not faces between cells). With past > 0 the edges
+    on the border and up to `past` cells off the grid are kept too (_edge_lows)."""
+    path = corner_path(xy, nx, ny, dx, xll, ytop)
     edges = []
     for (i0, j0), (i1, j1) in zip(path[:-1], path[1:]):
         if i0 == i1:                                      # vertical edge: x face on column line i0
