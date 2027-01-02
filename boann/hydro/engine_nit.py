@@ -545,6 +545,12 @@ class Model:
                 raise EngineError("cannot read the bridge file: {}".format(e))
             if self.bridges:
                 bblock, bbits = br.kernel_pack(self.bridges, self.bridge_settings)
+            if self.bridges and self.structures is not None:       # NIT's only crests from a line
+                try:
+                    self.structures.warnings += bl_mod.at_bridges({}, self.bridges, cgrid, d.par,
+                                                                  placed=self.structures)
+                except bl_mod.BreaklineError as e:
+                    raise EngineError(str(e))
         # weir / road / gate faces: their block after the bridges' in ser_v; a gate's opening is
         # one more series (a height, never scaled as the point inflows are)
         sblock, sbits = np.zeros(0), []

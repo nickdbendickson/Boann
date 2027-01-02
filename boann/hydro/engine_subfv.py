@@ -62,7 +62,7 @@ _f, _setf = mfe._f, mfe._setf
 class Deck(mfe.Deck):
     """An ordinary Runner deck, plus the sub-grid coarsening factor r (deck keyword 'subgrid')."""
 
-    AUTOCREST = False        # the engine puts them on the coarse faces, not on the deck's own grid
+    AUTOCREST = False        # the engine puts them on the coarse faces, and checks the bridges there
 
     def __init__(self, par_path):
         super().__init__(par_path)
@@ -140,11 +140,17 @@ class Engine:
             try:
                 self.crest = atc.load(d.par, d.wd, self.cgrid, t.zbed, self.crest,
                                       base=(zfx.min(axis=2), zfy.min(axis=2)),
-                                      notes=d.breakline_warnings, bridges=self.bridges)
+                                      notes=d.breakline_warnings, own=(d.grid, d.z))
             except brk.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:
                 raise EngineError("cannot read the autocrest DEM: {}".format(e))
+        if self.bridges:                    # with every crest in, whoever put it there
+            try:
+                d.breakline_warnings += brk.at_bridges(self.crest, self.bridges, self.cgrid, d.par,
+                                                       placed=self.structures)
+            except brk.BreaklineError as e:
+                raise EngineError(str(e))
         if lean:
             d.z = None                                # dem_fine holds the ground from here
         if self.crest:

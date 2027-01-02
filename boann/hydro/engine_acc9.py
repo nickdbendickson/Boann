@@ -307,7 +307,7 @@ class Deck:
         if atc.asked(par):                  # automatic crests (autocrest.py), off unless asked for
             try:
                 self.crest = atc.load(par, self.wd, self.grid, self.z, self.crest,
-                                      notes=self.breakline_warnings, bridges=self.bridges)
+                                      notes=self.breakline_warnings)
             except bl.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:
@@ -335,6 +335,12 @@ class Deck:
             try:
                 stc.crossings(self.structures, [lk.c.name for lk in self.culverts])
             except stc.StructureError as e:
+                raise EngineError(str(e))
+        if self.bridges:                    # with every crest in, whoever put it there
+            try:
+                self.breakline_warnings += bl.at_bridges(self.crest, self.bridges, self.grid, par,
+                                                         self.breach, self.structures)
+            except bl.BreaklineError as e:
                 raise EngineError(str(e))
 
     def snapshot_times(self):

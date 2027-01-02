@@ -1176,7 +1176,7 @@ cross the bridge's upstream deck edge, between the abutments, take extra rules (
   lower of the highest beds within 3 cells of each end). **No low_chord: deck top - 1.0 m,
   marked ASSUMED in the log and in stats["bridges"]** (an engineer's default). The piers' share
   is their total width over the opening the line crosses on the grid. An empty file changes
-  nothing.
+  nothing. A crest across the opening shuts the bridge: see "With a bridge" under Breaklines.
 - **Kernel.** Bridge faces carry bit 8 (x face east) / 16 (y face south) of `ok` on the cell west
   / north of them; their entries (12 reals, sorted by face key) follow the culvert block in
   `ser_ab` at `Params.bbase`, found by binary search. Decks without a bridge file run the same
@@ -1479,19 +1479,20 @@ one holds.
   berm at its full height.
 - **Gaps stay open.** A low spot in the fill sets the pass, so a creek or a gap in the fill passes
   water as before. Steps go to the four neighbours, so a fill one fine cell wide at a slant holds.
+- **Cells with no height (NoData) in that DEM** take the ground of the deck's own DEM (18.0.0), for
+  lidar often has none on water. Until then they were read as a wall, so a creek shown as a void was
+  dammed by the fill it runs through, with no warning. The other side of it: a void right across a
+  fill that has no opening lets water through there. The run's breakline warnings give the number of
+  faces left open, or with a lower crest, for this reason and the place of the first. Fill the void
+  in that DEM, or draw a breakline over it, where the fill is whole. Where the deck's own DEM has no
+  ground either, no water goes, and the void is a wall as before. A model cell with no height at all
+  in that DEM gets no crest, as before.
 - **Culverts.** Bare ground shows a road over a culvert, or a bridge's approach fill, as a dam.
   Give the culverts (`culvertfile`), or cut the openings in the DEM named here; otherwise the crest
   shuts them.
 - **Bridges** (`bridgefile`). A bridge's opening must be cut out of the DEM named here too, down
-  to the ground under the deck: the solvers take a crest on a bridge's face for the opening's bed,
-  and a crest on the face beside it walls the bridge off. Until 17.1.7 a deck left in that DEM shut
-  the bridge on every solver with no warning: of 2.5 m of water behind a 4 m fill, none passed a
-  32 m bridge. Now the run **stops** when an automatic crest stands at or over the low chord on
-  every face of a bridge, and **warns** (the run's breakline warnings) when two faces in three or
-  more have a crest over the middle of the opening on them or on the next face along the flow.
-  The warning may also name levees or a sill that are really there; look at the fine DEM at that
-  bridge. A deck that crosses less of the opening, or a bridge drawn more than a cell from its
-  deck, gets neither.
+  to the ground under the deck. Until 17.1.7 a deck left in that DEM shut the bridge on every solver
+  with no warning. Now the run stops or warns: see "With a bridge" under Breaklines.
 - **Sub-grid FV keeps one level a cell.** The crest stands on a face, so the cell a fill cuts
   still has the same water on both sides of it, and the map can show a strip up to a cell wide
   behind a fill that held. Cells near the fill's own width hold best: of a 1.2 m pool behind a
@@ -1529,8 +1530,8 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   property, or the `breaklinedem`: points every quarter cell along the line each take the highest
   ground across a `breakline_width` transect (a line drawn a few metres off the crest still finds
   the top), and a face takes the LOWEST of its points, so a gap in the fill wider than the point
-  spacing (a bridge opening, a low spot) stays open. Where two lines share a face the higher crest
-  wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
+  spacing (a bridge opening, a low spot) stays open if that DEM shows it. Where two lines share a
+  face the higher crest wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
   past the grid's edge or along its border: its crest out there does not touch the faces on the
   grid. A line that comes back along itself after a ring, or whose end laps its start, has the crest
   read there on both passes. Where the `breaklinedem` has no height (NoData) the crest read before the
@@ -1586,6 +1587,25 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   `structurefile`. Faces of a weir, road or gate (`structurefile`) are never cut, and `run.json` warns when they stand in the notch. The run record's `breaklines.breach` holds the
   number of faces cut and the lowest crest. Before, the bed fell and the crest stayed, so the breach
   stayed shut (tests/test_boann_breach_breakline.py).
+- **With a bridge** (`bridgefile`; 18.0.0, automatic crests alone since 17.1.7). The solvers take a
+  crest on a bridge's face for the opening's bed, and a crest beside it walls the bridge off. So a
+  road line drawn right across a bridge at deck level shuts it: of 2.5 m of water behind a 4 m fill,
+  none passed a 32 m bridge in 4 minutes, where 4,427 m3 (ACC) and 3,641 m3 (FV1) pass without the
+  line. Every crest counts: a drawn line, one read from the `breaklinedem`, an automatic crest, a
+  weir, road or gate of the `structurefile` (the only one of them that NIT runs).
+    - The run **stops** when crests stand at or over the low chord on every face of a bridge (after
+      the breach has cut them, if there is one). Break the line at the bridge, from abutment to
+      abutment, or cut the opening out of the DEM the crest comes from. If the opening is meant to
+      be shut, so that water only goes over the road, take the bridge out of the `bridgefile`.
+    - It **warns** (the breakline warnings; on NIT the structure warnings) when two faces in three or
+      more have a crest over the middle of the opening on them, or up to a cell and 10 m up- or
+      downstream. That may be the road, or a sill or levees that are really there: look at that
+      bridge.
+    - A line that ends at the abutments and a sill in the lower half of the opening run as before.
+      A line takes whole cell faces, so at a bridge about a cell long one that ends at the abutments
+      can still take the bridge's only face: end it half a cell short of each abutment there.
+      A bridge two or three cells long with levees along the flow at both ends may be warned of. A
+      road farther from the bridge's line, or one across less of the opening, gets neither.
 - **Other engines.** NIT stops with a message on a breakline deck.
 - **Units** (Boann 14.1.0, the DEM unit contract). The deck's `z_units` / `xy_units` cover the
   breaklines. Crest heights (vertex z, `crest_z`, the `breaklinedem`) are metres on the DEM's

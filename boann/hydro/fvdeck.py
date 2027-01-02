@@ -63,7 +63,8 @@ def _setf(st, k, v):
 class Deck:
     """The inputs of one .par file."""
 
-    AUTOCREST = True         # automatic crests (autocrest.py) go on the deck's own grid
+    AUTOCREST = True         # automatic crests (autocrest.py) go on the deck's own grid, where the
+    #                          bridges are then checked for crests (breakline.at_bridges)
 
     def __init__(self, par_path):
         wd = os.path.dirname(os.path.abspath(par_path))
@@ -223,7 +224,7 @@ class Deck:
         if self.AUTOCREST and atc.asked(par):
             try:
                 self.crest = atc.load(par, wd, grid, self.z, self.crest,
-                                      notes=self.breakline_warnings, bridges=self.bridges)
+                                      notes=self.breakline_warnings)
             except brk.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:
@@ -253,6 +254,12 @@ class Deck:
                 raise EngineError(str(e))
             except OSError as e:
                 raise EngineError("cannot read the structure file: {}".format(e))
+        if self.AUTOCREST and self.bridges:     # with every crest in, whoever put it there
+            try:
+                self.breakline_warnings += brk.at_bridges(self.crest, self.bridges, grid, par,
+                                                          self.breach, self.structures)
+            except brk.BreaklineError as e:
+                raise EngineError(str(e))
 
     @staticmethod
     def _event_interval(key, v):
