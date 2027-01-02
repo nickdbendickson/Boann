@@ -9,6 +9,7 @@ end is off the grid. The Runner's names are Boann's objects (one copy)."""
 # Not ported (checks the Runner's core/crestburn.py and culvert_guess.py are Boann's objects):
 #   boann_prep_runner_uses_boanns_one_copy
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -449,13 +450,111 @@ def test_boann_prep_guess_crossings_bbox_skip_finds_the_same_rows():
     roads = [rng.uniform(0, 1000, (5, 2)).tolist() for _ in range(20)]
     chans = [rng.uniform(0, 1000, (6, 2)).tolist() for _ in range(20)]
     rows = X.guess_crossings(roads, chans)
-    # the same pairs as a scan with no bounding-box skip
+    # the same pairs as a scan with no bounding-box skip, before any further crossing of a pair
     want = []
     for ri, rd in enumerate(roads):
         for ci, ch in enumerate(chans):
             if X.first_cross(rd, ch):
                 want.append("guess: road {} crosses channel {}".format(ri + 1, ci + 1))
-    assert [r["name"] for r in rows] == want and len(want) > 10
+    assert [r["name"] for r in rows[:len(want)]] == want and len(want) > 10
+    assert all("(crossing " in r["name"] for r in rows[len(want):])
+
+
+def test_boann_prep_every_crossing_of_a_channel_gets_a_guess_and_a_roadside_ditch_does_not():
+    """A road that crossed one stream twice got a culvert at the first crossing only."""
+    from boann.grid import crossings as X
+
+    def at(road, chan):
+        rows = X.guess_crossings([road], [chan])
+        assert len({r["name"] for r in rows}) == len(rows), rows
+        return [(round(r["xy"][0]), round(r["xy"][1])) for r in rows]
+    road = [(0.0, 0.0), (1000.0, 0.0)]
+    twice = [(200.0, -100.0), (200.0, 100.0), (600.0, 100.0), (600.0, -100.0)]
+    rows = X.guess_crossings([road], [twice, [(210.0, -50.0), (210.0, 50.0)]])
+    # the first crossings first, as before, so merge_close keeps the ones it kept
+    assert [r["name"][7:] for r in rows] == [
+        "road 1 crosses channel 1", "road 1 crosses channel 2",
+        "road 1 crosses channel 1 (crossing 2)"], rows
+    assert rows[0]["xy"] == (200.0, 0.0) and rows[0]["line"] == [(200.0, -6.0), (200.0, 6.0)]
+    assert math.dist(rows[2]["xy"], (600.0, 0.0)) < 1e-3
+    both = [(200, 0), (600, 0)]
+    # corners of either line exactly on the other; a second end close to the road
+    assert at([(0.0, 0.0), (200.0, 0.0), (600.0, 0.0), (1000.0, 0.0)], twice) == both
+    assert at(road, twice[:1] + [(200.0, 0.0)] + twice[1:3] + [(600.0, 0.0), (600.0, -5.0)]) == both
+    # down to the road, along it and off on the other side: one more; back on its own side, or a
+    # touch: none
+    along = twice[:3] + [(600.0, 0.0), (800.0, 0.0)]
+    assert len(at(road, along + [(800.0, -100.0)])) == 2
+    assert at(road, along + [(800.0, 100.0)]) == at(road, twice[:3] + [(700.0, 0.0),
+                                                                       (800.0, 100.0)]) == both[:1]
+    # the road may be the one that bends, at any vertex spacing of the channel
+    assert at([(0.0, -50.0), (100.0, 50.0), (300.0, 50.0), (400.0, -50.0)],
+              [(-500.0, 0.0), (900.0, 0.0)]) == [(50, 0), (350, 0)]
+    # a line traced on 30 m cells along the roadside ditch, over the road and back every 4 cells;
+    # then it leaves through the road and comes back 240 m on
+    road = [(0.0, 0.0), (3000.0, 0.0)]
+    ditch = [(15.0 + 30.0 * (k - k // 5), 15.0 - 30.0 * (k // 5 % 2)) for k in range(80)]
+    assert len(list(X._hits(road, ditch))) == 15 and len(at(road, ditch)) == 1
+    x, y = ditch[-1]
+    assert y == -15.0
+    off = [(x, y - 30.0 * k) for k in range(1, 9)]
+    off += [(x + 30.0 * k, y - 240.0) for k in range(1, 9)]
+    off += [(x + 240.0, y - 240.0 + 30.0 * k) for k in range(1, 17)]
+    assert len(at(road, ditch + off)) == 2
+    # a straight canal with even points is not a trace
+    bent = [(0.0, -150.0), (300.0, 150.0), (900.0, 150.0), (1200.0, -150.0)]
+    assert at(bent, [(-200.0 + 100.0 * k, 0.0) for k in range(18)]) == [(150, 0), (1050, 0)]
+
+
+def _beside(cells, off=-15.0):
+    """A line traced on 10 m cells: through the road y = 0, beside it for so many cells, back."""
+    up = [(205.0, 45.0 - 10.0 * k) for k in range(int((45.0 - off) / 10.0) + 1)]
+    return up + [(205.0 + 10.0 * k, off) for k in range(1, cells + 1)] + [
+        (205.0 + 10.0 * cells, y) for _x, y in up[-2::-1]]
+
+
+def test_boann_prep_a_stream_that_stays_beside_the_road_gets_its_second_guess_under_the_road():
+    """Two cells from the road at most, a stream crossed back 1.5 km on with no guess. A further
+    guess at a cell step that ran along a slanted road had its barrel on the road, not under it."""
+    from boann.grid import crossings as X
+    rows = X.guess_crossings([[(0.0, 0.0), (3000.0, 0.0)]], [_beside(150)])
+    assert [r["xy"][0] for r in rows] == [205.0, 1705.0001], rows
+    assert len(X.guess_crossings([[(0.0, 0.0), (3000.0, 0.0)]], [_beside(10)])) == 1
+    # over the road y = x / 10 going up at x = 205, back down through it on a step along x
+    road = [(0.0, 0.0), (600.0, 60.0), (3000.0, 300.0)]
+    chan = [(205.0, -95.0 + 10.0 * k) for k in range(21)]
+    chan += [(205.0 + 10.0 * k, 105.0) for k in range(1, 101)]
+    chan += [(1205.0, 105.0 - 10.0 * k) for k in range(1, 11)]
+    for line, down in ((chan, -1.0), (chan[::-1], 1.0)):
+        row = X.guess_crossings([road], [line])[1]
+        a, b = X.burn_line(row)
+        assert math.dist(row["xy"], (1050.0, 105.0)) < 0.01, row
+        assert min(X.dist_to_line(*p, road) for p in (a, b)) > 5.9, (a, b)
+        assert (b[1] - a[1]) * down > 11.0, (a, b)               # upstream end first
+
+
+def test_boann_prep_culverts_warns_of_the_places_it_gives_no_guess():
+    """A road and a channel that met again with no guess: nothing said so, and the road is a dam
+    there if it is a crossing."""
+    from boann.grid import prep
+    d = tempfile.mkdtemp()
+    real = prep._read_dem, prep._lines, prep._heights
+    try:
+        prep._read_dem = lambda path: (np.zeros((30, 300)), 0.0, 150.0, 10.0, "")
+        prep._heights = lambda *a, **k: (1.0, "", "")
+        for cells, want in ((10, "1 more places"), (150, None)):
+            prep._lines = lambda paths, c=cells: ([[(0.0, 0.0), (3000.0, 0.0)]]
+                                                  if paths == ["r"] else [_beside(c)])
+            rc, err, said = _prep_rc(["culverts", "dem.tif", os.path.join(d, "o.geojson"),
+                                      "--roads", "r", "--channels", "c"])
+            warned = [s for s in said if s.startswith("WARNING")]
+            assert (rc, err) == (0, "") and len(warned) == (want is not None), (rc, err, said)
+            if want:
+                assert want in warned[0] and "road 1 crosses channel 1: 1, the first at 305, 0" \
+                    in warned[0], warned
+    finally:
+        prep._read_dem, prep._lines, prep._heights = real
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def test_boann_prep_culverts_on_a_us_foot_dem_and_in_metres():

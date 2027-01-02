@@ -30,6 +30,9 @@ import numpy as np
 GUESS_SPAN_M = 1.2             # a guess is one box this wide ...
 GUESS_RISE_M = 0.9             # ... and this high, until an engineer sizes it
 GUESS_LENGTH_M = 12.0          # the short line across the road a guess starts as
+SIDE_CELLS = 2.0               # a traced channel further than this has left the road ...
+STAY_CELLS = 20                # ... or one beside it for this long, mostly more than
+STAY_OFF = 0.9                 # this many cells off it
 BURN_MARGIN_M = 10.0           # added on each side of the barrel for the side slopes
 MATCH_M = 75.0                 # a guess this near a known culvert is the same crossing
 INVERT_RADIUS_M = 5.0          # inverts: lowest ground within this (or the opening) of an end
@@ -57,14 +60,20 @@ def _cross(a, b, c, d):
     return None
 
 
-def first_cross(line_a, line_b, with_seg=False):
-    """The first crossing of polyline a (in a's order) with polyline b; with_seg also returns
-    the segment of b it crosses."""
+def _hits(line_a, line_b):
+    """Every crossing of polylines a and b in a's order: (point, segment of a, segment of b)."""
     for i in range(len(line_a) - 1):
         for j in range(len(line_b) - 1):
             hit = _cross(line_a[i], line_a[i + 1], line_b[j], line_b[j + 1])
             if hit:
-                return (hit, (line_b[j], line_b[j + 1])) if with_seg else hit
+                yield hit, i, j
+
+
+def first_cross(line_a, line_b, with_seg=False):
+    """The first crossing of polyline a (in a's order) with polyline b; with_seg also returns
+    the segment of b it crosses."""
+    for hit, _i, j in _hits(line_a, line_b):
+        return (hit, (line_b[j], line_b[j + 1])) if with_seg else hit
     return (None, None) if with_seg else None
 
 
@@ -103,15 +112,83 @@ def _bbox(line):
 
 
 # --------------------------------------------------------------------------- finder --
-def guess_crossings(roads, channels, length_m=GUESS_LENGTH_M):
+def _later_crossings(road, chan, first, length_m):
+    """The crossings after `first` (the pair's first of _hits), down the channel: (point, the
+    road's segment, the channel's segment), one for each time the channel really changes side.
+
+    Between two of them it must go further from the road than a guess is long and, when it was
+    traced from a DEM, further than SIDE_CELLS cells or stay beside it for STAY_CELLS cells: a
+    traced roadside ditch weaves over the road line every few cells and never leaves it."""
+    chan = [(float(p[0]), float(p[1])) for p in chan]
+    # a trace goes from cell centre to cell centre: every step along x or y is one cell, and it
+    # turns (a straight canal with even points does not)
+    steps = np.diff(chan, axis=0)
+    size = np.abs(steps).ravel()
+    size = size[size > 0.01 * size.max()]
+    cell = (size.max() if len(chan) > 8 and size.max() < 1.01 * size.min() and
+            np.ptp(steps, axis=0).max() > 0.01 * size.max() else 0.0)
+    apart = max(length_m, SIDE_CELLS * cell)
+
+    def along(h):
+        return h[2], math.dist(chan[h[2]], h[0])
+
+    def leaves(a, b):
+        """Whether the channel leaves the road between hits a and b (None: its own end)."""
+        pts = ([a[0]] if a else []) + chan[a[2] + 1 if a else 0:b[2] + 1 if b else None] + \
+            ([b[0]] if b else [])
+        pts += [mid(p) for p in zip(pts[:-1], pts[1:])]     # it may be the road that bends away
+        # an end of the channel counts however near it is, unless it is on the road
+        far, d = apart if a and b else 0.01, []
+        for x, y in pts:
+            d.append(dist_to_line(x, y, road))
+            if d[-1] > far:
+                return True
+        return cell > 0.0 and len(d) > 2 * STAY_CELLS and \
+            sorted(d)[len(d) // 2] > max(length_m / 2.0, STAY_OFF * cell)
+
+    def square(h):
+        """Sine of the angle from the road to the channel at hit h."""
+        (ax, ay), (bx, by) = unit(*road[h[1]:h[1] + 2]), unit(*chan[h[2]:h[2] + 2])
+        return ax * by - ay * bx
+
+    # moved by a hair, the channel has no corner or stretch exactly on the road: every hit is
+    # then a change of side, and a mere touch is none or two
+    chan = [(x + 1e-4, y + 0.618e-4) for x, y in chan]
+    hits = [None] + sorted(_hits(road, chan), key=along) + [None]
+    out, last = [], None
+    for k in range(1, len(hits)):
+        if not leaves(hits[k - 1], hits[k]):
+            continue
+        group = hits[last:k] if last else []
+        last = k
+        if len(group) % 2 and all(leaves(*sorted((first, h), key=along))
+                                  for h in (group[0], group[-1])):
+            # the barrel follows the channel's segment: take the one most square to the road, of
+            # those that go to the side the channel ends up on
+            h = max(group[::2], key=lambda h: abs(square(h)))
+            seg, rseg = chan[h[2]:h[2] + 2], road[h[1]:h[1] + 2]
+            if abs(square(h)) < 0.5:        # a cell step along a slanted road never gets under it
+                ux, uy = unit(*rseg)
+                s = math.copysign(1.0, square(h))
+                seg = [(0.0, 0.0), (-uy * s, ux * s)]
+            out.append((h[0], rseg, seg))
+    return out
+
+
+def guess_crossings(roads, channels, length_m=GUESS_LENGTH_M, met=None):
     """A road crossing a channel or a mapped depression is a guess, not a survey: one row per
-    (road, channel) pair that cross, at their first crossing along the road.
+    (road, channel) pair that cross, at their first crossing along the road, then one named
+    "... (crossing 2)" and so on for each further time the channel changes side of the road.
 
     roads and channels are lists of polylines, each a list of (x, y). Each row: name, kind,
     shape, barrels, width_m, height_m, source "guess", surveyed False, line (a length_m line
-    across the road's chord through the crossing), note, xy (the crossing) and chan_dir (the
-    crossed channel segment's direction)."""
-    out = []
+    through the crossing, across the road's chord; across the road's own segment for a further
+    one), note, xy (the crossing) and chan_dir (the crossed channel segment's direction; square
+    to the road for a further one that meets it at under 30 degrees).
+
+    met, a list, gets every place after the first where a pair meets, with a guess or not (name,
+    xy, and line, the place alone): merge_close(rows + met) then also keeps those with none."""
+    out, later = [], []
     cboxes = [(_bbox(c) if len(c) >= 2 else None) for c in (channels or [])]
     for ri, road in enumerate(roads or []):
         if len(road) < 2:
@@ -123,30 +200,38 @@ def guess_crossings(roads, channels, length_m=GUESS_LENGTH_M):
             cx0, cy0, cx1, cy1 = cboxes[ci]
             if cx0 > rx1 or cx1 < rx0 or cy0 > ry1 or cy1 < ry0:
                 continue                         # cannot cross; same rows, found faster
-            hit, seg = first_cross(road, chan, with_seg=True)
-            if not hit:
+            hits = list(_hits(road, chan))
+            if not hits:
                 continue
-            # a short line across the road, so the barrel has two ends
-            ax, ay = road[0]
-            bx, by = road[-1]
-            dx, dy = bx - ax, by - ay
-            n = (dx * dx + dy * dy) ** 0.5 or 1.0
-            px, py = -dy / n * (length_m / 2.0), dx / n * (length_m / 2.0)
-            out.append({
-                "name": "guess: road {} crosses channel {}".format(ri + 1, ci + 1),
-                "kind": "culvert",
-                "shape": "box",
-                "barrels": 1,
-                "width_m": GUESS_SPAN_M,
-                "height_m": GUESS_RISE_M,
-                "source": "guess",
-                "surveyed": False,
-                "line": [(hit[0] - px, hit[1] - py), (hit[0] + px, hit[1] + py)],
-                "note": "not surveyed; a road crossing a depression or channel",
-                "xy": (hit[0], hit[1]),
-                "chan_dir": unit(seg[0], seg[1]),
-            })
-    return out
+            hit, _i, j = hits[0]
+            name = "guess: road {} crosses channel {}".format(ri + 1, ci + 1)
+            found = [(out, name, hit, chan[j:j + 2], (road[0], road[-1]))]
+            if len(hits) > 1:
+                for k, (at, rseg, seg) in enumerate(
+                        _later_crossings(road, chan, hits[0], length_m), 2):
+                    found.append((later, "{} (crossing {})".format(name, k), at, seg, rseg))
+                if met is not None:
+                    met += [{"name": name[7:], "xy": h[0], "line": [h[0]]} for h in hits[1:]]
+            for rows, name, hit, seg, ((ax, ay), (bx, by)) in found:
+                # a short line across the road, so the barrel has two ends
+                dx, dy = bx - ax, by - ay
+                n = (dx * dx + dy * dy) ** 0.5 or 1.0
+                px, py = -dy / n * (length_m / 2.0), dx / n * (length_m / 2.0)
+                rows.append({
+                    "name": name,
+                    "kind": "culvert",
+                    "shape": "box",
+                    "barrels": 1,
+                    "width_m": GUESS_SPAN_M,
+                    "height_m": GUESS_RISE_M,
+                    "source": "guess",
+                    "surveyed": False,
+                    "line": [(hit[0] - px, hit[1] - py), (hit[0] + px, hit[1] + py)],
+                    "note": "not surveyed; a road crossing a depression or channel",
+                    "xy": (hit[0], hit[1]),
+                    "chan_dir": unit(seg[0], seg[1]),
+                })
+    return out + later          # last, so that merge_close still keeps every first crossing
 
 
 def burn_line(g, margin_m=BURN_MARGIN_M, crs_unit_m=1.0):

@@ -1105,8 +1105,15 @@ stay in metres.
   road / drainage crossing becomes a GUESSED culvert, named "guess: ...", `surveyed` false,
   one 1.2 x 0.9 m (3.9 x 3.0 ft) box along the channel, inverts the lowest ground within
   5 m (16 ft, or the
-  opening) of each end. Without `--channels`, the drainage lines are the D4 lines draining
-  at least A square miles (km2 with `--units si`; `grid/flow.py`); crossings closer than
+  opening) of each end. A road that crosses the same channel again gets a guess there too, named
+  "... (crossing 2)" and so on (18.0.0; before, only the first crossing got one). It counts when the
+  channel has gone more than 12 m (39 ft) from the road in between; a line traced from a DEM must go
+  more than two cells from it, or stay about a cell or more off it for 20 cells. So a ditch that
+  runs beside the road does not get a string of culverts. The command warns of the other places
+  where the two meet, with the first place of each pair: look at them, and add a culvert by hand
+  where there is one.
+  Without `--channels`, the drainage lines are the D4 lines draining at least A square miles (km2 with
+  `--units si`; `grid/flow.py`); crossings closer than
   three cells (or 12 m / 39 ft) are one. A guess within 75 m (246 ft) of a `--known` culvert is dropped and the known ones are written first.
   The output is the ONE shared culvert file (GeoJSON LineStrings, upstream end first,
   properties name, shape, span, rise, barrels, n, invert_up, invert_dn, length (in feet or
