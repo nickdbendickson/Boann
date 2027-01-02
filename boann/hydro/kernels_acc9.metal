@@ -296,7 +296,7 @@ inline real a9_face(real etaL, real etaR, real zf, real q, real qa, real qb, rea
 //     discharge or turns one round.
 // Block of A9_BBLK reals per bridge face at ser_ab[p.bbase], sorted by key = 2 f + axis stored
 // as hi, lo (base 4096): low chord, deck top, beta, pier Cd, Cd free, Cd submerged, weir C, M,
-// rules, bridge index.
+// rules, face share.
 #define A9_BBLK 12u
 #define A9_BSWITCH RL(0.05)   // bridge.SWITCH_BAND
 
@@ -498,9 +498,10 @@ inline real a9_bridge(device const real* ser_ab, uint eo, real etaL, real etaR, 
     if (e[10] > RL(1.5) && etaL != etaR) {
         const real eu = a9_max(etaL, etaR), ed = a9_min(etaL, etaR);
         const real sg = etaL > etaR ? RL(1.0) : RL(-1.0);
-        // upstream energy level: + the approach velocity head (the face's discharge over the
-        // upstream depth, toward the bridge only, at most critical: h / 2)
-        const real hu = eu - (etaL > etaR ? zL : zR), qa = q * sg;
+        // upstream energy level: + the approach velocity head (the discharge across the deck
+        // line, the face's over its share e[11], over the upstream depth, toward the bridge only,
+        // at most critical: h / 2)
+        const real hu = eu - (etaL > etaR ? zL : zR), qa = q * sg / e[11];
         real E = eu;
         if (qa > RL(0.0) && hu > p.h_dry) {
             E = eu + a9_min(qa * qa / (RL(2.0) * p.g * hu * hu), RL(0.5) * hu);

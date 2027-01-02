@@ -438,7 +438,7 @@ class Engine:
         self.series = series
         self.n_src = len(s_cell)
         self.rain = rain
-        bblock, bbits = (br.kernel_pack(d.bridges, d.bridge_settings) if d.bridges
+        bblock, bbits = (br.kernel_pack(d.bridges, d.bridge_settings, fric2d=d.fric2d) if d.bridges
                          else (np.zeros(0), []))
         if d.structures is not None and d.structures.faces:
             # weir / road / gate faces join the crest block (structure.py); a gate's opening is

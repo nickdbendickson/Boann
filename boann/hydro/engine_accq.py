@@ -169,12 +169,12 @@ class QtPoolLog:
     write = bc9.PoolLog.write
 
 
-def _bridge_block(d, m, zshift=0.0):
+def _bridge_block(d, m, zshift=0.0, fric2d=False):
     """(block, [(leaf, bit)]) of bridge.kernel_pack with each face's key on the quadtree face
     between its two (fine) cells (also the quadtree FV1's, Boann 13.9.0, levels less zshift)"""
     if not getattr(d, "bridges", None):
         return np.zeros(0), []
-    block, _bits = br.kernel_pack(d.bridges, d.bridge_settings, zshift=zshift)
+    block, _bits = br.kernel_pack(d.bridges, d.bridge_settings, zshift=zshift, fric2d=fric2d)
     rows = block.reshape(-1, br.BLOCK).copy()
     own = m.own.ravel()
     faces = {}
@@ -277,7 +277,7 @@ class Engine:
         self.rain = rain
         nc, nf = m.nc, m.nf
         self.n_src = len(s_cell)
-        bblock, bbits = _bridge_block(d, m)
+        bblock, bbits = _bridge_block(d, m, fric2d=d.fric2d)
         nty, ntx = qtmesh.tiles_of(d.ny, d.nx, tile)
         self.nt = nty * ntx
         self.loss = d.losses is not None and rain != 0

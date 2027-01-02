@@ -1193,8 +1193,8 @@ cross the bridge's upstream deck edge, between the abutments, take extra rules (
   face (beta' = the piers' share of the opening width, times the share of the depth that is
   below the chord).
 - **Above the low chord** (`bridge_rules full`, the default): once the upstream ENERGY level
-  E = eta_up + V^2/2g (V the approach velocity: the face's discharge over the upstream depth on
-  ACC and NIT, the upstream cell's velocity on FV1; at most critical, V^2/2g <= h/2) reaches the
+  E = eta_up + V^2/2g (V the approach velocity: the discharge across the deck line over the upstream
+  depth on ACC and NIT, the upstream cell's velocity on FV1; at most critical, V^2/2g <= h/2) reaches the
   low chord, a cap on discharge running from the higher level to the lower: flow through the
   opening under the deck less the piers, free sluice flow Cd_free a sqrt(2g (E - bed - Z/2)) while
   the tailwater is below the low chord, submerged orifice flow Cd_sub a sqrt(2g (E - eta_down))
@@ -1214,6 +1214,24 @@ cross the bridge's upstream deck edge, between the abutments, take extra rules (
   marked ASSUMED in the log and in stats["bridges"]** (an engineer's default). The piers' share
   is their total width over the opening the line crosses on the grid. An empty file changes
   nothing. A crest across the opening shuts the bridge: see "With a bridge" under Breaklines.
+- **A deck line at a slant to the grid** is a staircase of faces, up to 1.41 times as long as the
+  line. Each face passes the cap and the deck weir times its share, the part of its width of deck
+  that lies along it: |uy| for an x face and |ux| for a y face, for a line along (ux, uy). The
+  shares add up to the line's length. The pier drag is raised to match (18.0.0). Before, each face
+  passed the whole cap, so a slanted bridge held back too little water: in a 20 m channel with
+  200 m3/s and a low chord of 3 m it raised the level upstream by 0.57 m along the grid and by
+  nothing at 45 degrees. A bridge along the grid gives the same results as before, byte for byte.
+- **The opening of a slanted bridge is the one the grid cuts**, as steps in the banks beside the
+  line can close part of it. On ACC the level upstream is within 4 cm of the rules' own level for
+  that opening at 4, 6, 20, 30 and 45 degrees, but the opening itself can be off. That 20 m
+  channel on 2 m cells was cut to between 18.0 and 20.6 m at a slant, by where it lay on the grid,
+  and the level upstream stood from 0.14 m below to 0.6 m above the same bridge along the grid. Use
+  cells well below the opening's width. The width counts along the deck line, so draw the line
+  square to the flow: one askew to it can pass more.
+- **FV1, FV2, fv2h and DG2** lift the level at a free outlet by about 0.1 m more at 45 degrees than
+  along the grid. FV1 lifts it by 0.2 m more with water over the deck, and by 0.2 to 0.7 m more at a
+  drowned outlet: there the cell below a deck along the grid sits in the jet, and the level
+  upstream comes out too low (see "Checked" below).
 - **Kernel.** Bridge faces carry bit 8 (x face east) / 16 (y face south) of `ok` on the cell west
   / north of them; their entries (12 reals, sorted by face key) follow the culvert block in
   `ser_ab` at `Params.bbase`, found by binary search. Decks without a bridge file run the same

@@ -1046,7 +1046,7 @@ inline float qt_side(device const float* a, device const uint* cface, device con
 //     takes the difference. The cap never raises a flux or turns one round.
 // Block of MF_BBLK floats per bridge face at ser_q[p.bbase], as bridge.kernel_pack (levels on the
 // run's bed datum): key hi, key lo (key = 2 f + axis, base 4096), low chord, deck top, beta, pier
-// Cd, Cd free, Cd submerged, weir C, M, rules, bridge index. The face's west / north cell carries ok
+// Cd, Cd free, Cd submerged, weir C, M, rules, face share. The face's west / north cell carries ok
 // bit 8 (x face) or 16 (y face).
 #define MF_OK_BX 8u
 #define MF_OK_BY 16u
