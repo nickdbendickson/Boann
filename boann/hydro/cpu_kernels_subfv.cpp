@@ -11,9 +11,8 @@ template <void (*K)(const float*, const float*, float*, float*, float*, float*, 
                     float*, float*, const float*, const float*, const float*, const float*,
                     float*, const Params&, uint2)>
 static void mf_dispatch(void** b, const Params& p, uint w, uint hgt) {
-    MF_PAR_FOR
-    for (uint y = 0; y < hgt; ++y) {
-        for (uint x = 0; x < w; ++x) {
+    mf_rows(nullptr, w, hgt, [&](uint y, uint x0, uint x1) {
+        for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
             K((const float*)b[0], (const float*)b[1], (float*)b[2], (float*)b[3], (float*)b[4],
               (float*)b[5], (float*)b[6], (float*)b[7], (float*)b[8], (float*)b[9], (float*)b[10],
@@ -23,7 +22,7 @@ static void mf_dispatch(void** b, const Params& p, uint w, uint hgt) {
               (const float*)b[25], (const float*)b[26], (const float*)b[27], (const float*)b[28],
               (float*)b[29], p, g);
         }
-    }
+    });
 }
 
 extern "C" {
@@ -34,7 +33,7 @@ int mf_params_size(void) { return (int)sizeof(Params); }
 
 int mf_run_batch(void** b, const Params* pp, int nsteps) {
     const Params& p = *pp;
-    for (int s = 0; s < nsteps; ++s) {
+    mf_batch(nsteps, [&](int) {      // one team of threads for the batch (mf_shim.h)
         mf_dispatch<k_begin_subfv>(b, p, 1, 1);
         mf_dispatch<k_eta_subfv>(b, p, p.wc, p.wr);
         if (p.n_culv != 0u) {
@@ -46,7 +45,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         if (p.n_culv != 0u) mf_dispatch<k_culv_draw_subfv>(b, p, 1, 1);
         mf_dispatch<k_cont_subfv>(b, p, p.wc, p.wr);
         mf_dispatch<k_end_subfv>(b, p, 1, 1);
-    }
+    });
     return 0;
 }
 }

@@ -84,7 +84,7 @@ def _child(root, solver, size, case, out, scale, backend):
     print(MARK + json.dumps({
         "version": BOANN_VERSION, "tile": backends.TILE, "backend": st["backend"],
         "device": str(st["device"]), "is_gpu": is_gpu, "steps": st["steps"],
-        "cells": st["cells"], "engine_s": st["wall_s"], "total_s": round(total, 2),
+        "cells": st.get("cells", st.get("coarse_cells")), "engine_s": st["wall_s"], "total_s": round(total, 2),
         "cell_steps": st.get("cell_steps"), "mass_error_m3": st.get("mass_error_m3"),
         "files": files}))
 

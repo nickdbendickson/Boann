@@ -2,8 +2,8 @@
 // One "GPU thread" is one call of the kernel function, so a SIMD group is a single thread:
 // simd_sum / simd_max / simd_min return their argument and simd_is_first() is true.
 // Built with OpenMP (-fopenmp, backends.build_cpu_library), the rows of one dispatch are spread
-// over the cores (mf_rows below for FV1, FV2, fv2h, DG2 and ACC, in one team of threads for a
-// batch of steps: mf_batch; MF_PAR_FOR for the others) and the atomics are real relaxed atomics.
+// over the cores (mf_rows below, in one team of threads for a batch of steps: mf_batch; every
+// solver since Boann 18.0.1) and the atomics are real relaxed atomics.
 // Every reduction the kernels make is an integer add / max / min (fixed-point or float bits, see
 // each kernel file's S_* words), which gives the same bits in any order, so a multi-core run
 // equals the one-core run bit for bit (test_metalflood.py metalflood_cpu_openmp_matches_one_core).
@@ -293,10 +293,6 @@ int omp_get_max_threads(void);
 int omp_get_thread_num(void);
 }
 #define MF_PRAGMA(x) _Pragma(#x)
-// rows of one dispatch across the cores; small dispatches (k_begin / k_end, tiny windows) stay serial
-#define MF_PAR_FOR_IF(cond) \
-    MF_PRAGMA(omp parallel for schedule(guided) if ((cond) && hgt > 1 && (size_t)w * hgt >= 4096))
-#define MF_PAR_FOR MF_PAR_FOR_IF(true)
 inline uint atomic_fetch_max_explicit(atomic_uint* a, uint v, mf_memory_order) {
     uint o = __atomic_load_n(a, __ATOMIC_RELAXED);
     while (v > o && !__atomic_compare_exchange_n(a, &o, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
@@ -327,8 +323,6 @@ extern "C" int mf_threads(int n) {
     return mf_team_cur != nullptr ? mf_team_cores(mf_team_cur) : omp_get_max_threads();
 }
 #else
-#define MF_PAR_FOR_IF(cond)
-#define MF_PAR_FOR
 inline uint atomic_fetch_max_explicit(atomic_uint* a, uint v, mf_memory_order) {
     uint o = *a;
     if (v > o) *a = v;
@@ -557,6 +551,14 @@ struct mf_plan {
 // of the batch runs in the team. Which core runs a row changes no bit of any result, as before.
 // mf_team_on(0) (DAMSAFETY_MF_TEAM=0) and a build with MF_NO_TEAM defined give every dispatch its
 // own region again.
+//
+// Since 18.0.1 NIT, the sub-grid FV and the two quadtree solvers run their batches in the team as
+// well. They draw no tile marks, so they have no plan: mf_rows(nullptr, ...) calls every thread
+// of every row, the rows in blocks of equal height, and a dispatch of fewer than
+// MF_PAR_CELLS_ALL threads stays on one core, as their OpenMP loops did. Until then each of
+// their dispatches was a loop of its own (`omp parallel for`, schedule(guided); the quadtree ACC
+// schedule(dynamic, 2)): six regions a step in NIT, four in the sub-grid FV, five in the
+// quadtree ACC, two in the quadtree FV.
 static inline void mf_pause() {
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();

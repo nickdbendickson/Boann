@@ -14,9 +14,8 @@ typedef void (*FvqKernel)(const float*, const float*, float*, float*, float*, fl
 
 template <FvqKernel K>
 static void mf_dispatch(void** b, const Params& p, uint w, uint hgt) {
-    MF_PAR_FOR
-    for (uint y = 0; y < hgt; ++y) {
-        for (uint x = 0; x < w; ++x) {
+    mf_rows(nullptr, w, hgt, [&](uint y, uint x0, uint x1) {
+        for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
             K((const float*)b[0], (const float*)b[1], (float*)b[2], (float*)b[3], (float*)b[4],
               (float*)b[5], (float*)b[6], (float*)b[7], (float*)b[8], (float*)b[9],
@@ -26,7 +25,7 @@ static void mf_dispatch(void** b, const Params& p, uint w, uint hgt) {
               (const uint*)b[23], (const uint*)b[24], (const float*)b[25], (const float*)b[26],
               (const uint*)b[27], (const uint*)b[28], (uint*)b[29], p, g);
         }
-    }
+    });
 }
 
 extern "C" {
@@ -41,7 +40,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
     const uint nsh = mf_share_cells((const uint*)b[11], (const float*)b[15], p);
     const uint gw = p.gw > 0u ? p.gw : 1u;
     const uint hf = (p.nf + gw - 1u) / gw, hc = (p.nc + gw - 1u) / gw;
-    for (int s = 0; s < nsteps; ++s) {
+    mf_batch(nsteps, [&](int) {      // one team of threads for the batch (mf_shim.h)
         mf_dispatch<k_begin_fvq>(b, p, 1, 1);
         if (p.n_culv != 0u) mf_dispatch<k_culv_plan_fvq>(b, p, 1, 1);
         mf_dispatch<k_faces_fvq>(b, p, gw, hf);
@@ -52,7 +51,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         }
         mf_dispatch<k_cont_fvq>(b, p, gw, hc);
         mf_dispatch<k_end_fvq>(b, p, 1, 1);
-    }
+    });
     return 0;
 }
 }

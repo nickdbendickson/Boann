@@ -4,13 +4,8 @@
 // for bit on any number of cores. backends.CpuBackend compiles it at first use.
 #include <algorithm>
 #include "mf_shim.h"
-// rows of one dispatch across the cores, a few at a time (as cpu_kernels_acc9.cpp); the totals'
-// order is fixed by the row accumulators, not by which core ran a row
-#if defined(_OPENMP)
-#define AQ_PAR_FOR MF_PRAGMA(omp parallel for schedule(dynamic, 2) if (hgt > 1 && (size_t)w * hgt >= 4096))
-#else
-#define AQ_PAR_FOR
-#endif
+// the rows of one dispatch go across the cores through mf_rows (mf_shim.h), in the batch's team of
+// threads; the totals' order is fixed by the row accumulators, not by which core ran a row
 #define A9_F64 1
 #include "kernels_accq.metal"
 
@@ -22,9 +17,8 @@ typedef void (*AqKernel)(const real*, const real*, const uchar*, real*, real*, r
 
 template <AqKernel K>
 static void aq_dispatch(void** b, const Params& p, uint w, uint hgt) {
-    AQ_PAR_FOR
-    for (uint y = 0; y < hgt; ++y) {
-        for (uint x = 0; x < w; ++x) {
+    mf_rows(nullptr, w, hgt, [&](uint y, uint x0, uint x1) {
+        for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
             K((const real*)b[0], (const real*)b[1], (const uchar*)b[2], (real*)b[3], (real*)b[4],
               (real*)b[5], (real*)b[6], (real*)b[7], (real*)b[8], (real*)b[9], (real*)b[10],
@@ -34,7 +28,7 @@ static void aq_dispatch(void** b, const Params& p, uint w, uint hgt) {
               (const real*)b[25], (const real*)b[26], (const uint*)b[27], (const uint*)b[28], (uint*)b[29], p,
               g);
         }
-    }
+    });
 }
 
 extern "C" {
@@ -60,7 +54,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         aq_dispatch<k_head>(b, p, 1, 1);
         return 0;
     }
-    for (int s = 0; s < nsteps; ++s) {
+    mf_batch(nsteps, [&](int) {      // one team of threads for the batch (mf_shim.h)
         aq_dispatch<k_head>(b, p, 1, 1);
         aq_dispatch<k_faces>(b, p, gw, hf);
         aq_dispatch<k_scale>(b, p, gw, hc);
@@ -68,7 +62,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         if (p.n_culv != 0u) aq_dispatch<k_draw>(b, p, 1, 1);
         aq_dispatch<k_cont>(b, p, gw, hc);
         aq_dispatch<k_obs>(b, p, gw, hc);
-    }
+    });
     return 0;
 }
 }
