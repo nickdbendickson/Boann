@@ -796,16 +796,17 @@ def test_boann9_acc_floods_deeper_than_10_m_flow_at_their_full_depth():
 
 def test_boann9_acc_says_when_its_water_is_over_10_m_deep():
     """18.0.0: ACC's false front piles are no longer held near 20 m, so an ACC or accq run with over 10 m of
-    water is named in run.json, with FV1 and FV2 as the check; 9 m is not, nor FV1's own run."""
+    water is named (and a NIT run, whose scheme piles them too) in run.json, with FV1 and FV2 as the check; 9 m is not, nor FV1's own run."""
     from boann.hydro import engine_accq as eq
     from boann.hydro import engine_fv as fv
+    from boann.hydro import engine_nit as nit
     from boann.hydro import outputs
     need_cpu_build()
     z = np.zeros((8, 8))
     for deep in (9.0, 12.0):
         c = Case(z, start=z + deep, sim=5.0)
         try:
-            for run in (e9.run_par, eq.run_par, fv.run_par):
+            for run in (e9.run_par, eq.run_par, nit.run_par, fv.run_par):
                 said = [w for w in outputs.manifest_warnings(run(c.par, backend="cpu"), 0.0, None) if "fv2" in w]
                 named = deep > 10.0 and run is not fv.run_par
                 assert len(said) == named and (not named or "12.0 m deep" in said[0]), (deep, run, said)

@@ -590,13 +590,12 @@ def write_member(case, member, folder, leave=(), base=None):
         if not bci or not bdy:
             raise EnsembleError("qscale needs a bcifile with QVAR points and a bdyfile")
         qvar, first = set(), ""
-        with open(_abs(folder, bci), encoding="utf-8-sig") as f:       # -sig: NIT drops the mark too
-            for line in f:
-                p = line.split()
-                if len(p) >= 5 and p[0].upper() == "P" and p[3].upper() == "QVAR":
-                    qvar.add(p[4])
-                elif not first and not line.lstrip().startswith("#") and re.search("QVAR|QFIX", line, re.I):
-                    first = ". Its first inflow line reads '{}'".format(line.strip())
+        for line in deck_text(_abs(folder, bci)).splitlines():
+            p = line.split()
+            if len(p) >= 5 and p[0].upper() == "P" and p[3].upper() == "QVAR":
+                qvar.add(p[4])
+            elif not first and not line.lstrip().startswith("#") and re.search("QVAR|QFIX", line, re.I):
+                first = ". Its first inflow line reads '{}'".format(line.strip())
         if not qvar:
             raise EnsembleError("member {}: qscale {:g} scales nothing: {} has no point inflow "
                                 "('P <x> <y> QVAR <series>'){}. Correct the file's inflow lines, or leave "
@@ -664,7 +663,7 @@ def _member_warnings(folder):
 
 def _in_common(said):
     """One line for each kind of warning in said, [(member, its warnings)]: which members gave it,
-    and the words of the one with the largest per cent in them. Warnings that differ only in their
+    and the words of the one with the largest per cent in them (the first figure where none is given). Warnings that differ only in their
     figures are of one kind."""
     kinds = {}
     for name, ws in said:
@@ -672,7 +671,8 @@ def _in_common(said):
             kinds.setdefault(re.sub(r"[-+]?\d[\d.e+-]*", "#", w), {}).setdefault(name, w)
 
     def worst(name, by):
-        return max([abs(float(x)) for x in re.findall(r"([-+]?\d+(?:\.\d+)?)\s?%", by[name])] or [0.0])
+        said = re.findall(r"([-+]?\d+(?:\.\d+)?)\s?%", by[name]) or re.findall(r"\d+(?:\.\d+)?", by[name])[:1]
+        return max([abs(float(x)) for x in said] or [0.0])
     out = []
     for by in kinds.values():
         names = list(by)

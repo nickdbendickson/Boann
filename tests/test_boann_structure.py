@@ -329,6 +329,9 @@ def test_boann_structure_opening_beside_a_slanted_crest_is_told():
     p = place(crest(100, 50, 30, 0), gate(50, 30))
     line = place(crest(100, 50, 30, 0)).faces
     assert p.nfaces[1] == 4 and set(p.faces) == set(line) and not p.warnings, (p.nfaces, p.warnings)
+    # sub-grid FV places them again on its coarse grid, and only those faces count
+    stc.place([stc.Structure(n, k, xy, None, p) for n, k, xy, p in (crest(100, 0), gate(50, 30))],
+              bc9.Grid(20, 20, 5.0), np.zeros((20, 20)), check=False)
     # a higher part of a line, and a gate between the ends of two crests, hold no water by mistake
     assert not place(crest(100, 0), ("high", "weir") + gate(50, 30)[2:3] + ({"crest_z": 4.0},)).warnings
     assert not place(crest(100, 50), gate(50, 30), ("south",) + crest(30, 0)[1:]).warnings

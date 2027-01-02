@@ -64,7 +64,7 @@ class Deck:
     """The inputs of one .par file."""
 
     AUTOCREST = True         # automatic crests (autocrest.py) go on the deck's own grid, where the
-    #                          bridges are then checked for crests (breakline.at_bridges)
+    #                          bridges and structures are then checked too (breakline.at_bridges, structure.place)
 
     def __init__(self, par_path):
         wd = os.path.dirname(os.path.abspath(par_path))
@@ -244,7 +244,8 @@ class Deck:
         self.structures = None
         if has("structurefile"):
             try:
-                self.structures = stc.load(path("structurefile"), grid, self.z, par, wd)
+                self.structures = stc.load(path("structurefile"), grid, self.z, par, wd,
+                                           check=self.AUTOCREST)
                 pumps = stc.pump_links(self.structures, grid, self.z)
                 if pumps and self.culvert_settings is None:
                     self.culvert_settings = cv.Settings.from_par(par)

@@ -544,7 +544,7 @@ def _onto(p, xy):
 
 
 def place(structs, grid, z, fine=None, width=bl.WIDTH_DEFAULT, faces_of=None, dem_name="",
-          own=None):
+          own=None, check=True):
     """Snap weir / road / gate lines to the grid's faces. z: the model DEM (row 0 north); fine:
     a breakline.FineDEM for crests (the model DEM when None), dem_name its name for the messages.
     faces_of(axis, f) -> (L, R) cells. own: (grid, z) of the deck's own DEM when grid is a coarser one
@@ -552,7 +552,8 @@ def place(structs, grid, z, fine=None, width=bl.WIDTH_DEFAULT, faces_of=None, de
 
     A face takes one structure. A gate keeps its faces against a weir or road, whatever their order in the
     file (a gated opening drawn inside a crest line). Of two weirs or roads the later in the file has
-    them, with a warning (_overlaps: what stops; _openings_beside)."""
+    them, with a warning (_overlaps: what stops; _openings_beside). check False: not the faces that run
+    (sub-grid FV places them again on its coarse grid), so neither is looked for."""
     out = Placed()
     crests = []                          # per row: {face: crest} of its whole line
     nx, ny, dx = grid.nx, grid.ny, grid.dx
@@ -619,8 +620,9 @@ def place(structs, grid, z, fine=None, width=bl.WIDTH_DEFAULT, faces_of=None, de
     out.nfaces = [0] * len(out.rows)
     for _v, r in out.faces.values():
         out.nfaces[r] += 1
-    _overlaps(out, crests, grid)
-    _openings_beside(out, crests, grid)
+    if check:
+        _overlaps(out, crests, grid)
+        _openings_beside(out, crests, grid)
     return out
 
 
@@ -636,7 +638,7 @@ def _length_inside(xy, grid):
     return float(seg[inside].sum())
 
 
-def load(path, grid, z, par, wd, fine_grid=None):
+def load(path, grid, z, par, wd, fine_grid=None, check=True):
     """Placed structures for the deck's structurefile (crest source: z on the vertices, a
     crest_z / sill property, the deck's breaklinedem, else the model DEM itself, or fine_grid =
     (grid, z), the deck's own DEM, for an engine on a coarser grid). A breaklinedem a weir or road
@@ -661,7 +663,7 @@ def load(path, grid, z, par, wd, fine_grid=None):
             width = float(w)
         except ValueError:
             raise StructureError("breakline_width ({!r}) is not a number".format(w))
-    out = place(structs, grid, z, fine, width, dem_name=str(dem), own=fine_grid)
+    out = place(structs, grid, z, fine, width, dem_name=str(dem), own=fine_grid, check=check)
     out.warnings = said + out.warnings
     return out
 

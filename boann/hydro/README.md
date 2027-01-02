@@ -144,7 +144,7 @@ library only). The engine's own files do not change.
 | `<resroot>_extent.geojson` | Polygons of the peak depth by class (`extent_depths`, default 0.001 0.3 0.6 1 2 3 m). |
 | `<resroot>_arrival.geojson` | Polygons of arrival-time bands (`arrival_bands`, default 0.25 0.5 1 2 4 8 12 24 48 h). |
 | `<resroot>_results.nc` | Only when asked for (`nc`): the peak grids in one CF-1.8 NetCDF (classic, 64-bit offsets). |
-| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, water over 10 m deep on ACC or its quadtree, no coordinate system); NIT and sub-grid FV add their `notes`. |
+| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, water over 10 m deep on ACC, its quadtree or NIT, no coordinate system); NIT and sub-grid FV add their `notes`. |
 
 Case keys: `crs` (`EPSG:26914`, `26914`, `ESRI:102003`, WKT, or a path to a .prj; without it a `.prj` beside the
 DEM is used), `outputs` (`tif`, `csv`, `geojson`, `nc`, `all` or `none`; default
@@ -768,7 +768,7 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   theta 0.7 this valley reads 20.6, 26.0 and 33.7 m, and one of a tenth of the size (1.9 m deep) is as far out,
   in 17.1.7 too.
 - **Use FV1 or FV2 for fast fronts: steep valleys, a dam that fails at once, a level edge that rises quickly.**
-  ACC has no advection term, and piles such a front up far too deep, whatever the flood's real depth. The limit
+  ACC and NIT have no advection term, and pile such a front up far too deep, whatever the flood's real depth. The limit
   of 17.1.7 held these false piles near 20 m; since 18.0.0 they grow to 2 to 6 times FV1's depth in valleys
   that fall 1 % or more, and the map gets wider. Peak depths in the middle of the valley or channel (V valleys
   with a floor of 40 m and 20 m cells, the inflow rising in 15 minutes; the level edge on 25 m cells):
@@ -785,10 +785,11 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   | 30 m pool, 0.1 %, 6 km below | 9.7 m | 13.9 m | 9.3 m |
   | level edge up to 25 m in 20 minutes, 2.5 km inside | 20.6 m | 29.7 m | 22.9 m |
 
-  A smaller step does not cure it, and the quadtree does the same. So a dam that fails at once needs FV1 or
+  A smaller step does not cure it, and the quadtree and NIT do the same (NIT as before 18.0.0: it never had the
+  limit). So a dam that fails at once needs FV1 or
   FV2 for the whole valley, not only near the dam. From pools 5 to 60 m deep on a flat bed (10 m cells, n 0.03)
   1.28 to 1.34 times FV1's volume passed the dam in the first minute. `run.json` and the console warn when an
-  ACC run's water is over 10 m deep anywhere, a pool at rest included; a false pile under 10 m is not named.
+  ACC or NIT run's water is over 10 m deep anywhere, a pool at rest included; a false pile under 10 m is not named.
 - **Friction on the new discharge (Boann 13.0.0; ACC and NIT).** The face update
   `q (1 + c |q|) = q_old - g h dt S`, `c = g dt n^2 h^(-7/3)` (NIT: `g dt n^2 h / K^2`), is solved
   exactly, `q = 2 num / (1 + sqrt(1 + 4 c |num|))`; with 2-D friction a second pass takes the
@@ -1227,7 +1228,9 @@ cross the bridge's upstream deck edge, between the abutments, take extra rules (
   channel on 2 m cells was cut to between 18.0 and 20.6 m at a slant, by where it lay on the grid,
   and the level upstream stood from 0.14 m below to 0.6 m above the same bridge along the grid. Use
   cells well below the opening's width. The width counts along the deck line, so draw the line
-  square to the flow: one askew to it can pass more.
+  square to the flow. One askew to it is wrong, either way by solver: in a channel along the grid
+  (20 m, 200 m3/s, low chord 3 m; 3.3 m of water upstream of a square bridge) a line 45 degrees askew
+  gave 2.8 m on ACC, as with no bridge, and 3.6 m on FV1; at 60 degrees FV1 gave 4.0 m.
 - **FV1, FV2, fv2h and DG2** lift the level at a free outlet by about 0.1 m more at 45 degrees than
   along the grid. FV1 lifts it by 0.2 m more with water over the deck, and by 0.2 to 0.7 m more at a
   drowned outlet: there the cell below a deck along the grid sits in the jet, and the level
