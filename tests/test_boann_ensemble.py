@@ -7,6 +7,7 @@
   A TOML case runs as well (its [solver] name used).
 - boann_ensemble_member_files: nscale scales fpfric and the Manning grid, qscale scales only the
   QVAR inflow series, a members CSV gives the members directly, and a bad --vary is refused."""
+import glob
 import json
 import os
 import shutil
@@ -263,6 +264,26 @@ def test_boann_ensemble_drops_a_member_whose_grid_has_no_header():
             assert "no readable peak-depth grid" in bad["dropped"], bad
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_ensemble_refuses_maps_from_one_member_of_three():
+    """17.1.7: the limit on dropped members held from four members on, so with two of three
+    dropped the maps were written from the one that was left."""
+    tmp = tempfile.mkdtemp(prefix="boann_ens_one_")
+    try:
+        def write(name, rdir):
+            if name == "ok":
+                _asc_at(os.path.join(rdir, "run.max"), np.full((5, 5), 0.5))
+                _asc_at(os.path.join(rdir, "run.inittm"), np.full((5, 5), 1.0))
+        try:
+            _fake_ensemble(tmp, ["ok", "bad1", "bad2"], write)
+        except ensemble.EnsembleError as e:
+            assert "2/3 members" in str(e), e
+        else:
+            raise AssertionError("wrote maps from one member of three")
+        assert not glob.glob(os.path.join(tmp, "ens", "*.tif"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_boann_ensemble_refuses_grids_that_do_not_line_up():

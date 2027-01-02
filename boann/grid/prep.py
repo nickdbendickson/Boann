@@ -214,7 +214,8 @@ def cmd_crest(a, say):
 
 def cmd_culverts(a, say):
     z, x0, y0, dx, wkt = _read_dem(a.dem)
-    h = _crs_unit_m(wkt)                    # metres per CRS unit: ground distances scale by it
+    # metres per CRS unit: ground distances scale by it (stops on degrees, as condition does)
+    h = CD._crs_unit_m(wkt, "the DEM {}".format(a.dem))
     asfx, af = UNIT[a.units][2:]
     roads = _lines(a.roads)
     area_m2 = (a.min_area * af if a.min_area is not None else
@@ -307,7 +308,8 @@ def cmd_check(a, say):
     from ..hydro import culvert as CV
     z, x0, y0, dx, wkt = _read_dem(a.dem)
     z = z * _heights(a.dem, wkt, a.z_unit, say)[0]      # checked in metres, as the engine runs
-    h = _crs_unit_m(wkt)                    # a foot CRS: the grid and the culverts in metres
+    # a foot CRS: the grid and the culverts in metres (stops on degrees, as condition does)
+    h = CD._crs_unit_m(wkt, "the DEM {}".format(a.dem))
     ny, nx = z.shape
     ox, oy = a.origin
     valid = np.isfinite(z)
