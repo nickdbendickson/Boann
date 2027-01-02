@@ -2225,6 +2225,19 @@ forward Euler in time:
   (the run warns). On steep ground its later
   steps can still be coarse: on a 20 % slope under 40 and 80 m cells (r = 4 and 8) peaks well below
   the source were 0.8 and 1.6 m off; `cfl` 0.2 or `initial_tstep` 1 brought both within 0.4 m.
+  From 18.0.0 the step of sub-grid FV at r 3 to 8 also counts what two cells swap through the face
+  between them (`mf_swap_rate`). Where a ditch or narrow channel runs along the line between two
+  coarse cells, each holds its water on a thin strip, and up to 17.1.7 the water jumped from cell to
+  cell in every step with no message. On a 2 m DEM with a channel 4 m wide on the line, peak depths
+  were on average 0.1 m (r 4) to 0.8 m (r 8) too high and peak speeds up to six times too high; now
+  they are within 0.1 m and 0.2 m/s of FV1 on the fine grid (`test_boann_subfv_cell_line.py`). It
+  also jumped with water over the banks, and in deep hollows at a cell corner under shallow water:
+  mostly the speeds were wrong (13 m/s for 0.7 in one channel at r 8); now they are as at a small step.
+  (A coarse cell has one speed for the channel and the bank in it, so a narrow channel under overbank
+  water still runs at about half the speed FV1 gives it.) Runs take more steps where such strips set
+  the step: at r 4 mostly under a tenth more (up to 1.5 times with ditches on the lines, upright banks
+  or hollows full of water), at r 6 to 8 up to about two and a half times. Runs at r 1 and 2 are as
+  before.
   FREE edges let water out only, and
   (14.0.0) the ground and the water go on past them: the edge face is solved like an interior face
   against a ghost one cell out whose bed keeps the bed's fall to the edge and whose surface falls

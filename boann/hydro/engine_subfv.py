@@ -271,9 +271,16 @@ class Engine:
             p.zbase = z0
         p.side = int(side)
         # first step's dt: still-water wave speed of the deepest cell
-        h0c = self.depth2()
-        h0max = float(h0c.max()) if h0c.size else 0.0
-        w0 = math.sqrt(G * h0max) if h0max > DRY_M else math.sqrt(G * DRY_M)
+        eta0 = self.eta2()
+        h0c = np.maximum(eta0 - t.zbed, 0.0)
+        w0 = math.sqrt(G * max(float(h0c.max()) if h0c.size else 0.0, DRY_M))
+        if r > 2 and h0c.any():
+            # no step before this one has counted what the cells swap (mf_swap_rate in the kernel): from a
+            # cell's depth and volume V alone, K = c min(1.5 dx h0 / V, 1.2 r / dx), on both sides of a
+            # face (1.5: by the same eigenvalues, and a cell wet all over adds nothing)
+            V = np.maximum(a["V"].reshape(h0c.shape), 1e-12)
+            k = 2 * 0.245 * np.minimum(1.5 * dxc * dxc * h0c / V, 1.2 * r)
+            w0 = max(w0, float((np.sqrt(G * h0c) * k).max()))
         a["st"][S_WMAX] = np.float32(w0).view(np.uint32)
 
     def _place(self, d, t, okc):

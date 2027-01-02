@@ -30,8 +30,9 @@ Q = 2000.0            # m3/s over the source line
 ROWS = range(11, 20)  # the source line, column 4
 SIM = 60.0
 SOLVERS = ("fv2", "fv2h", "dg2", "fv1", "fvq", "sub1", "sub2", "sub4", "sub8")   # subN: sub-grid FV, r = N
-# the most steps each may take for 120 s of the steady stream below (about a tenth over what it takes)
-STEPS_120S = {"fv1": 1100, "fvq": 1100, "sub1": 1300, "sub2": 660, "sub4": 340, "sub8": 240}
+# the most steps each may take for 120 s of the steady stream below (about a tenth over what it takes; sub4
+# and sub8 took 288 and 179 up to 17.1.7, and sloshed: the stream runs along a cell line)
+STEPS_120S = {"fv1": 1100, "fvq": 1100, "sub1": 1300, "sub2": 660, "sub4": 450, "sub8": 450}
 
 
 def _deck(folder, tstep, pool=0.0, sim=SIM):
