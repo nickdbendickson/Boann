@@ -175,6 +175,13 @@ A series (`.bdy`, `.rain`, snowmelt or temperature file, a gate's opening) is li
 knots and held at its end values outside them. Two knots at one time are a sudden step: the first
 value holds up to that time and the last from then on. Every solver ends a time step there.
 
+The line `<count> <unit>` says how many rows follow. If you add rows to a series, correct its count: a
+file with more or fewer rows than its count stops the run with the file and the line (from 18.0.0 in
+every solver; before, extra rows of rain were left out with no message in every solver but ACC and
+`accq`, extra snowmelt rows in all, and one extra `.bdy` row at the end of the file in NIT). Start a
+note after the rows with `#`; in a `.rain`, snowmelt or temperature file a note with no digit in it,
+such as `end`, may stand without.
+
 ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
 read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
 to half a step of the change. On dry ground a step is `initial_tstep` long (shorter where a point
