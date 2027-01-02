@@ -26,7 +26,8 @@ from .deckio import word_on
 from .tracker import past
 from .version import BOANN_VERSION
 
-FORMAT = 3                  # 2: input files, options and members recorded; 3: depth snapshots
+FORMAT = 4                  # 2: input files, options and members recorded; 3: depth snapshots;
+                            # 4: the losses' grids as arrays
 
 # set by `boann run --restart` while it runs (cli.py); a case's restartfile key also works
 RESUME = None
@@ -158,6 +159,11 @@ class Checkpoints(object):
         blob = {"a__" + k: np.array(arrays[k], copy=True) for k in list(arrays.keys())}
         st = dict(state)
         st["t"] = float(t)
+        if st.get("losses"):        # its grids as arrays: as text they took about 1 kB of memory a cell
+            own = st["losses"]["state"]
+            grids = {k: v for k, v in own.items() if isinstance(v, np.ndarray)}
+            blob.update(("lo__" + k, v) for k, v in grids.items())
+            st["losses"] = dict(st["losses"], state={k: own[k] for k in own if k not in grids})
         blob["state"] = np.frombuffer(json.dumps(st, default=_jsonable).encode(), np.uint8)
         for k, text in (logs or {}).items():
             blob["log__" + k] = np.frombuffer(text.encode("utf-8"), np.uint8)
@@ -204,6 +210,9 @@ class Checkpoints(object):
             with np.load(p, allow_pickle=False) as z:
                 meta = json.loads(bytes(z["meta"]).decode())
                 state = json.loads(bytes(z["state"]).decode())
+                for k in z.files:
+                    if k.startswith("lo__"):
+                        state["losses"]["state"][k[4:]] = z[k]
                 arrays = {k[3:]: z[k].copy() for k in z.files if k.startswith("a__")}
                 logs = {k[5:]: bytes(z[k]).decode("utf-8") for k in z.files
                         if k.startswith("log__")}

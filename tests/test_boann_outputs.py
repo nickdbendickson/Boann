@@ -11,6 +11,8 @@ writes beside the engine's own result grids. None of them changes a result numbe
 - boann_polygonize_is_exact_and_simple: on random masks the polygons cover exactly the masked
   area, every ring is simple (corner-touching cells are split into separate loops), outer rings
   run counter-clockwise and holes clockwise.
+- boann_polygonize_gives_each_hole_to_its_polygon: the polygons, each with its own holes, cover
+  each masked cell once (islands in lakes in islands too), for work in step with their number.
 - boann_mass_csv_running_totals: the .mass log as CSV with headers, running totals and the
   cumulative error in per cent.
 - boann_mass_csv_reads_the_rain_column_as_a_running_total: the rain column is a running total,
@@ -25,6 +27,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -172,6 +175,11 @@ def test_boann_builtin_wkt_names_its_epsg():
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _ring_area(r):
+    x, y = r[:, 0], r[:, 1]
+    return 0.5 * float(np.dot(x[:-1], y[1:]) - np.dot(x[1:], y[:-1]))
+
+
 def test_boann_polygonize_is_exact_and_simple():
     rng = np.random.default_rng(1)
     for k in range(40):
@@ -179,14 +187,14 @@ def test_boann_polygonize_is_exact_and_simple():
         polys = o.polygonize(m, 1000.0, 2000.0, 2.0)
         area = 0.0
         for p in polys:
-            assert o._ring_area(p[0]) > 0
+            assert _ring_area(p[0]) > 0
             for h in p[1:]:
-                assert o._ring_area(h) < 0
+                assert _ring_area(h) < 0
             for r in p:
                 assert tuple(r[0]) == tuple(r[-1])
                 v = [tuple(x) for x in r[:-1]]
                 assert len(v) == len(set(v)), "a ring passes a vertex twice"
-                area += o._ring_area(r)
+                area += _ring_area(r)
         assert abs(area - m.sum() * 4.0) < 1e-6, (k, area, m.sum() * 4.0)
     # a checkerboard touches only at corners: every cell is its own polygon
     cb = (np.add.outer(np.arange(4), np.arange(4)) % 2).astype(bool)
@@ -195,8 +203,44 @@ def test_boann_polygonize_is_exact_and_simple():
     ring = np.ones((5, 5), bool)
     ring[2, 2] = False
     p = o.polygonize(ring, 0.0, 0.0, 1.0)
-    assert len(p) == 1 and len(p[0]) == 2 and abs(o._ring_area(p[0][1]) + 1.0) < 1e-12
+    assert len(p) == 1 and len(p[0]) == 2 and abs(_ring_area(p[0][1]) + 1.0) < 1e-12
     assert o.polygonize(np.zeros((3, 3), bool), 0.0, 0.0, 1.0) == []
+
+
+def test_boann_polygonize_gives_each_hole_to_its_polygon():
+    """18.0.0: every hole was tried against every polygon: hours on a flood of 100 million cells."""
+    rng = np.random.default_rng(2)
+    i, j = np.indices((40, 40))
+    nested = np.maximum(abs(i - 20), abs(j - 20)) % 4 < 2
+    for m in [nested, ~nested] + [rng.random((40, 40)) < p for p in (0.5, 0.6, 0.7, 0.8, 0.9)]:
+        cover = np.zeros(m.shape, int)
+        for p in o.polygonize(m, 0.0, 0.0, 1.0):
+            side = np.zeros((40, 41), int)              # the upright sides, cell by cell
+            for r in p:
+                for (x, y), (x2, y2) in zip(r[:-1].astype(int), r[1:].astype(int)):
+                    if x == x2:
+                        side[40 - max(y, y2):40 - min(y, y2), x] += 1
+            cover += np.cumsum(side, 1)[:, :-1] % 2
+        assert (cover == m).all()
+
+    ring = np.pad(np.ones((3, 3), bool), ((0, 1), (0, 1)))
+    ring[1, 1] = False
+    lines = [0]
+
+    def count(frame, event, arg):
+        lines[0] += event == "line"
+        return count if frame.f_code is o.polygonize.__code__ else None
+    was, work = sys.gettrace(), []
+    for n in (10, 20):
+        lines[0] = 0
+        sys.settrace(count)
+        try:
+            polys = o.polygonize(np.tile(ring, (n, n)), 0.0, 0.0, 1.0)
+        finally:
+            sys.settrace(was)
+        assert len(polys) == n * n and all(len(p) == 2 for p in polys)
+        work.append(lines[0])
+    assert work[1] < 5 * work[0], ("4 times the polygons", work)
 
 
 def test_boann_mass_csv_running_totals():

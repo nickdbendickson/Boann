@@ -991,7 +991,8 @@ soaks in never comes back; 13.3.0 adds these, each off unless asked:
 
 Outputs: `<resroot>.infil` (the lost depth per cell, m); run stats `rain_gross_m3`, `loss_m3`
 and `losses` (`rain_m3` and the `.mass` rain column are the rain that reached the grid).
-Restart files carry the losses' state. TOML: a `[losses]` table (`method`, `interval`, `cn`,
+Restart files carry the losses' state (18.0.0: as arrays, 152 bytes a cell; as text it needed about 1 kB
+of memory a cell, too much for a very large grid). TOML: a `[losses]` table (`method`, `interval`, `cn`,
 `cn_file`, `lambda`, `ks`, `ks_file`, `psi`, `psi_file`, `dtheta`, `dtheta_file`, `f0`; 13.3.0:
 `runon`, `dry_hours`, `recovery_hours`, `frozen`, `frozen_cap`, `frozen_cap_file`,
 `frozen_until`, `snowmelt_file`, `snow_temp_file`, `ddf`, `tbase`, `swe`, `swe_file`,

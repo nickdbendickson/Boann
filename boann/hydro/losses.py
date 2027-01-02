@@ -805,10 +805,9 @@ class Losses:
 
     # -- restart and output ------------------------------------------------------------------
     def state(self):
-        s = {k: getattr(self, k).tolist() for k in _STATE_GRIDS}
-        s.update(p_cum=self.p_cum, t0=self.t0, t1=self.t1, sumw=self.sumw, sumf=self.sumf,
-                 melt_cum=self.melt_cum.tolist())
-        return s
+        """For a restart file; the grids themselves, not copies of them."""
+        return {k: getattr(self, k) for k in _STATE_GRIDS + (
+            "melt_cum", "p_cum", "t0", "t1", "sumw", "sumf")}
 
     def restore(self, s):
         shp = self.valid.shape
