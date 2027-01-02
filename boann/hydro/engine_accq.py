@@ -60,7 +60,7 @@ from . import qtmesh
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC on a quadtree (local inertial, block quadtree)"
-VERSION = "1.5.2"     # 1.5.2 (Boann 17.0.7): the peak speeds shown no longer spike where water thins quickly, as ACC 14.8.2; 1.5.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 1.5.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 1.4.1 (Boann 14.14.1): reports runon_subgrid: how many coarse leaves run run-on over ground that is not uniform, where the one-level-per-leaf pour can soak MORE than the uniform grid and leave the result shallow (post_run warns); no computed result moves. 1.4.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 1.3.0 (Boann 13.8.0): rainfall losses. 1.2.0 (Boann 13.7.0): dry-tile skip. 1.1.0 (Boann 13.6.0): in-terrain breach. 1.0.0 (Boann 13.0.0): friction on the new discharge (as ACC). 0.2.0 (Boann 12.4.0): culvert links and bridges. 0.1.0 (Boann 12.3.0): first quadtree ACC (CPU, Metal, OpenCL)
+VERSION = "1.6.0"     # 1.6.0 (Boann 18.0.0): water deeper than 10 m moves at its full depth; a bridge at a slant to the grid passes only its deck line's own flow, with the approach head across the line; 1.5.2 (Boann 17.0.7): the peak speeds shown no longer spike where water thins quickly, as ACC 14.8.2; 1.5.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 1.5.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 1.4.1 (Boann 14.14.1): reports runon_subgrid: how many coarse leaves run run-on over ground that is not uniform, where the one-level-per-leaf pour can soak MORE than the uniform grid and leave the result shallow (post_run warns); no computed result moves. 1.4.0 (Boann 14.14.0): run-on infiltration (ponded water soaks in) per fine cell. 1.3.0 (Boann 13.8.0): rainfall losses. 1.2.0 (Boann 13.7.0): dry-tile skip. 1.1.0 (Boann 13.6.0): in-terrain breach. 1.0.0 (Boann 13.0.0): friction on the new discharge (as ACC). 0.2.0 (Boann 12.4.0): culvert links and bridges. 0.1.0 (Boann 12.3.0): first quadtree ACC (CPU, Metal, OpenCL)
 
 G, H_DRY, H_VEL, H_MAX = e9.G, e9.H_DRY, e9.H_VEL, e9.H_MAX
 NODATA = e9.NODATA
@@ -169,12 +169,12 @@ class QtPoolLog:
     write = bc9.PoolLog.write
 
 
-def _bridge_block(d, m, zshift=0.0):
+def _bridge_block(d, m, zshift=0.0, fric2d=False):
     """(block, [(leaf, bit)]) of bridge.kernel_pack with each face's key on the quadtree face
     between its two (fine) cells (also the quadtree FV1's, Boann 13.9.0, levels less zshift)"""
     if not getattr(d, "bridges", None):
         return np.zeros(0), []
-    block, _bits = br.kernel_pack(d.bridges, d.bridge_settings, zshift=zshift)
+    block, _bits = br.kernel_pack(d.bridges, d.bridge_settings, zshift=zshift, fric2d=fric2d)
     rows = block.reshape(-1, br.BLOCK).copy()
     own = m.own.ravel()
     faces = {}
@@ -277,7 +277,7 @@ class Engine:
         self.rain = rain
         nc, nf = m.nc, m.nf
         self.n_src = len(s_cell)
-        bblock, bbits = _bridge_block(d, m)
+        bblock, bbits = _bridge_block(d, m, fric2d=d.fric2d)
         nty, ntx = qtmesh.tiles_of(d.ny, d.nx, tile)
         self.nt = nty * ntx
         self.loss = d.losses is not None and rain != 0
@@ -841,6 +841,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         "quadtree": dict(m.stats(), block_map=blocks, **eng.mesh_notes),
         "dry_skip": eng.skip_stats(),
         "outflow_rounding_m3": e9.outflow_rounding(d, bk.kind, d.sim_time, bk.real),
+        "acc_peak_depth_m": float(hmax[ok].max(initial=0.0)),     # outputs.manifest_warnings
     }
     if lo is not None:
         dio._write_asc(root + ".infil", np.where(d.valid, lo.lost, NODATA), d.xll, d.yll, d.dx,

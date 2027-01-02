@@ -74,7 +74,7 @@ from . import fvdeck
 from . import tracker
 
 NAME = "Boann NIT, sub-grid local inertial (coarse local inertial with LiDAR sub-cells)"
-VERSION = "3.7.2"   # 3.7.2 (Boann 17.0.7): the speeds shown no longer spike where water thins quickly, as ACC 14.8.2; 3.7.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 3.7.0 (Boann 17.0.0): rain and mean bed over the pixels that hold ground, open edges end where the DEM ends, links that share a cell are held to the water it has; 3.6.0 (Boann 14.6.0): ice cover on the fine grids (ice.py), off by default; 3.5.0 (Boann 14.3.0): face structures (weirs, roads, gates on coarse faces; pumps; structure.py); 3.4.0 (Boann 14.2.0): opt-in per-sub-edge roughness (nitsubn) and fine-terrain downscaled peak outputs (nitdownscale); 3.3.0 (Boann 13.3.0): run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 3.2.0 (Boann 13.2.0): nitfloor; 3.1.0 (Boann 13.1.0): opt-in conveyance ladders (nitconvtable); 3.0.0 (Boann 13.0.0): friction on the new discharge, clamp after the rain; 2.1.0 (Boann 11.2.0): rainfall losses (losses.py; off by default) and the .mass rain column as a running total; 2.0.0 (Boann 11.0.0): bridge cap on the upstream energy level; 1.2.0 (Boann 10.11.0): bridges (bridgefile); 1.1.0 (Boann 10.7.0): culverts
+VERSION = "3.8.0"   # 3.8.0 (Boann 18.0.0): gauges read map coordinates; a bridge at a slant to the grid passes only its deck line's own flow, with the approach head across the line; structures at a bridge are checked; notes on what the barrier scan misses; 3.7.2 (Boann 17.0.7): the speeds shown no longer spike where water thins quickly, as ACC 14.8.2; 3.7.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 3.7.0 (Boann 17.0.0): rain and mean bed over the pixels that hold ground, open edges end where the DEM ends, links that share a cell are held to the water it has; 3.6.0 (Boann 14.6.0): ice cover on the fine grids (ice.py), off by default; 3.5.0 (Boann 14.3.0): face structures (weirs, roads, gates on coarse faces; pumps; structure.py); 3.4.0 (Boann 14.2.0): opt-in per-sub-edge roughness (nitsubn) and fine-terrain downscaled peak outputs (nitdownscale); 3.3.0 (Boann 13.3.0): run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 3.2.0 (Boann 13.2.0): nitfloor; 3.1.0 (Boann 13.1.0): opt-in conveyance ladders (nitconvtable); 3.0.0 (Boann 13.0.0): friction on the new discharge, clamp after the rain; 2.1.0 (Boann 11.2.0): rainfall losses (losses.py; off by default) and the .mass rain column as a running total; 2.0.0 (Boann 11.0.0): bridge cap on the upstream energy level; 1.2.0 (Boann 10.11.0): bridges (bridgefile); 1.1.0 (Boann 10.7.0): culverts
 DEFAULT_R = 4
 MAX_R = 16
 DEFAULT_CONV_LEVELS = 32   # "nitconvtable" with no number
@@ -210,6 +210,14 @@ class Deck:
         self.rule = rule
         self.crests = _flag(par, "nitcrests", True)
         self.crest_height = float(par.get("nitcrestheight", 0.15))
+        if r > 1 and self.crests:
+            # always said: a check for banks that leak takes longer than the scan, and rough ground trips it
+            notes.append("hidden barriers (nitcrests): a levee or road thinner than about one and a "
+                         "half coarse cells ({:g} m) holds water back for certain only where it runs "
+                         "west-east or north-south. At a slant it can let the flood through with "
+                         "no other sign. The scan can also dam a channel that bends inside a few "
+                         "coarse cells. Where either matters, check the map with subgrid 1."
+                         .format(1.5 * r * self.dxf))
         self.sinuosity = _flag(par, "nitsinuosity", SINUOSITY_DEFAULT)
         self.coarse_out = _flag(par, "nitcoarse", False)
         # 10.5.0 face options from Segais's clean-room NIT (segais #24 / #25), off by default here:
@@ -545,6 +553,12 @@ class Model:
                 raise EngineError("cannot read the bridge file: {}".format(e))
             if self.bridges:
                 bblock, bbits = br.kernel_pack(self.bridges, self.bridge_settings)
+            if self.bridges and self.structures is not None:       # NIT's only crests from a line
+                try:
+                    self.structures.warnings += bl_mod.at_bridges({}, self.bridges, cgrid, d.par,
+                                                                  placed=self.structures)
+                except bl_mod.BreaklineError as e:
+                    raise EngineError(str(e))
         # weir / road / gate faces: their block after the bridges' in ser_v; a gate's opening is
         # one more series (a height, never scaled as the point inflows are)
         sblock, sbits = np.zeros(0), []
@@ -810,13 +824,18 @@ class Model:
 
 def _gauge_cells(m, gauges):
     """Per gauge: (face array name, [flat face indices], sign) on the coarse grid (spec "Gauge
-    file"): ceil(length / dx) cells from the cell holding (x, y), x and y from the lower-left."""
+    file"): ceil(length / dx) cells from the cell holding (x, y), map coordinates as bc9.load_gauges
+    reads them."""
     out = []
+    d = m.d
     dxc = m.t.dx
     nyc, nxc = m.nyc, m.nxc
-    ytop = m.d.nyf * m.d.dxf
+    fgrid = bc9.Grid(d.nxf, d.nyf, d.dxf, d.xll, d.yll)
+    ytop = fgrid.ytop                    # the coarse grid starts there; its padding is south and east
     for x, y, dirn, length in gauges:
-        i = int(math.floor(x / dxc))
+        if not fgrid.inside(*fgrid.cell_of(x, y)):
+            raise EngineError("gauge ({}, {}) is off the grid".format(x, y))
+        i = int(math.floor((x - d.xll) / dxc))
         j = int(math.floor((ytop - y) / dxc))
         n = max(1, int(math.ceil(length / dxc - 1e-9)))
         faces = []
@@ -1260,7 +1279,8 @@ def _run(d, bk, progress, cancel, say):
     if m.bridges:
         stats["bridges"] = br.summary(m.bridges, m.bridge_settings, say)
     if struct_on:
-        stc.write_series(root, m.structures, struct_rows, [lk.c.name for lk in m.culverts])
+        stc.write_series(root, m.structures, struct_rows, [lk.c.name for lk in m.culverts],
+                         m.culverts)
         peaks = [max([abs(r[1][k]) for r in struct_rows] or [0.0])
                  for k in range(len(m.structures.rows))]
         stats["structures"] = stc.summary(m.structures, peaks, say)

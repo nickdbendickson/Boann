@@ -6,8 +6,10 @@
   it) writes every result file byte for byte as the uninterrupted run, products included (the
   NetCDF's frames and grids equal; only its creation stamp differs).
 - boann_restart_refuses_a_different_case: a restart file is refused for another case file or
-  solver, and --restart is refused for a solver without restart files."""
+  solver, and --restart is refused for a solver without restart files.
+- boann_restart_holds_the_losses_grids_as_arrays: not as text, and they read back bit for bit."""
 import filecmp
+import json
 import os
 import re
 import shutil
@@ -215,6 +217,37 @@ def test_boann_restart_refuses_a_different_case():
             else:
                 raise AssertionError("a restart file was taken for {}".format(solver))
     finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_restart_holds_the_losses_grids_as_arrays():
+    """18.0.0: as text they took about 1 kB of memory a cell, so a run with losses on a very large
+    grid ended at its first restart file."""
+    from boann.hydro import losses, restart
+    tmp = tempfile.mkdtemp(prefix="boann_restart_losses_")
+    try:
+        par = valley_deck(os.path.join(tmp, "a"), extra=["restartint 600"])
+        root, rng = os.path.join(tmp, "a", "run"), np.random.default_rng(3)
+        lo, back = (losses.Losses(np.ones((20, 30), bool), 60.0) for _ in range(2))
+        grids = [k for k, v in vars(lo).items() if isinstance(v, np.ndarray) and v.shape == (20, 30)
+                 and k in lo.state()]
+        for k in grids:
+            setattr(lo, k, rng.random((20, 30)))
+        lo.swe[0, 0], lo.p_cum, lo.t1 = np.nan, 0.1, 60.0
+        restart.for_run(par, root, "acc", (20, 30), np.float64).save(
+            60.0, {}, {"losses": {"state": lo.state(), "plan": {"sumf": 1.0}}})
+        with np.load(root + ".restart.npz") as f:
+            text = json.loads(bytes(f["state"]).decode())
+            assert not any(isinstance(v, list) for v in text["losses"]["state"].values())
+        restart.RESUME = root + ".restart.npz"
+        st = restart.for_run(par, root, "acc", (20, 30), np.float64).load()[2]
+        assert st["losses"]["plan"] == {"sumf": 1.0}
+        back.restore(st["losses"]["state"])
+        assert len(grids) == 19 and (back.p_cum, back.t1) == (0.1, 60.0), grids
+        for k in grids:
+            assert getattr(back, k).tobytes() == getattr(lo, k).tobytes(), k
+    finally:
+        restart.RESUME = None
         shutil.rmtree(tmp, ignore_errors=True)
 
 

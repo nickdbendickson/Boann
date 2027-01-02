@@ -183,6 +183,8 @@ def test_boann_ensemble_member_files():
     try:
         case = valley_deck(os.path.join(tmp, "case"), gauge=False, sim_s=600.0)
         base = os.path.dirname(case)
+        with open(os.path.join(base, "run.bci"), "ab") as f:
+            f.write("# Zuflu\u00df\n".encode("cp1252"))        # as an older Windows editor saves it (18.0.0)
         p = ensemble.write_member(case, {"name": "a", "nscale": "1.2", "qscale": "2"},
                                   os.path.join(tmp, "a"))
         par = read_par(p)
@@ -212,6 +214,14 @@ def test_boann_ensemble_member_files():
                 raise AssertionError("accepted --vary {}".format(bad))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_boann_ensemble_quotes_the_deepest_member():
+    """18.0.0: the depth warning has no per cent in it, and a 12 m pool was quoted for a 40 m pile."""
+    said = [(n, [w for w in outputs.manifest_warnings({"acc_peak_depth_m": d}, 0.0, None) if "deep" in w])
+            for n, d in (("a", 12.0), ("b", 40.0))]
+    got = ensemble._in_common(said)
+    assert len(got) == 1 and "2 of 2 members warn (a, b). Member b: the water is 40.0 m" in got[0], got
 
 
 def _fake_ensemble(tmp, names, write):

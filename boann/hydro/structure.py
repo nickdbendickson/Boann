@@ -327,9 +327,11 @@ class Placed:
 
     def __init__(self):
         self.faces = {}
+        self.side = {}            # per face: +1 or -1, the sign of its flow in the line's (_sides)
+        self.left = []            # per row: +1 or -1, the sign of a flow to the left of the line as drawn
         self.rows = []            # Structure per row
         self.share = []           # w per row
-        self.nfaces = []
+        self.nfaces = []          # the faces each row holds, two lines on one face settled
         self.pumps = []           # Structure (pumps go on the culvert link)
         self.warnings = []        # for the run's stats (structure_warnings) and run.json
 
@@ -345,6 +347,22 @@ def _face(edge, grid):
     else:
         L, R, f = (r - 1) * nx + c, r * nx + c, r * nx + c
     return (ax, f) if grid.valid.flat[L] and grid.valid.flat[R] else None
+
+
+def _sides(xy, grid):
+    """({face: +1 or -1}, left) for a line: what each face's flow (positive east and south) is multiplied by to
+    count towards one side of the line. The line's flow is positive to the east or south, whichever most
+    of it faces (east when even): the way it is for a line along the grid. A closed ring, which faces
+    neither, counts to the left of the way it is drawn. left: the sign of a flow to that left."""
+    path = bl.corner_path(xy, grid.nx, grid.ny, grid.dx, grid.xll, grid.ytop)
+    side = {}
+    for (i0, j0), (i1, j1) in zip(path[:-1], path[1:]):
+        k = _face((0, min(j0, j1), i0) if i0 == i1 else (1, j0, min(i0, i1)), grid)
+        if k is not None:
+            side.setdefault(k, (j1 - j0) - (i1 - i0))      # to the left: east on the way south
+    if (sum(side.values()), sum(v for k, v in side.items() if k[0] == 0)) < (0, 0):
+        return {k: -v for k, v in side.items()}, -1.0
+    return side, 1.0
 
 
 def _sills(edges, dx, grid, z):
@@ -455,13 +473,89 @@ def _carry(lo, miss, s, edges, ground, line, under, out, dem_name):
     return crest
 
 
+def _overlaps(out, crests, grid):
+    """Warn for each weir or road whose faces another one has (crests: {face: crest} per row, before one
+    took the other's). Stop on two gates on one face, and on a structure left with no face by a gate or by
+    a higher crest. Of two roads as high on the same faces either gives the same flood."""
+    for a, s in enumerate(out.rows):
+        lost = {}                        # the row that has them: the faces of this one's line
+        for k in crests[a]:
+            if out.faces[k][1] != a:
+                lost.setdefault(out.faces[k][1], []).append(k)
+        for b, ks in lost.items():
+            t, at = out.rows[b], "x {:.0f}, y {:.0f}".format(*bl._face_xy(ks[0], grid))
+            if s.kind == t.kind == "gate":
+                raise StructureError("gates {} and {} are on the same cell face ({}), which takes one: use "
+                                     "finer cells, or draw them as one gate with the `width` of both".format(
+                                         s.name, t.name, at))
+            none = not out.nfaces[a]
+            if none and t.kind == "gate":
+                raise StructureError("{} {} would not act: it is on the line of gate {}, and a gate keeps its "
+                                     "faces. Draw it past the gate, or leave it out".format(
+                                         s.kind, s.name, t.name))
+            if none and max(out.faces[k][0] - crests[a][k] for k in ks) > NEAR_OVER:
+                raise StructureError("{} {} would not act: all its cell faces are also on the line of {} {}, "
+                                     "which is later in the file and higher. Put an opening after the line it is "
+                                     "in; of two lines one behind the other leave the lower out, or use finer "
+                                     "cells".format(
+                                         s.kind, s.name, t.kind, t.name))
+            if t.kind != "gate":
+                out.warnings.append(
+                    "{} {} and {} {} are both on {} cell face(s) (the first at {}): {}, the later in the file, has "
+                    "them, with its crest{}. Check that it is the one meant there".format(
+                        s.kind, s.name, t.kind, t.name, len(ks), at, t.name,
+                        ", and {} has no face left".format(s.name) if none else ""))
+
+
+def _openings_beside(out, crests, grid):
+    """Warn for a gate, or a weir or road lower than the line it runs along, that has faces beside that line's:
+    each line is snapped from its own ends, so at a slant the two staircases can differ, and the line stands
+    whole behind the opening. Stop on a gate drawn on the line (within half a cell) with every face beside it."""
+    lo, hi = (np.array([f(s.xy, axis=0) for s in out.rows]).reshape(-1, 2) for f in (np.min, np.max))
+    for a, s in enumerate(out.rows):
+        for b in np.flatnonzero(((lo <= lo[a] + grid.dx) & (hi >= hi[a] - grid.dx)).all(axis=1)):
+            t = out.rows[b]
+            if a == b or t.kind == "gate" or s.kind != "gate" and not (
+                    np.median(list(crests[a].values())) < np.median(list(crests[b].values()))):
+                continue
+            off = [k for k in crests[a] if k not in crests[b]]
+            far, along = np.array([_onto(p, t.xy)[:2] for p in s.xy]).T
+            if not off or far.max() > grid.dx or np.ptp(along) < 0.8 * s.length:
+                continue
+            said = ("{} {} runs along {} {}, but {} of its {} cell faces (the first at x {:.0f}, y {:.0f}) are "
+                    "beside that line's and not on it, so {} stands whole behind them and holds the water there. "
+                    "Give {} a vertex at each end of {} and draw both the same way; for two works one behind the "
+                    "other use finer cells".format(
+                        s.kind, s.name, t.kind, t.name, len(off), len(crests[a]),
+                        *bl._face_xy(off[0], grid), t.name, t.name, s.name))
+            if s.kind == "gate" and len(off) == len(crests[a]) and far.max() <= 0.5 * grid.dx:
+                raise StructureError(said)
+            out.warnings.append(said)
+
+
+def _onto(p, xy):
+    """(the distance of point p from the line xy, how far along the line it is nearest, on which stretch)"""
+    d = np.diff(xy, axis=0)
+    seg = np.hypot(*d.T)
+    part = np.clip(((p - xy[:-1]) * d).sum(axis=1) / np.maximum(seg, 1e-9) ** 2, 0.0, 1.0)
+    off = np.hypot(*(p - xy[:-1] - part[:, None] * d).T)
+    m = int(np.argmin(off))
+    return off[m], seg[:m].sum() + part[m] * seg[m], m
+
+
 def place(structs, grid, z, fine=None, width=bl.WIDTH_DEFAULT, faces_of=None, dem_name="",
-          own=None):
+          own=None, check=True):
     """Snap weir / road / gate lines to the grid's faces. z: the model DEM (row 0 north); fine:
     a breakline.FineDEM for crests (the model DEM when None), dem_name its name for the messages.
     faces_of(axis, f) -> (L, R) cells. own: (grid, z) of the deck's own DEM when grid is a coarser one
-    (breakline._edge_lows, _sills)."""
+    (breakline._edge_lows, _sills).
+
+    A face takes one structure. A gate keeps its faces against a weir or road, whatever their order in the
+    file (a gated opening drawn inside a crest line). Of two weirs or roads the later in the file has
+    them, with a warning (_overlaps: what stops; _openings_beside). check False: not the faces that run
+    (sub-grid FV places them again on its coarse grid), so neither is looked for."""
     out = Placed()
+    crests = []                          # per row: {face: crest} of its whole line
     nx, ny, dx = grid.nx, grid.ny, grid.dx
     src = fine if fine is not None else _GridDEM(grid, z)
     ext = bl._extent(own[0]) if own is not None else None
@@ -515,10 +609,20 @@ def place(structs, grid, z, fine=None, width=bl.WIDTH_DEFAULT, faces_of=None, de
         n = len(crest)
         span = s.width if s.kind == "gate" else _length_inside(s.xy, grid)
         out.rows.append(s)
-        out.nfaces.append(n)
+        # over the line's whole staircase: a face that goes to a gate takes its own length with it
         out.share.append(min(span / (n * dx), 1.0) if n else 0.0)
+        side, left = _sides(s.xy, grid)
+        out.left.append(left)
+        crests.append(crest)
         for k, v in crest.items():
-            out.faces[k] = (v, row)
+            if s.kind == "gate" or k not in out.faces or out.rows[out.faces[k][1]].kind != "gate":
+                out.faces[k], out.side[k] = (v, row), side[k]
+    out.nfaces = [0] * len(out.rows)
+    for _v, r in out.faces.values():
+        out.nfaces[r] += 1
+    if check:
+        _overlaps(out, crests, grid)
+        _openings_beside(out, crests, grid)
     return out
 
 
@@ -534,7 +638,7 @@ def _length_inside(xy, grid):
     return float(seg[inside].sum())
 
 
-def load(path, grid, z, par, wd, fine_grid=None):
+def load(path, grid, z, par, wd, fine_grid=None, check=True):
     """Placed structures for the deck's structurefile (crest source: z on the vertices, a
     crest_z / sill property, the deck's breaklinedem, else the model DEM itself, or fine_grid =
     (grid, z), the deck's own DEM, for an engine on a coarser grid). A breaklinedem a weir or road
@@ -559,7 +663,7 @@ def load(path, grid, z, par, wd, fine_grid=None):
             width = float(w)
         except ValueError:
             raise StructureError("breakline_width ({!r}) is not a number".format(w))
-    out = place(structs, grid, z, fine, width, dem_name=str(dem), own=fine_grid)
+    out = place(structs, grid, z, fine, width, dem_name=str(dem), own=fine_grid, check=check)
     out.warnings = said + out.warnings
     return out
 
@@ -651,6 +755,7 @@ class _PumpEnds:
 
     def __init__(self, s, zin, zout):
         self.name = s.name
+        self.up, self.dn = s.xy[0], s.xy[-1]
         self.inv_up, self.inv_dn = float(zin), float(zout)
 
 
@@ -714,41 +819,45 @@ def pump_links_coarse(placed, grid, z):
 # -- reporting --------------------------------------------------------------------------------------
 
 def face_flows(placed, qx, qy, dx):
-    """Discharge (m3/s) through each face structure, signed along its line's normal is not
-    meaningful for a staircase, so it is the sum over its faces of |q| dx with the sign of the
-    larger part (positive = the way most of it runs). qx / qy: the engine's face discharges
-    per metre, shaped (ny, nx + 1) / (ny + 1, nx)."""
-    nx = qy.shape[1]
-    out = []
-    for row in range(len(placed.rows)):
-        pos = neg = 0.0
-        for (ax, f), (_z, r) in placed.faces.items():
-            if r != row:
-                continue
-            if ax == 0:
-                v = float(qx.flat[f])
-            else:
-                rr, cc = divmod(f, nx)
-                v = float(qy[rr, cc])
-            if v > 0.0:
-                pos += v
-            else:
-                neg -= v
-        out.append((pos - neg) * dx if pos >= neg else -(neg - pos) * dx)
+    """Discharge (m3/s) through each face structure: the net flow across its line, positive to the
+    side _sides gives. qx / qy: the engine's face discharges per metre, positive east and south,
+    shaped (ny, nx + 1) / (ny + 1, nx)."""
+    out = [0.0] * len(placed.rows)
+    for (ax, f), (_z, row) in placed.faces.items():
+        out[row] += placed.side[ax, f] * float((qx if ax == 0 else qy).flat[f]) * dx
     return out
 
 
-def write_series(root, placed, rows, culvert_names=()):
+def _with_culvert(placed, row, c):
+    """+1 where the road's own flow is positive the way culvert c runs (up end to dn end) across it, -1
+    where it is negative."""
+    xy = placed.rows[row].xy
+    xy = xy[np.append(True, np.diff(xy, axis=0).any(axis=1))]
+    up, d = np.asarray(c.up, float), np.diff(xy, axis=0)
+    w, e = np.asarray(c.dn, float) - up, up - xy[:-1]
+    across = d[:, 0] * w[1] - d[:, 1] * w[0]             # > 0: the culvert runs to the left of this stretch
+    with np.errstate(divide="ignore", invalid="ignore"):
+        on_road = (e[:, 0] * w[1] - e[:, 1] * w[0]) / across
+        on_culvert = (e[:, 0] * d[:, 1] - e[:, 1] * d[:, 0]) / across
+    hit = (abs(on_road - 0.5) <= 0.5) & (abs(on_culvert - 0.5) <= 0.5)
+    # where it crosses none (or there and back) the stretch nearest its middle
+    way = np.sign(across[hit]).sum() or across[_onto(up + 0.5 * w, xy)[2]]
+    return placed.left[row] * (1.0 if way >= 0.0 else -1.0)
+
+
+def write_series(root, placed, rows, culvert_names=(), links=()):
     """<root>.structure: time, then Q (m3/s) per weir / road / gate, then per crossing (a road
-    that names a culvert) the crossing's total, culvert + road."""
+    that names a culvert) the crossing's total, culvert + road, positive the way the culvert (links: the
+    deck's, in the order of culvert_names) runs."""
     names = [s.name for s in placed.rows]
-    cross = crossings(placed, culvert_names)
+    cross = [(r, k, _with_culvert(placed, r, links[k].c) if links else 1.0)
+             for r, k in crossings(placed, culvert_names)]
     with open(root + ".structure", "w", encoding="utf-8") as f:
         f.write("Time " + " ".join("{}_Q".format(n) for n in names) +
-                "".join(" {}_crossing_Q".format(placed.rows[r].name) for r, _k in cross) + "\n")
+                "".join(" {}_crossing_Q".format(placed.rows[r].name) for r, _k, _w in cross) + "\n")
         for r in rows:
             f.write("{:.3f} ".format(r[0]) + " ".join("{:.4f}".format(v) for v in r[1]) +
-                    "".join(" {:.4f}".format(r[1][ri] + r[2][ck]) for ri, ck in cross) + "\n")
+                    "".join(" {:.4f}".format(way * r[1][ri] + r[2][ck]) for ri, ck, way in cross) + "\n")
 
 
 def crossings(placed, culvert_names):

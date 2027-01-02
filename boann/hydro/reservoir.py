@@ -865,8 +865,7 @@ def prepare(par_path, sim_time=None, log=None, tw_series=None, table_now=True):
         stem + ".reservoir.par"
     with open(bci_out, "w", encoding="utf-8") as f:
         if p("bcifile"):
-            with open(p("bcifile"), encoding="utf-8") as g:
-                f.write(g.read().rstrip("\n") + "\n")
+            f.write(deck_text(p("bcifile")).rstrip("\n") + "\n")
         f.write("# reservoir outflow ({} cells, reservoir.py)\n".format(len(cells)))
         for j, i in cells:
             f.write("P {!r} {!r} QVAR {}\n".format(xll + (i + 0.5) * dx, ytop - (j + 0.5) * dx,

@@ -46,13 +46,14 @@ from . import deckwords
 from .deckio import EngineError, Cancelled  # noqa: F401  (re-exported for callers)
 
 NAME = "Boann ACC (local inertial)"
-VERSION = "14.8.2"    # 14.8.2 (Boann 17.0.7): the speeds shown (.maxVc, .maxDV, point gauges, NetCDF) no longer spike where water thins quickly (kernels_acc9.metal a9_shown); depths and steps unchanged; 14.8.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 14.8.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 14.7.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py), off by default: without it every result is bit for bit as before.
+VERSION = "14.9.0"    # 14.9.0 (Boann 18.0.0): water deeper than 10 m moves at its full depth; a bridge at a slant to the grid passes only its deck line's own flow, with the approach head across the line; every crest at a bridge is checked; 14.8.2 (Boann 17.0.7): the speeds shown (.maxVc, .maxDV, point gauges, NetCDF) no longer spike where water thins quickly (kernels_acc9.metal a9_shown); depths and steps unchanged; 14.8.1 (Boann 17.0.2): the step counts the water outside a level edge (HFIX, HVAR) that stands well over its cell, as at first on dry ground; 14.8.0 (Boann 17.0.0): links that share a cell are held to the water it has (culvert.share_table); a breach cuts the breaklines on its notch; 14.7.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py), off by default: without it every result is bit for bit as before.
 # was: VERSION = "14.6.0"   # 14.6.0: ice cover (ice.py) and depth-varying n (roughness.py, k_ndep), off by default; 14.3.0: face structures (weirs, roads, gates; pumps on the culvert link; structure.py); 13.3.0: run-on infiltration, frozen ground, snowmelt, soil recovery, return flow (losses.py; off by default); 13.0.0: friction on the new discharge (thin-sheet pulses); 11.2.0: rainfall losses (losses.py; off by default); 11.1.0: breaklines (crest faces); 11.0.0: bridge cap on the upstream energy level; 10.8.0: bridges
 
 G = 9.81                 # spec constant g
 H_DRY = 1.0e-3
 H_VEL = 0.01
-H_MAX = 10.0
+H_MAX = 1.0e5            # the most depth a face flows with (m): over any flood's, so it caps nothing. Up to
+                         # 17.1.7 it was 10 m, and a deeper flood backed up behind it (18.0.0)
 CFL_MAX = 0.7
 CFL_DEFAULT = 0.7        # spec decision 6
 # Spec gap, raised with the spec owner: the spec's constant table gave THETA 0.7, but the Runner
@@ -307,7 +308,7 @@ class Deck:
         if atc.asked(par):                  # automatic crests (autocrest.py), off unless asked for
             try:
                 self.crest = atc.load(par, self.wd, self.grid, self.z, self.crest,
-                                      notes=self.breakline_warnings, bridges=self.bridges)
+                                      notes=self.breakline_warnings)
             except bl.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:
@@ -335,6 +336,12 @@ class Deck:
             try:
                 stc.crossings(self.structures, [lk.c.name for lk in self.culverts])
             except stc.StructureError as e:
+                raise EngineError(str(e))
+        if self.bridges:                    # with every crest in, whoever put it there
+            try:
+                self.breakline_warnings += bl.at_bridges(self.crest, self.bridges, self.grid, par,
+                                                         self.breach, self.structures)
+            except bl.BreaklineError as e:
                 raise EngineError(str(e))
 
     def snapshot_times(self):
@@ -431,7 +438,7 @@ class Engine:
         self.series = series
         self.n_src = len(s_cell)
         self.rain = rain
-        bblock, bbits = (br.kernel_pack(d.bridges, d.bridge_settings) if d.bridges
+        bblock, bbits = (br.kernel_pack(d.bridges, d.bridge_settings, fric2d=d.fric2d) if d.bridges
                          else (np.zeros(0), []))
         if d.structures is not None and d.structures.faces:
             # weir / road / gate faces join the crest block (structure.py); a gate's opening is
@@ -1084,6 +1091,7 @@ def _run(d, bk, progress, cancel, say):
         "mass_error_m3": v_end - v_start - (tot["vin"] + tot["rain"]) + tot["vout"]
         + tot["runon"] - tot.get("ret", 0.0),
         "outflow_rounding_m3": edge_rounding(d.sim_time),
+        "acc_peak_depth_m": float(hmax[ok].max(initial=0.0)),     # outputs.manifest_warnings
         "window": list(eng.win) if eng.win else None,
     }
     if lo is not None:
@@ -1112,7 +1120,8 @@ def _run(d, bk, progress, cancel, say):
     if d.bridges:
         stats["bridges"] = br.summary(d.bridges, d.bridge_settings, say)
     if struct_on:
-        stc.write_series(root, d.structures, struct_rows, [lk.c.name for lk in d.culverts])
+        stc.write_series(root, d.structures, struct_rows, [lk.c.name for lk in d.culverts],
+                         d.culverts)
         peaks = [max([abs(r[1][k]) for r in struct_rows] or [0.0])
                  for k in range(len(d.structures.rows))]
         stats["structures"] = stc.summary(d.structures, peaks, say)

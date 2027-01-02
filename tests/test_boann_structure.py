@@ -20,9 +20,11 @@ import json
 import os
 import shutil
 import tempfile
+from types import SimpleNamespace as NS
 
 import numpy as np
 
+from boann.hydro import bc9
 from boann.hydro import engine_acc9 as e9
 from boann.hydro import engine_accq as eaq
 from boann.hydro import engine_fv as ef
@@ -255,6 +257,144 @@ def test_boann_structure_road_culvert_crossing():
             shutil.rmtree(d, ignore_errors=True)
 
 
+def test_boann_structure_two_on_one_face_lose_none_silently():
+    """18.0.0: of two structures on one cell face the later in the file had it, and the other could be
+    gone with no word. A gate inside a crest line keeps its face in either order, a low weir after the
+    line keeps its own with a warning, and a structure left with no face stops, as two gates on one do."""
+    crest = ("crest", "weir", [(50, 0), (50, 100)], {"crest_z": 5.0})
+    gate = ("gate", "gate", [(50, 40), (50, 60)], {"sill": 2.0, "opening": 1.0, "width": 15.0})
+    low = ("low", "weir", [(50, 40), (50, 60)], {"crest_z": 3.0})
+
+    def place(*feats):
+        return stc.place([stc.Structure(n, k, xy, None, p) for n, k, xy, p in feats],
+                         bc9.Grid(10, 10, 10.0), np.zeros((10, 10)))
+
+    def stops(*feats):
+        try:
+            place(*feats)
+        except stc.StructureError as e:
+            assert all(f[0] in str(e) for f in feats), str(e)
+            return
+        raise AssertionError("ran: {}".format([f[0] for f in feats]))
+
+    for order in ((crest, gate), (gate, crest)):
+        p = place(*order)
+        held = {s.name: (n, w) for s, n, w in zip(p.rows, p.nfaces, p.share)}
+        assert held == {"crest": (8, 1.0), "gate": (2, 0.75)} and not p.warnings, (held, p.warnings)
+        assert sorted(v for v, r in p.faces.values() if p.rows[r].name == "gate") == [2.0, 2.0]
+    # the faces a gate takes from a slanted line leave the line's share of each face as it was
+    slant = ("slant", "weir", [(0, 0), (100, 100)], {"crest_z": 5.0})
+    assert place(slant, ("g", "gate", [(40, 40), (60, 60)], gate[3])).share[0] == place(slant).share[0]
+    p = place(crest, low)
+    assert p.nfaces == [8, 2] and len(p.warnings) == 1 and "low" in p.warnings[0], p.warnings
+    stops(low, crest)
+    stops(gate, ("gate2",) + gate[1:])
+    stops(("short", "weir") + low[2:], gate)
+    # each pair counts the faces the later line really holds, not those a gate has since
+    p = place(crest, low, ("gate", "gate", [(50, 40), (50, 50)], gate[3]))
+    assert p.nfaces == [8, 1, 1] and "on 1 cell face" in p.warnings[0] and "y 55" in p.warnings[0], p.warnings
+    # two roads of one height on the same coarse faces: one flood, whichever has them
+    p = place(crest, ("other", "weir", [(52, 0), (52, 100)], {"crest_z": 5.1}))
+    assert p.nfaces == [0, 10] and "crest has no face left" in p.warnings[0], p.warnings
+
+
+def test_boann_structure_opening_beside_a_slanted_crest_is_told():
+    """18.0.0: each line is snapped from its own ends, so a gate drawn on a crest line 1.7 degrees off the grid
+    stood one cell beside it and passed nothing, with no word."""
+    def place(*feats):
+        return stc.place([stc.Structure(n, k, xy, None, p) for n, k, xy, p in feats],
+                         bc9.Grid(20, 20, 5.0), np.zeros((20, 20)))
+
+    def at(y):
+        return 50.0 + 0.03 * (100.0 - y), float(y)
+
+    def gate(ya, yb):
+        return "gate", "gate", [at(ya), at(yb)], {"sill": 0.0, "opening": 1.0}
+
+    def crest(*ys):
+        return "crest", "weir", [at(y) for y in ys], {"crest_z": 3.0}
+
+    for order in ((crest(100, 0), gate(50, 30)), (gate(50, 30), crest(100, 0))):
+        try:
+            place(*order)
+        except stc.StructureError as e:
+            assert "4 of its 4" in str(e) and "crest" in str(e), e
+        else:
+            raise AssertionError("a gate wholly beside its crest ran")
+    w = place(crest(100, 0), gate(55, 35)).warnings
+    assert len(w) == 1 and "gate" in w[0] and "3 of its 4" in w[0], w
+    w = place(crest(100, 0), ("low", "weir") + gate(50, 30)[2:3] + ({"crest_z": 0.5},)).warnings
+    assert len(w) == 1 and "low" in w[0] and "4 of its 4" in w[0], w
+    # the cure the message gives: the crest has a vertex at each end of the gate
+    p = place(crest(100, 50, 30, 0), gate(50, 30))
+    line = place(crest(100, 50, 30, 0)).faces
+    assert p.nfaces[1] == 4 and set(p.faces) == set(line) and not p.warnings, (p.nfaces, p.warnings)
+    # sub-grid FV places them again on its coarse grid, and only those faces count
+    stc.place([stc.Structure(n, k, xy, None, p) for n, k, xy, p in (crest(100, 0), gate(50, 30))],
+              bc9.Grid(20, 20, 5.0), np.zeros((20, 20)), check=False)
+    # a higher part of a line, and a gate between the ends of two crests, hold no water by mistake
+    assert not place(crest(100, 0), ("high", "weir") + gate(50, 30)[2:3] + ({"crest_z": 4.0},)).warnings
+    assert not place(crest(100, 50), gate(50, 30), ("south",) + crest(30, 0)[1:]).warnings
+
+
+def test_boann_structure_reported_flow_is_what_crossed_a_slanted_line():
+    """18.0.0: a line north-west to south-east reported no flow, one that turns back a part of it: the
+    faces' east and south flows were added as they are. The flow reported over the run is now the water
+    found on the other side of the line (ACC, FV1), and along the grid it is positive east and south."""
+    need_cpu_build()
+    n, dx = 20, 5.0
+    j, i = np.indices((n, n))
+    bay = (i >= 6) & (i < 14) & (j < 14)
+    for engine in ("acc", "fv1"):
+        for line, pool in (([[50, 0], [50, 100]], i < 10), ([[0, 50], [100, 50]], j < 10),
+                           ([[0, 100], [100, 0]], i <= j),
+                           ([[30, 100], [30, 30], [70, 30], [70, 100]], bay)):
+            d = tempfile.mkdtemp(prefix="stf_")
+            try:
+                par = _channel(d, [({"type": "weir", "name": "w", "crest_z": 1.0}, line)], 0.0,
+                               np.zeros((n, n)), dx=dx, W=n * dx, east="CLOSED", sim=20.0,
+                               h0=np.where(pool, 1.5, 0.0), extra=("massint 0.05",))
+                peak = RUN[engine](par)["structures"][0]["peak_q_m3s"]
+                t, q = np.loadtxt(os.path.join(d, "res", "run.structure"), skiprows=1).T
+                said = float(np.sum(q * np.diff(t, prepend=0.0)))      # a row has its last step's flow
+                went = float(_eta(d, np.zeros((n, n)))[~pool].sum()) * dx * dx
+                assert went > 300.0 and abs(said - went) < 0.02 * went, (engine, line, said, went)
+                assert abs(peak - np.abs(q).max()) < 1e-3, (engine, line, peak)
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_structure_crossing_adds_up_whichever_way_the_stream_runs():
+    """18.0.0: with a stream to the west or north the road's flow is negative and the culvert's positive, and
+    the crossing's total was the one less the other. Near a bend the stretch the culvert crosses counts."""
+    grid, d = bc9.Grid(10, 10, 10.0), tempfile.mkdtemp(prefix="stw_")
+    try:
+        for line in ([(50, 0), (50, 100)], [(0, 50), (100, 50)], [(0, 100), (100, 0)], [(0, 0), (100, 100)]):
+            p = stc.place([stc.Structure("rd", "road", line, None, {"crest_z": 1.0, "culvert": "c"})], grid,
+                          np.zeros((10, 10)))
+            u, v = np.diff(np.asarray(line, float), axis=0)[0] / 10.0
+            for way in (1.0, -1.0):
+                # 1 m2/s over the road the way the culvert runs: to the left of the line as drawn, or back
+                a, b = (50.0 + way * v, 50.0 - way * u), (50.0 - way * v, 50.0 + way * u)
+                over = stc.face_flows(p, np.full((10, 11), way * np.sign(-v)),
+                                      np.full((11, 10), way * np.sign(-u)), 10.0)
+                assert abs(over[0]) == 10.0 * len(p.faces), (line, way, over)
+                stc.write_series(os.path.join(d, "r"), p, [[0.0, over, [2.0]]], ["c"],
+                                 [NS(c=NS(name="c", up=a, dn=b))])
+                with open(os.path.join(d, "r.structure")) as f:
+                    said = float(f.read().split()[-1])
+                assert said == abs(over[0]) + 2.0, (line, way, over, said)
+        # under the first stretch 2 m from its end; the culvert's middle is nearer the second
+        p = stc.place([stc.Structure("rd", "road", [(50, 0), (50, 50), (100, 50)], None,
+                                     {"crest_z": 1.0, "culvert": "c"})], grid, np.zeros((10, 10)))
+        stc.write_series(os.path.join(d, "r"), p, [[0.0, [50.0], [2.0]]], ["c"],
+                         [NS(c=NS(name="c", up=(40.0, 48.0), dn=(80.0, 48.0)))])
+        with open(os.path.join(d, "r.structure")) as f:
+            assert float(f.read().split()[-1]) == 52.0
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_boann_structure_lake_at_rest():
     """Still water over a weir crest stays still (no flux between equal levels), and water below
     the crest stays behind it (ACC, NIT, FV1, FV2 and DG2)."""
@@ -435,7 +575,6 @@ def test_boann_structure_sudden_gate_acts_at_its_knot():
 def test_boann_structure_sudden_times_are_the_fast_knots():
     """A gate is sudden where it moves over a tenth of its largest opening within 10 s of a knot; a slow
     ramp and a constant opening have no such knot."""
-    from types import SimpleNamespace as NS
 
     def times(*knots):
         op = NS(ts=np.array([t for t, _v in knots], float), vs=np.array([v for _t, v in knots], float))

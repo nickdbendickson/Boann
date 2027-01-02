@@ -18,7 +18,14 @@ line gives the same face a crest the higher one holds.
 
 A bare-earth DEM shows a road over a culvert, or a bridge's approach fill, as a dam. Give the
 culverts (culvertfile) or cut the openings in the DEM named here; otherwise the crest shuts them.
-A bridge (bridgefile) needs its opening cut too: the run stops or warns at one (at_bridges).
+A bridge (bridgefile) needs its opening cut too: the run stops or warns at one
+(breakline.at_bridges).
+
+A fine cell with no height (NoData, or outside that DEM) is read as the model's own ground there:
+lidar often has none on water, and a creek through a fill must not be dammed. So a void right
+across a real fill opens it too; the run says how many faces a void left open or lowered. Where the
+deck's own DEM has no ground either it is a wall, as in the solver. A model cell with no height at
+all in that DEM gets no crest.
 
 A cell keeps one water level. On sub-grid FV a large cell cut by a fill therefore still joins the
 water on its two sides, and only its faces hold: cells near the fill's own width hold best.
@@ -34,6 +41,7 @@ RISE = 0.1              # m
 FIT = 1e-3              # of a fine cell: how far the two grids' edges may be apart at the origin
 DRIFT = 0.1             # of a fine cell: and at the far edge of the model's grid
 BATCH = 4_000_000       # fine cells worked on at once
+TIE = 0.01              # m: a void is a cell's lowest point only when lower than the rest by this
 
 
 def asked(par):
@@ -85,7 +93,7 @@ def lowest_pass(left, right, low_left, low_right):
 
 
 def _tiles(fine, grid, name):
-    """The fine ground cut into the model's cells: (ny, nx, n, n), inf where there is none."""
+    """The fine ground cut into the model's cells: (ny, nx, n, n), inf where it has no height."""
     n = int(round(grid.dx / fine.dx))
     if n < 2 or abs(grid.dx - n * fine.dx) > FIT * fine.dx:
         raise brk.BreaklineError(
@@ -111,13 +119,34 @@ def _tiles(fine, grid, name):
     return a.reshape(grid.ny, n, grid.nx, n).swapaxes(1, 2)
 
 
-def faces(fine, grid, base_x, base_y, rise=RISE, name="given"):
+def _fill_voids(t, grid, own):
+    """Give the cells of t (_tiles) with no height the ground of the deck's own DEM, own = (its grid,
+    its heights); they stay a wall where that has none. Returns which were filled. No lower than
+    the model's ground: a building on a pad is a void too, and as the lowest point of its cell it
+    would make the pad a wall round the cell."""
+    og, oz = own
+    n, m = t.shape[2], int(round(grid.dx / og.dx))
+    ground = np.full((grid.ny * m, grid.nx * m), np.inf)            # past own's edge: none
+    shape = og.ny, og.nx
+    ground[:og.ny, :og.nx] = np.where(np.reshape(og.valid, shape), np.reshape(oz, shape), np.inf)
+    y, x = (((np.arange(k * n) + 0.5) * m / n).astype(int) for k in t.shape[:2])
+    ground = ground[np.ix_(y, x)].reshape(grid.ny, n, grid.nx, n).swapaxes(1, 2)
+    void = np.isinf(t) & np.isfinite(ground)
+    t[void] = ground[void]
+    return void
+
+
+def faces(fine, grid, base_x, base_y, rise=RISE, name="given", own=None):
     """CrestFaces of the grid's inner faces whose lowest pass stands more than rise over the ground
-    the solver has there: base_x (ny, nx + 1) and base_y (ny + 1, nx), by the kernels' face index."""
+    the solver has there: base_x (ny, nx + 1) and base_y (ny + 1, nx), by the kernels' face index.
+    Its open: the faces with no crest, or a lower one, only because the pass runs through a void.
+    own: _fill_voids; without it a void is a wall."""
     t = _tiles(fine, grid, name)
     n = t.shape[2]
     ok = np.asarray(grid.valid, bool).reshape(grid.ny, grid.nx) & np.isfinite(t).any(axis=(2, 3))
-    low = lowest(t)
+    hole = _fill_voids(t, grid, own) if own and np.isinf(t).any() else np.zeros(t.shape, bool)
+    void = hole.any(axis=(2, 3))
+    low = lowest(np.where(hole, t + TIE, t) if void.any() else t)
     crest = brk.CrestFaces()
     step = max(1, BATCH // (2 * n * n))
     for ax, base in ((0, base_x), (1, base_y)):
@@ -132,6 +161,13 @@ def faces(fine, grid, base_x, base_y, rise=RISE, name="given"):
             a = [t[r, c], t[q], low[r, c], low[q]]
             p = lowest_pass(*(a if ax == 0 else [v.swapaxes(1, 2) for v in a]))
             up = np.isfinite(p) & (p > base[fr, fc] + rise)
+            g = np.flatnonzero(void[r, c] | void[q])
+            if len(g):                # the pass with the voids as walls: the fill beside them
+                a = [np.where(hole[i], np.inf, t[i]) for i in ((r[g], c[g]), (q[0][g], q[1][g]))]
+                a += [lowest(v) for v in a]
+                wall = lowest_pass(*(a if ax == 0 else [v.swapaxes(1, 2) for v in a]))
+                less = np.isfinite(wall) & (wall > np.maximum(p, base[fr, fc])[g] + rise)
+                crest.open += [(ax, f) for f in (fr * wide + fc)[g[less]].tolist()]
             for f, zc in zip((fr * wide + fc)[up].tolist(), p[up].tolist()):
                 crest[(ax, f)] = zc
     return crest
@@ -146,40 +182,10 @@ def cell_base(z):
     return bx, by
 
 
-def at_bridges(auto, bridges, grid, name):
-    """(shut, notes) of the automatic crests `auto` {(axis, f): crest} at the bridges. The solvers
-    take a crest on a bridge's face for the opening's bed. shut: the names of the bridges with a
-    crest at or over the low chord on every face that has an opening, so nothing passes under the
-    deck. notes: a line for each other bridge where two faces in three or more have a crest over
-    the middle of the opening (half way from the face's bed to the low chord) on them or on the
-    next face along the flow. That may be the deck or a fill beside the bridge's faces, or a sill
-    or levees that are really there, so it only warns. (Two in three: on 720 layouts at ten
-    angles every deck right across had as many, and 2 of the 360 sound openings had; 48 of 360
-    with a levee at each end, at bridges two or three cells long.)"""
-    shut, notes = [], []
-    for pb in bridges:
-        faces = [(ax, f, bed) for (ax, f, _, _), bed in zip(pb.faces, pb.face_bed)
-                 if pb.low_chord > bed]
-        on = near = 0
-        for ax, f, bed in faces:
-            step = 1 if ax == 0 else grid.nx
-            c = [auto.get((ax, f + k * step), -np.inf) for k in (-1, 0, 1)]
-            on += c[1] >= pb.low_chord
-            near += max(c) > 0.5 * (bed + pb.low_chord)
-        if faces and on == len(faces):
-            shut.append(pb.b.name)
-        elif 3 * near >= 2 * len(faces) > 0:
-            notes.append("bridge {}: an automatic crest stands over the middle of the opening on, "
-                         "or next to, {} of its {} faces, and a crest on a bridge's face is the "
-                         "opening's bed. If {} has the deck or a fill in the opening, cut it out of "
-                         "that DEM".format(pb.b.name, near, len(faces), name))
-    return shut, notes
-
-
-def load(par, wd, grid, z, crest, base=None, notes=None, bridges=()):
+def load(par, wd, grid, z, crest, base=None, notes=None, own=None):
     """crest (the drawn lines' CrestFaces) with the automatic crests put in, the higher one of a
     face kept. z: the model's ground, for the height checks; base: (base_x, base_y), else from z.
-    bridges: the deck's placed bridges (bridge.Placed), for at_bridges' stop and warnings."""
+    own: the deck's own (grid, z) when grid is a coarser one."""
     from . import deckio as dio
     name = str(par["autocrest"])
     try:
@@ -197,16 +203,19 @@ def load(par, wd, grid, z, crest, base=None, notes=None, bridges=()):
     out = brk.CrestFaces(crest or {})
     for a in ("unread", "open", "carried"):
         setattr(out, a, list(getattr(crest, a, [])))
-    auto = faces(fine, grid, *(base or cell_base(z)), rise=rise, name=name)
-    shut, said = at_bridges(auto, bridges, grid, name)
-    if shut:
-        raise brk.BreaklineError(
-            "the automatic crests from {0} stand at or over the low chord on every face of the "
-            "bridge{1} {2}: nothing would pass under the deck. That DEM has the deck, or a fill, "
-            "in the opening. Cut the opening out of {0}, down to the ground under the deck".format(
-                name, "s" if len(shut) > 1 else "", ", ".join(shut)))
-    if notes is not None:
-        notes.extend(said)
+    auto = faces(fine, grid, *(base or cell_base(z)), rise=rise, name=name,
+                 own=own or (grid, z))
+    gone = [key for key in auto.open if key not in out]      # a drawn line may hold the face
+    if gone and notes is not None:
+        x, y = brk._face_xy(gone[0], grid)
+        notes.append(
+            "the autocrest DEM {} has no height (NoData, or outside it) where the lowest pass crosses "
+            "{} face(s), the first at x {:.0f}, y {:.0f}. The model's own ground stands for the void, "
+            "as it is mostly water (a creek through a fill), so they are open or get a lower crest "
+            "than the fill beside it. Where the fill has no opening, fill the void in that DEM or "
+            "draw a breakline there.".format(
+                name, len(gone), x, y))
+    out.auto = {key for key, zc in auto.items() if zc > out.get(key, -np.inf)}
     for key, zc in auto.items():
         out.put(key, zc)
     return out

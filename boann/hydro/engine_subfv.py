@@ -36,7 +36,7 @@ from . import fvdeck as mfe
 from . import engine_fv as mff
 
 NAME = "Boann, sub-grid finite volume (coarse HLLC with LiDAR sub-cells, on the GPU via Metal)"
-VERSION = "0.6.2"   # 0.6.2 (Boann 17.1.1): about a third of the memory on a large fine grid (grids filled in place and let go once read, tables and level look-up some rows at a time, result grids written one at a time); every result file is the same.
+VERSION = "0.7.0"   # 0.7.0 (Boann 18.0.0): the step counts what two cells swap through a face (r 3 and up); a bridge at a slant to the grid passes only its deck line's own flow; 0.6.2 (Boann 17.1.1): about a third of the memory on a large fine grid (grids filled in place and let go once read, tables and level look-up some rows at a time, result grids written one at a time); every result file is the same.
 # was: VERSION = "0.6.1"   # 0.6.1 (Boann 17.0.5): the outflow floor of a FREE edge stops at the wave speed; a flood that still sped up there left a false spike behind the edge.
 # was: VERSION = "0.6.0"   # 0.6.0 (Boann 17.0.0): FREE is taken per edge cell, links that share a cell are held to the water it has; 0.5.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt_sub), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell.
 # was: VERSION = "0.5.0"    # 0.5.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
@@ -62,7 +62,7 @@ _f, _setf = mfe._f, mfe._setf
 class Deck(mfe.Deck):
     """An ordinary Runner deck, plus the sub-grid coarsening factor r (deck keyword 'subgrid')."""
 
-    AUTOCREST = False        # the engine puts them on the coarse faces, not on the deck's own grid
+    AUTOCREST = False        # the engine puts them on the coarse faces, and checks the bridges there
 
     def __init__(self, par_path):
         super().__init__(par_path)
@@ -140,11 +140,17 @@ class Engine:
             try:
                 self.crest = atc.load(d.par, d.wd, self.cgrid, t.zbed, self.crest,
                                       base=(zfx.min(axis=2), zfy.min(axis=2)),
-                                      notes=d.breakline_warnings, bridges=self.bridges)
+                                      notes=d.breakline_warnings, own=(d.grid, d.z))
             except brk.BreaklineError as e:
                 raise EngineError(str(e))
             except (OSError, ValueError) as e:
                 raise EngineError("cannot read the autocrest DEM: {}".format(e))
+        if self.bridges:                    # with every crest in, whoever put it there
+            try:
+                d.breakline_warnings += brk.at_bridges(self.crest, self.bridges, self.cgrid, d.par,
+                                                       placed=self.structures)
+            except brk.BreaklineError as e:
+                raise EngineError(str(e))
         if lean:
             d.z = None                                # dem_fine holds the ground from here
         if self.crest:
@@ -265,9 +271,16 @@ class Engine:
             p.zbase = z0
         p.side = int(side)
         # first step's dt: still-water wave speed of the deepest cell
-        h0c = self.depth2()
-        h0max = float(h0c.max()) if h0c.size else 0.0
-        w0 = math.sqrt(G * h0max) if h0max > DRY_M else math.sqrt(G * DRY_M)
+        eta0 = self.eta2()
+        h0c = np.maximum(eta0 - t.zbed, 0.0)
+        w0 = math.sqrt(G * max(float(h0c.max()) if h0c.size else 0.0, DRY_M))
+        if r > 2 and h0c.any():
+            # no step before this one has counted what the cells swap (mf_swap_rate in the kernel): from a
+            # cell's depth and volume V alone, K = c min(1.5 dx h0 / V, 1.2 r / dx), on both sides of a
+            # face (1.5: by the same eigenvalues, and a cell wet all over adds nothing)
+            V = np.maximum(a["V"].reshape(h0c.shape), 1e-12)
+            k = 2 * 0.245 * np.minimum(1.5 * dxc * dxc * h0c / V, 1.2 * r)
+            w0 = max(w0, float((np.sqrt(G * h0c) * k).max()))
         a["st"][S_WMAX] = np.float32(w0).view(np.uint32)
 
     def _place(self, d, t, okc):
@@ -575,7 +588,8 @@ def _run(d, bk, progress, cancel, say):
     if eng.bridges:
         stats["bridges"] = brg.summary(eng.bridges, eng.bridge_settings, say)
     if struct_on:
-        stc.write_series(root, eng.structures, struct_rows, [lk.c.name for lk in eng.culverts])
+        stc.write_series(root, eng.structures, struct_rows, [lk.c.name for lk in eng.culverts],
+                         eng.culverts)
         peaks = [max([abs(rw[1][k]) for rw in struct_rows] or [0.0])
                  for k in range(len(eng.structures.rows))]
         stats["structures"] = stc.summary(eng.structures, peaks, say)

@@ -391,6 +391,70 @@ def test_boann_bridge_pressure_flow_matches_hecras():
                 shutil.rmtree(d, ignore_errors=True)
 
 
+def _turned(engine, deg, q, tail, bridge="", extra=(), sim=900.0, dx=2.0):
+    """Depth 20-40 m upstream of x = 100 m in B1's channel (20 m wide, closed sides, n 0.02) turned
+    `deg` to the grid, the east end held at `tail`; bridge: the bridge's key=value words."""
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    nx, ny = int(round((200.0 * c + 20.0) / dx)), int(round((200.0 * s + 60.0) / dx))
+    j, i = np.mgrid[0:ny, 0:nx]
+    x, y = (i + 0.5) * dx, (ny - j - 0.5) * dx
+    # 30.5: an opening of 20 m at 4 degrees (ten faces) and of 19.8 m at 45 (fourteen)
+    x0, y0 = nx * dx - 200.0 * c, 30.5 if deg else 30.0
+    along, off = (x - x0) * c + (y - y0) * s, (y - y0) * c - (x - x0) * s
+    chan = (np.abs(off) <= 10.0) & (along >= 0.0)
+    inn = chan & (along < 8.0)
+    d = tempfile.mkdtemp(prefix="b1t_")
+    try:
+        cc._asc(os.path.join(d, "dem.asc"), np.where(chan, 0.0, 30.0), dx)
+        cc._asc(os.path.join(d, "start.asc"), np.where(chan, tail, 0.0), dx)
+        cc._write(d, "run.bci", "".join("P {} {} QVAR inflow\n".format(a, b)
+                                        for a, b in zip(x[inn], y[inn]))
+                  + "E 0 {} HFIX {}\n".format(ny * dx, tail))
+        cc._write(d, "run.bdy", "t\ninflow\n2 seconds\n{0} 0\n{0} {1}\n".format(
+            q / (dx * inn.sum()), sim + 100.0))
+        lines = ["DEMfile dem.asc", "startfile start.asc", "bcifile run.bci", "bdyfile run.bdy",
+                 "resroot run", "dirroot res", "sim_time {}".format(sim), "initial_tstep 1",
+                 "massint {}".format(sim), "saveint {}".format(sim), "fpfric 0.02"]
+        if bridge:
+            bx, by = x0 + 100.0 * c, y0 + 100.0 * s
+            cc._write(d, "run.bridge", "b1 {} {} {} {} {}\n".format(
+                bx - 12.0 * s, by + 12.0 * c, bx + 12.0 * s, by - 12.0 * c, bridge))
+            lines.append("bridgefile run.bridge")
+        run = {"acc": e9.run_par, "nit": en.run_par, "fv1": ef.run_par}[engine]
+        run(cc._par(d, lines, extra), backend="cpu", log=_quiet)
+        h = read_asc(sorted(glob.glob(os.path.join(d, "res", "run-*.wd")))[-1])
+        return float(h[chan & (np.abs(off) < 6.0) & (along > 60.0) & (along < 80.0)].mean())
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_boann_bridge_at_a_slant_holds_back_what_it_does_along_the_grid():
+    """200 m3/s in B1's channel with no piers, along the grid and turned 45 degrees: the level
+    upstream of the bridge is the same within 0.1 m with a free outlet (low chord 3 m; 2.75 m
+    with no bridge), and on ACC with a drowned one (2 m). The turned deck line is 1.41 times as
+    many faces long; each passed the whole cap, and the turned bridge held nothing back. At 4
+    degrees on ACC the line has no step in the water, so its faces must pass all but the whole cap:
+    the share 1 / (|ux| + |uy|) for each lifted the level 0.3 m too high."""
+    need_cpu_build()
+    for engine, low, degs in (("acc", 3.0, (4, 45)), ("acc", 2.0, (4, 45)), ("nit", 3.0, (45,)),
+                              ("fv1", 3.0, (45,))):
+        extra = ["subgrid 1"] if engine == "nit" else []
+        up = [_turned(engine, deg, 200.0, 2.5, "deck_top=8 low_chord={}".format(low), extra)
+              for deg in (0,) + degs]
+        assert up[0] > 3.2 and max(abs(u - up[0]) for u in up) < 0.1, (engine, low, up)
+
+
+def test_boann_bridge_pier_drag_at_45_degrees_is_the_drag_along_the_grid():
+    """80 m3/s at 2.5 m tailwater past heavy piers (Cd 6, so the loss stands out) on FV1: turned 45
+    degrees the piers lift the level upstream by what they do along the grid, within 15 %. The
+    water crosses each face of the turned line with 0.71 of its speed, which halved the drag."""
+    need_cpu_build()
+    piers = "deck_top=8 low_chord=7 piers=3 pier_width=1 pier_cd=6"
+    lift = [_turned("fv1", deg, 80.0, 2.5, piers, ["bridge_rules drag"])
+            - _turned("fv1", deg, 80.0, 2.5) for deg in (0, 45)]
+    assert lift[0] > 0.05 and abs(lift[1] / lift[0] - 1.0) < 0.15, lift
+
+
 def test_boann_bridge_fv2_rules_are_fv1s_byte_for_byte():
     """kernels_fv2.metal carries the same copy of kernels_fv.metal's bridge rules (MF_OK_BX to
     the end of mf_bdrag) as DG2."""

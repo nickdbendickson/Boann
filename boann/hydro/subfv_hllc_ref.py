@@ -112,6 +112,24 @@ def _hllc(AL, WL, I1L, uL, vL, AR, WR, I1R, uR, vR):
     return FA, FN, FT, smax
 
 
+def _swap_face(A, W, un, P, V):
+    """How fast the faces on one side of the cells turn over the cells' level and momentum (mf_swap_face)."""
+    return np.maximum(W / P, A / np.maximum(V, 1e-12)) * (np.abs(un) + np.sqrt(G * A / np.maximum(W, 1e-12)))
+
+
+def _swap_rate(w, e, n, s):
+    """How fast each cell's water can turn over through its faces (1/s), for the step (Boann 18.0.0;
+    mf_swap_rate in kernels_subfv.metal says why)."""
+    big = np.maximum(np.maximum(w, e), np.maximum(n, s))
+    side = 0.6 * (np.abs(e - w) + np.abs(s - n))
+    return np.maximum(0.5 * (w + e + n + s), np.maximum(big, side))
+
+
+def _swap_speed(s, KL, KR, dx):
+    """The wave speed a face counts at in the step (mf_swap_speed)."""
+    return np.where(s > 0.0, np.maximum(s, 0.245 * dx * (KL + KR)), s)
+
+
 def _edge(zf, wsub, etac, A, W, I1, un, ut, dzo, und, sgn):
     """One line of FREE domain-edge faces (Boann 14.0.0), mirrors mf_subfv_edge: the ghost beyond
     the edge holds the edge cell's surface lowered by dzo (<= 0: the larger of the lowest-sub-cell
@@ -207,6 +225,13 @@ class SubFVHLLCRef:
         eta = self.eta
         u, v = self._vel()
         wsub = t.wsub
+        if t.r > 2:
+            zfx, _, zfy, _ = sg.all_faces(t)
+            P = np.maximum(sg.cell_area(eta, t.s, t.asub), t.asub)
+            K = _swap_rate(_swap_face(*_recon(eta, zfx[:, :-1], wsub)[:2], u, P, self.V),
+                           _swap_face(*_recon(eta, zfx[:, 1:], wsub)[:2], u, P, self.V),
+                           _swap_face(*_recon(eta, zfy[:-1], wsub)[:2], v, P, self.V),
+                           _swap_face(*_recon(eta, zfy[1:], wsub)[:2], v, P, self.V))
 
         FAx = np.zeros((ny, nx + 1))
         FNx = np.zeros((ny, nx + 1))
@@ -228,6 +253,8 @@ class SubFVHLLCRef:
             okf = self.ok[:, :-1] & self.ok[:, 1:]
             FA, FN, FT, sm = _hllc(AL, WL, ilL, u[:, :-1], v[:, :-1],
                                    AR, WR, ilR, u[:, 1:], v[:, 1:])
+            if t.r > 2:
+                sm = _swap_speed(sm, K[:, :-1], K[:, 1:], dx)
             FAx[:, 1:nx] = np.where(okf, FA, 0.0)
             FNx[:, 1:nx] = np.where(okf, FN, 0.0)
             FTx[:, 1:nx] = np.where(okf, FT, 0.0)
@@ -243,6 +270,8 @@ class SubFVHLLCRef:
             okf = self.ok[:-1, :] & self.ok[1:, :]
             FA, FN, FT, sm = _hllc(AU, WU, ilU, v[:-1, :], u[:-1, :],
                                    AD, WD, ilD, v[1:, :], u[1:, :])
+            if t.r > 2:
+                sm = _swap_speed(sm, K[:-1, :], K[1:, :], dx)
             FAy[1:ny, :] = np.where(okf, FA, 0.0)
             FNy[1:ny, :] = np.where(okf, FN, 0.0)
             FTy[1:ny, :] = np.where(okf, FT, 0.0)
@@ -424,7 +453,7 @@ class SubFVHLLCRef:
         """Advance to t_end with a wave-speed CFL step (dt = cfl dx / max(|u| + c))."""
         t = 0.0
         while t < t_end - 1e-9:
-            w = self.max_wave_speed()
+            w = max(self.max_wave_speed(), self._smax)      # _smax: the last step's faces, as the kernel
             dt = self.cfl * self.dx / max(w, 1e-9)
             if dt_max:
                 dt = min(dt, dt_max)

@@ -1194,6 +1194,28 @@ kernel void k_begin_subfv(MF_ARGS_SUBFV) {
     st[S_QOUT2] = 0u;
 }
 
+// How fast a cell's water can turn over through its faces (1/s), for the step (Boann 18.0.0). A channel
+// along a cell line stands on a strip 1/r wide in each cell, behind a face a whole cell long: a step by dx
+// overshot the one before and the water jumped from cell to cell, growing (r >= 3). Each face turns over
+// the level at wave speed x W / P (its wet width, the cell's wet area) and the momentum at wave speed
+// x A / V (its area, the cell's volume): the larger counts, as with water on the banks P is the whole cell
+// but the strip still holds the volume. A step is short enough while dt (K of a cell + K of the next) <= 2,
+// K = half the sum of the four faces w e n s, the largest, or 0.6 of what has no like across the cell (0.6
+// by the eigenvalues of the scheme about still water, for cells wet in a corner).
+inline float mf_swap_face(device const float* zf, uint r, float wsub, float eta, float un, float g,
+                          float P, float V) {
+    float A, W, I1;
+    mf_face_recon(zf, r, wsub, eta, &A, &W, &I1);
+    float av = fmin(A / fmax(V, 1.0e-12f), 1.0f / wsub);     // never more but by rounding
+    return fmax(W / P, av) * (fabs(un) + sqrt(g * A / fmax(W, 1.0e-12f)));
+}
+
+inline float mf_swap_rate(float w, float e, float n, float s) {
+    float big = fmax(fmax(w, e), fmax(n, s));
+    float side = 0.6f * (fabs(e - w) + fabs(s - n));
+    return fmax(0.5f * (w + e + n + s), fmax(big, side));
+}
+
 // every cell: water-surface elevation from the current volume
 kernel void k_eta_subfv(MF_ARGS_SUBFV) {
     device float* sf = (device float*)st;
@@ -1205,6 +1227,24 @@ kernel void k_eta_subfv(MF_ARGS_SUBFV) {
     float asub = p.wsub * p.wsub;
     device const float* sc = s + (size_t)i * p.m;
     eta[i] = (ok[i] != 0) ? mf_invert_eta(sc, p.m, asub, V[i]) : sc[0];
+    if (p.r > 2u) {                          // at r 1 and 2 the step by dx is always short enough
+        uint R = p.r;
+        size_t fx = ((size_t)r * (nx + 1u) + c) * R, fy = (size_t)i * R;
+        float vf = MF_HVEL * p.dx * p.dx;
+        float u = mf_vel(Px[i], V[i], vf), v = mf_vel(Py[i], V[i], vf);
+        float P = fmax(mf_cell_area(sc, p.m, asub, eta[i]), asub);
+        // kept in lim until k_limit_subfv writes the limits there, after the faces have read it
+        lim[i] = mf_swap_rate(mf_swap_face(zfx + fx, R, p.wsub, eta[i], u, p.g, P, V[i]),
+                              mf_swap_face(zfx + fx + R, R, p.wsub, eta[i], u, p.g, P, V[i]),
+                              mf_swap_face(zfy + fy, R, p.wsub, eta[i], v, p.g, P, V[i]),
+                              mf_swap_face(zfy + fy + (size_t)nx * R, R, p.wsub, eta[i], v, p.g, P, V[i]));
+    }
+}
+
+// the wave speed a wet face counts at in the step: at cfl 0.45, dt (KL + KR) <= 0.45 / 0.245 = 1.84.
+// 0.245, not 1/4: between cells wet all over the sum is 4 s / dx, and it must not come out above s.
+inline float mf_swap_speed(float s, float KL, float KR, float dx) {
+    return (s > 0.0f) ? fmax(s, 0.245f * dx * (KL + KR)) : s;
 }
 
 // FREE-edge outflow floor: the Manning normal-depth velocity that the water-surface slope to the
@@ -1278,6 +1318,7 @@ kernel void k_faces_subfv(MF_ARGS_SUBFV) {
                 float uL = mf_vel(Px[l], V[l], vfloor), vL = mf_vel(Py[l], V[l], vfloor);
                 float uR = mf_vel(Px[rr], V[rr], vfloor), vR = mf_vel(Py[rr], V[rr], vfloor);
                 f = mf_hllc_sub(AL, WL, I1L, uL, vL, AR, WR, I1R, uR, vR, g);
+                if (R > 2u) f.smax = mf_swap_speed(f.smax, lim[l], lim[rr], dx);
                 if (p.side != 0u && (ok[l] & MF_OK_SIDEX) != 0u) {
                     uint l2 = (fcol >= 2u && ok[l - 1u] != 0) ? l - 1u : l;
                     uint r2 = (fcol + 1u < nx && ok[rr + 1u] != 0) ? rr + 1u : rr;
@@ -1343,6 +1384,7 @@ kernel void k_faces_subfv(MF_ARGS_SUBFV) {
                 float nU = mf_vel(Py[u], V[u], vfloor), tU = mf_vel(Px[u], V[u], vfloor);
                 float nD = mf_vel(Py[d], V[d], vfloor), tD = mf_vel(Px[d], V[d], vfloor);
                 f = mf_hllc_sub(AU, WU, I1U, nU, tU, AD, WD, I1D, nD, tD, g);
+                if (R > 2u) f.smax = mf_swap_speed(f.smax, lim[u], lim[d], dx);
                 if (p.side != 0u && (ok[u] & MF_OK_SIDEY) != 0u) {
                     uint u2 = (frow >= 2u && ok[u - nx] != 0) ? u - nx : u;
                     uint d2 = (frow + 1u < ny && ok[d + nx] != 0) ? d + nx : d;

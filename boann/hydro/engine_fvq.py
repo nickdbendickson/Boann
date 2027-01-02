@@ -62,7 +62,7 @@ from . import qtmesh
 from .fvdeck import Deck, _f, _setf
 
 NAME = "Boann, shock-capturing on a quadtree (HLLC finite volume, block quadtree)"
-VERSION = "0.10.2"   # 0.10.2 (Boann 17.0.5): the outflow floor of a FREE edge stops at the wave speed; a flood that still sped up there left a false spike behind the edge.
+VERSION = "0.11.0"   # 0.11.0 (Boann 18.0.0): a bridge at a slant to the grid passes only its deck line's own flow; 0.10.2 (Boann 17.0.5): the outflow floor of a FREE edge stops at the wave speed; a flood that still sped up there left a false spike behind the edge.
 # was: VERSION = "0.10.1"   # 0.10.1 (Boann 17.0.1): the culverts are planned in a kernel of their own (k_culv_plan_fvq): in k_begin_fvq they made PoCL 7.2 book rain and inflows double on processors with AVX-512; no other result moves.
 # was: VERSION = "0.10.0"   # 0.10.0 (Boann 17.0.0): FREE is taken per edge cell, links that share a cell are held to the water it has, a breach cuts the breaklines on its notch and opens on GPUs with memory of their own; 0.9.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell; on a FREE edge whose ground falls outward, the outflow speed there too.
 # was: VERSION = "0.9.0"    # 0.9.0 (Boann 16.0.0): each cell keeps what rounding leaves over of its depth in a run with rain (mf_add), so rain on deep water is all kept; without rain nothing moves.

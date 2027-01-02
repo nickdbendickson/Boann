@@ -785,11 +785,6 @@ def mass_csv(mass_path, csv_path, initial_volume=None, total=None):
 
 # -- polygons --------------------------------------------------------------------------------
 
-def _ring_area(r):
-    x, y = r[:, 0], r[:, 1]
-    return 0.5 * float(np.dot(x[:-1], y[1:]) - np.dot(x[1:], y[:-1]))
-
-
 def _simplify(ring):
     """Drop vertices on a straight run (the ring is closed: first == last)."""
     p = ring[:-1]
@@ -799,13 +794,6 @@ def _simplify(ring):
              ((prv[:, 1] == p[:, 1]) & (p[:, 1] == nxt[:, 1])))
     q = p[keep]
     return np.vstack([q, q[:1]])
-
-
-def _inside(px, py, ring):
-    x, y = ring[:-1, 0], ring[:-1, 1]
-    x2, y2 = ring[1:, 0], ring[1:, 1]
-    c = ((y > py) != (y2 > py)) & (px < (x2 - x) * (py - y) / np.where(y2 != y, y2 - y, 1.0) + x)
-    return bool(np.count_nonzero(c) % 2)
 
 
 def _split_loops(ring):
@@ -842,8 +830,10 @@ def polygonize(mask, xll, yll, dx):
     edges.append(np.stack([c, r + 1, c + 1, r + 1], 1))
     r, c = np.nonzero(inner & ~m[1:-1, :-2])        # left
     edges.append(np.stack([c, r, c, r + 1], 1))
+    lefts = r * (nx + 1) + c                        # the corners they start from, in order
     r, c = np.nonzero(inner & ~m[1:-1, 2:])         # right
     edges.append(np.stack([c + 1, r + 1, c + 1, r], 1))
+    rights = (r + 1) * (nx + 1) + c + 1
     e = np.concatenate(edges).astype(np.int64)
     if not len(e):
         return []
@@ -859,7 +849,7 @@ def polygonize(mask, xll, yll, dx):
         hi = np.searchsorted(s_sorted, v, "right")
         return [k for k in order[lo:hi] if not used[k]]
 
-    rings = []
+    rings, ring_of_left, run = [], np.zeros(len(lefts), np.int64), []
     for k0 in range(len(e)):
         if used[k0]:
             continue
@@ -892,29 +882,25 @@ def polygonize(mask, xll, yll, dx):
         for loop in _split_loops(ring):
             lp = np.asarray(loop, np.int64)
             xy = np.stack([xll + (lp % w) * dx, yll + (ny - lp // w) * dx], 1).astype(np.float64)
+            step = np.diff(lp)
+            ring_of_left[np.searchsorted(lefts, lp[:-1][step == w])] = len(rings)
+            upright = np.flatnonzero(np.abs(step) == w)
+            west = upright[np.argmin(lp[upright] % w)]
+            # the westmost side is a left edge on an outer ring, and on a hole a right edge, where
+            # a run of cells ends: the n-th left and the n-th right edge bound the n-th run
+            run.append(-1 if step[west] == w else np.searchsorted(rights, lp[west]))
             rings.append(_simplify(xy))
-    outers, holes = [], []
-    for rg in rings:
-        (outers if _ring_area(rg) > 0 else holes).append(rg)
-    polys = [[o] for o in outers]
-    areas = [_ring_area(o) for o in outers]
-    boxes = [(o[:, 0].min(), o[:, 0].max(), o[:, 1].min(), o[:, 1].max()) for o in outers]
-    for h in holes:
-        # a point a quarter cell to the left of the hole's first edge lies in a True cell
-        (x0, y0), (x1, y1) = h[0], h[1]
-        L = math.hypot(x1 - x0, y1 - y0) or 1.0
-        px = 0.5 * (x0 + x1) - 0.25 * dx * (y1 - y0) / L
-        py = 0.5 * (y0 + y1) + 0.25 * dx * (x1 - x0) / L
-        best = None
-        for i, o in enumerate(outers):
-            b = boxes[i]
-            if not (b[0] <= px <= b[1] and b[2] <= py <= b[3]):
-                continue
-            if (best is None or areas[i] < areas[best]) and _inside(px, py, o):
-                best = i
-        if best is not None:
-            polys[best].append(h)
-    return polys
+    # 18.0.0: whose hole it is, without trying every hole against every polygon (hours on 100 million
+    # cells): the run begins at the outer ring, or at another hole of it that lies further west
+    run = np.array(run)
+    outer = run < 0
+    own = np.where(outer, np.arange(len(rings)), ring_of_left[run])
+    while not outer[own].all():
+        own = own[own]
+    polys = {i: [rings[i]] for i in np.flatnonzero(outer)}
+    for i in np.flatnonzero(~outer):
+        polys[own[i]].append(rings[i])
+    return list(polys.values())
 
 
 def class_polygons(grid, edges, valid=None, open_top=True):
@@ -1158,6 +1144,13 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     elif held > 0 and clip > 0.001 * held:
         w.append("{:.3g} m3 of negative depth was clipped ({:.2f}% of the water)".format(
             clip, 100.0 * clip / held))
+    deep = stats.get("acc_peak_depth_m") or stats.get("max_depth_coarse_m") or 0.0      # ACC and accq, or NIT
+    if deep > 10.0:
+        # 18.0.0: up to 17.1.7 a cap on a face's flow held ACC's false front piles near 20 m
+        w.append("the water is {:.1f} m deep at its deepest. ACC and NIT pile a fast front up far too deep (2 to 6 "
+                 "times FV1's depth in tests): in valleys that fall about 1 in 100 or more, all the way down from "
+                 "a dam that fails at once, and where a level edge rises quickly. Check such a flood with "
+                 "solver fv or fv2. A pool at rest is not affected".format(deep))
     w.extend(stats.get("resume_warnings") or ())     # tracker.py: products that miss the first run
     w.extend(stats.get("snapshot_warnings") or ())   # restart.py: snapshots gone or another run's
     skipped, sim = stats.get("skipped_s") or 0.0, stats.get("sim_time_s") or 0.0
@@ -1520,6 +1513,8 @@ def post_run(par_path, stats, solver=None, products=None, command=None, started=
             "is made in several passes and cannot go on from a restart file"]
     if left:
         run["warnings"] = list(run["warnings"]) + [left_over_warning(left)]
+    if stats.get("notes"):              # NIT, sub-grid FV: what the run ignored, and its limits
+        run["notes"] = list(stats["notes"])
     if stats.get("losses"):
         run["losses"] = dict(stats["losses"])
         for k in ("rain_gross_m3", "loss_m3", "runon_m3", "melt_m3", "runon_subgrid"):

@@ -12,7 +12,8 @@ abutments, become bridge faces and take up to three extra rules:
   above the low chord   the face discharge (per metre) is capped at flow through the opening
                         under the deck, less the piers, a = (low chord - bed)(1 - beta), driven by
                         the upstream ENERGY level E = eta_up + V^2 / 2g (V the approach velocity,
-                        the face's discharge over the upstream depth, at most critical):
+                        the discharge across the deck line over the upstream depth, at most
+                        critical):
                           outlet free (sluice)       q = Cd_free a sqrt(2 g (E - bed - a_h / 2))
                           outlet submerged (orifice) q = Cd_sub  a sqrt(2 g (E - eta_down))
                         the orifice once the downstream level is above the low chord (a straight
@@ -25,6 +26,11 @@ abutments, become bridge faces and take up to three extra rules:
                         (11.0.0: the energy level and the outlet switch; 10.8-10.12 used the water
                         level and the smaller of sluice and orifice, 0.1-0.7 m high against
                         an independent 1D steady bridge model on the B1 channel.)
+
+A deck line at a slant to the grid is a staircase of faces, up to 1.41 times as long as the line.
+Each face passes the cap times its share, the part of its width of deck that lies along it: |uy| for
+an x face, |ux| for a y face ((ux, uy) along the line). The shares add up to the line's length, so
+the faces together pass the formula's flow (18.0.0; before, up to 1.41 times it).
 
 The cap only ever lowers a face discharge that runs from the higher level to the lower one, so a
 pool at rest stays at rest. Rules 'drag' (design candidate B1) uses the pier drag alone, 'full'
@@ -239,9 +245,13 @@ class Placed:
         # the opening: the width of the faces the line crosses across the flow (a line drawn
         # past the banks counts only where there are cells), at most the line's length
         (x1, y1), (x2, y2) = b.p1, b.p2
-        ux, uy = abs(x2 - x1) / b.length, abs(y2 - y1) / b.length
-        nfine = len(self.faces) if fine is None else len(_valid_faces(b, fgrid))
-        self.opening = min(b.length, nfine * fgrid.dx / (ux + uy))
+        self.ux, self.uy = ux, uy = abs(x2 - x1) / b.length, abs(y2 - y1) / b.length
+        # metres of deck line per metre of an x face, of a y face (1 along the grid). One count for
+        # every face, line / staircase, is wrong where a short line has no step in the water. The
+        # floor keeps the kernels' discharge / share finite.
+        self.share = max(uy, 1e-3), max(ux, 1e-3)
+        ffaces = self.faces if fine is None else _valid_faces(b, fgrid)
+        self.opening = min(b.length, fgrid.dx * sum(self.share[f[0]] for f in ffaces))
         self.beta = b.piers * b.pier_width / self.opening
         if self.beta >= 1.0:
             raise BridgeError("bridge {}: the piers ({} x {:g} m) fill the whole {:.1f} m "
@@ -281,19 +291,28 @@ def load(path, grid, z, par, fine=None):
     return settings, placed
 
 
-def kernel_pack(placed, settings, zshift=0.0):
+def kernel_pack(placed, settings, zshift=0.0, fric2d=False):
     """(block, ok_bits) for acc9: block holds BLOCK reals per bridge face, sorted by key:
     key hi, key lo (key = 2 f + axis), low chord, deck top, pier share beta, pier Cd, Cd free,
-    Cd submerged, weir C, modular limit, rules (1 drag, 2 full), bridge index. ok_bits: [(cell,
-    bit)] marking the face on the cell west / north of it. zshift is taken off both levels."""
+    Cd submerged, weir C, modular limit, rules (1 drag, 2 full), the face's share (Placed.share
+    of its axis; Cd free, Cd submerged and weir C are already times it). ok_bits: [(cell, bit)]
+    marking the face on the cell west / north of it. zshift is taken off both levels. fric2d: the
+    solver's pier drag takes the whole speed, not only its part across the face (ACC's 2-D
+    friction)."""
     rows, bits = [], []
-    for k, pb in enumerate(placed):
+    for pb in placed:
         b = pb.b
+        # water across a slanted deck has only a part of its speed across each face, so the faces'
+        # drag adds up to this much of Cd V^2 / 2g (1 along the grid)
+        n = 3 if fric2d else 4
+        pier_cd = b.pier_cd / (pb.ux ** n + pb.uy ** n)
         for ax, f, L, R in pb.faces:
             key = 2 * f + ax
             hi, lo = divmod(key, int(KEY_BASE))
-            rows.append([hi, lo, pb.low_chord - zshift, pb.deck_top - zshift, pb.beta, b.pier_cd,
-                         b.cd_free, b.cd_sub, b.weir_c, b.modular, RULES[settings.rules], k])
+            w = pb.share[ax]
+            rows.append([hi, lo, pb.low_chord - zshift, pb.deck_top - zshift, pb.beta, pier_cd,
+                         b.cd_free * w, b.cd_sub * w, b.weir_c * w, b.modular,
+                         RULES[settings.rules], w])
             bits.append((L, OK_BX if ax == 0 else OK_BY))
     rows.sort(key=lambda r: r[0] * KEY_BASE + r[1])
     return np.asarray(rows, float).ravel(), bits
@@ -302,7 +321,7 @@ def kernel_pack(placed, settings, zshift=0.0):
 def face_q(etaL, etaR, zL, zR, q, row, dx, dt, nf2=0.0, g=G, h_dry=1e-3, h_max=1e10):
     """The kernel's bridge face update in float64 for one face (theta 1, |q| friction), for
     tests: row as kernel_pack packs it."""
-    zlow, ztop, beta, cdp, cdf, cds, cw, M, rules = row[2:11]
+    zlow, ztop, beta, cdp, cdf, cds, cw, M, rules, share = row[2:12]
     hf = max(etaL, etaR) - max(zL, zR)
     if hf <= h_dry:
         return 0.0
@@ -317,7 +336,7 @@ def face_q(etaL, etaR, zL, zR, q, row, dx, dt, nf2=0.0, g=G, h_dry=1e-3, h_max=1
         eu, ed = max(etaL, etaR), min(etaL, etaR)
         sgn = 1.0 if etaL > etaR else -1.0
         hu = eu - (zL if etaL > etaR else zR)
-        E = eu + approach_head(q * sgn, hu, g)
+        E = eu + approach_head(q * sgn / share, hu, g)
         if E > zlow and qn * sgn > 0.0:
             qn = sgn * min(abs(qn), cap(E, ed, zf, zlow, ztop, beta, cdf, cds, cw, M, g))
     return qn

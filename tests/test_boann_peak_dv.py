@@ -44,9 +44,12 @@ SOLVERS = ("acc", "fv", "fv2", "fv2h", "dg2", "subfv", "subli")
 # by default, as ACC's; it counted any depth over 0 (its other files do not move). 17.0.7: the peak
 # speed (.maxVc) of ACC and NIT no longer shows a late discharge over thin water; no other file moves.
 # 17.0.10: NIT's limit goes by the depth over the lowest sill, so .maxVc moves once more.
+# 18.0.0: sub-grid FV's step counts what two cells swap through a face. In this deck that is the first
+# step, which lets the start pond go: its peaks move by up to 0.93 m, from 1.31 m to 0.42 m off a run at
+# cfl 0.03.
 MOVED = {"acc": ("17.0.7", ("maxVc",)), "subli": ("17.0.10", ("maxVc",)),
-         "subfv": ("16.0.2", OLD_EXTS)}
-MOVED_M = 0.03
+         "subfv": ("18.0.0", OLD_EXTS)}
+MOVED_M = {"acc": 0.03, "subli": 0.03, "subfv": 1.0}
 # Solvers a version added: an older origin/main has no results of theirs to compare with.
 ADDED = {"fv2h": "16.2.0"}
 # 3-decimal ASCII (deckio._write_asc): dv <= h*v plus half a count in each factor, plus one count
@@ -135,9 +138,10 @@ def test_boann_peak_dv_results_may_differ_from_an_older_main_only():
     assert set(_moved("14.19.1")) == set(_moved("9.0.0")) == {"acc", "subli", "subfv"}
     assert set(_moved("15.10.0")) == set(_moved("16.0.1")) == {"acc", "subfv", "subli"}
     assert _moved("16.0.2") == _moved("16.10.0") == _moved("17.0.6") \
-        == {"acc": ("maxVc",), "subli": ("maxVc",)}
-    assert _moved("17.0.7") == _moved("17.0.9") == {"subli": ("maxVc",)}
-    assert _moved("17.0.10") == _moved("17.1.0") == _moved("100.0.0") == {}
+        == {"acc": ("maxVc",), "subli": ("maxVc",), "subfv": OLD_EXTS}
+    assert _moved("17.0.7") == _moved("17.0.9") == {"subli": ("maxVc",), "subfv": OLD_EXTS}
+    assert _moved("17.0.10") == _moved("17.1.7") == {"subfv": OLD_EXTS}
+    assert _moved("18.0.0") == _moved("100.0.0") == {}
     assert "fv2h" not in _in_main("16.1.1") and set(SOLVERS) - set(_in_main("16.1.1")) == {"fv2h"}
     assert _in_main("16.2.0") == _in_main("16.10.0") == SOLVERS
 
@@ -208,7 +212,7 @@ print("old-ok")
                     assert ((a == -9999.0) == (b == -9999.0)).all(), solver
                     most = float(np.abs(a - b).max())
                     print("  {}: peak depths within {:.3f} m of origin/main's".format(solver, most))
-                    assert most < MOVED_M, (solver, most)
+                    assert most < MOVED_M[solver], (solver, most)
                 for ext in OLD_EXTS:
                     if ext in moved.get(solver, ()):
                         continue

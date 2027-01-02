@@ -205,9 +205,9 @@ class Series:
 
 def _data_lines(path):
     """[(line number, stripped text)] of the non-blank lines of a file."""
+    from .deckio import deck_text              # lazy: deckio imports this module
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = f.read().splitlines()
+        raw = deck_text(path).splitlines()
     except OSError as e:
         raise DeckError("{}: cannot read ({})".format(path, e))
     return [(n + 1, s.strip()) for n, s in enumerate(raw) if s.strip()]
@@ -217,7 +217,9 @@ def _count_unit(path, n, text):
     """(count, seconds per unit) from a '<count> [unit]' line."""
     p = text.split()
     try:
-        count = int(p[0])
+        count = float(p[0])                    # '4.0' is a count too
+        if not count.is_integer():
+            raise ValueError
     except (ValueError, IndexError):
         raise DeckError("{} line {}: expected '<count> <unit>', got '{}'".format(path, n, text))
     if count < 1:
@@ -226,7 +228,14 @@ def _count_unit(path, n, text):
     if unit not in _UNITS:
         raise DeckError("{} line {}: unknown time unit '{}' (seconds, minutes, hours or days)"
                         .format(path, n, p[1]))
-    return count, _UNITS[unit]
+    return int(count), _UNITS[unit]
+
+
+def _is_count(lines, k):
+    try:
+        return bool(_count_unit("", *lines[k]))
+    except (DeckError, IndexError):
+        return False
 
 
 def _pairs(path, lines, k, count, scale):
@@ -251,11 +260,18 @@ def read_bdy(path):
     the solver multiplies by dx); HVAR values are water levels (m)."""
     lines = _data_lines(path)
     out = {}
-    k = 1                                        # line 1 is a comment
+    # line 1 is the comment, also when it is blank; a comment after blank lines is taken too, and it
+    # may look like a name or a count ('24 hour storm'): then the real count line comes next
+    k = 0 if lines and lines[0][0] > 1 and _is_count(lines, 1) and not _is_count(lines, 2) else 1
     while k < len(lines):
         n, name = lines[k]
+        if name.startswith("#") and not _is_count(lines, k + 1):
+            k += 1
+            continue
         if len(name.split()) != 1:
-            raise DeckError("{} line {}: expected a series name, got '{}'".format(path, n, name))
+            raise DeckError("{} line {}: expected a series name, got '{}'{}".format(
+                path, n, name, " (does the count of the series above leave this row out?)"
+                if out else ""))
         if name in out:
             raise DeckError("{} line {}: series '{}' is defined twice".format(path, n, name))
         if k + 1 >= len(lines):
@@ -268,19 +284,33 @@ def read_bdy(path):
 
 
 def read_rain(path):
-    """The grid's rainfall Series in m/s, from a .rain file: a comment line, a '<count> <unit>'
-    line, then count '<rate mm/hr> <time>' lines. A negative rate is refused (spec, Sources)."""
+    """The grid's rainfall Series in m/s, from a .rain file. A negative rate is refused (spec,
+    Sources)."""
+    t, v = read_rates(path)
+    return Series("rain", t, v * MM_PER_HR)
+
+
+def read_rates(path, allow_negative=False):
+    """(t s, values as written) of a file in the .rain layout: a comment line, a '<count> <unit>'
+    line, then count '<rate mm/hr> <time>' lines. Every solver's rain, snowmelt and temperature."""
     lines = _data_lines(path)
     if len(lines) < 2:
         raise DeckError("{}: a rain file needs a comment line and a '<count> <unit>' line"
                         .format(path))
-    count, scale = _count_unit(path, *lines[1])
-    t, v, k = _pairs(path, lines, 2, count, scale)
-    if k != len(lines):
-        raise DeckError("{} line {}: text after the {} rain pairs".format(path, lines[k][0], count))
-    if np.any(v < 0.0):
-        raise DeckError("{}: a negative rain rate is refused".format(path))
-    return Series("rain", t, v * MM_PER_HR)
+    # as read_bdy's line 1
+    k = 0 if lines[0][0] > 1 and _is_count(lines, 0) and not _is_count(lines, 1) else 1
+    count, scale = _count_unit(path, *lines[k])
+    t, v, k = _pairs(path, lines, k + 1, count, scale)
+    for n, text in lines[k:]:
+        # a closing note such as 'end' has no digit, so it cannot be a row left out
+        if not text.startswith("#") and any(c.isdigit() for c in text):
+            raise DeckError("{} line {}: text after the {} pairs the file's count gives: '{}' "
+                            "(correct the count, or start a note with '#')"
+                            .format(path, n, count, text))
+    if not allow_negative and np.any(v < 0.0):
+        raise DeckError("{}: a negative rate is refused".format(path))
+    s = Series(os.path.basename(path), t, v)
+    return s.t, s.v
 
 
 # ---------------------------------------------------------------------------------------------

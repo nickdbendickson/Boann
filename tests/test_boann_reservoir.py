@@ -162,6 +162,8 @@ def test_boann_reservoir_run_puts_the_outflow_on_the_grid():
     try:
         case = _case(tmp)
         base = os.path.dirname(case)
+        with open(os.path.join(base, "run.bci"), "ab") as f:
+            f.write("# Zuflu\u00df\n".encode("cp1252"))        # as an older Windows editor saves it (18.0.0)
         for solver in ("acc", "fv"):
             st = cli.run(case, solver=solver, backend="cpu", quiet=True)
             assert st["reservoir_mode"] == "overtopping" and st["reservoir_cells"] >= 25

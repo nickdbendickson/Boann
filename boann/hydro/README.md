@@ -144,7 +144,7 @@ library only). The engine's own files do not change.
 | `<resroot>_extent.geojson` | Polygons of the peak depth by class (`extent_depths`, default 0.001 0.3 0.6 1 2 3 m). |
 | `<resroot>_arrival.geojson` | Polygons of arrival-time bands (`arrival_bands`, default 0.25 0.5 1 2 4 8 12 24 48 h). |
 | `<resroot>_results.nc` | Only when asked for (`nc`): the peak grids in one CF-1.8 NetCDF (classic, 64-bit offsets). |
-| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, no coordinate system). |
+| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, water over 10 m deep on ACC, its quadtree or NIT, no coordinate system); NIT and sub-grid FV add their `notes`. |
 
 Case keys: `crs` (`EPSG:26914`, `26914`, `ESRI:102003`, WKT, or a path to a .prj; without it a `.prj` beside the
 DEM is used), `outputs` (`tif`, `csv`, `geojson`, `nc`, `all` or `none`; default
@@ -174,6 +174,13 @@ their unit (`m`, `m/s`, `m2/s`, `h`).
 A series (`.bdy`, `.rain`, snowmelt or temperature file, a gate's opening) is linear between its
 knots and held at its end values outside them. Two knots at one time are a sudden step: the first
 value holds up to that time and the last from then on. Every solver ends a time step there.
+
+The line `<count> <unit>` says how many rows follow. If you add rows to a series, correct its count: a
+file with more or fewer rows than its count stops the run with the file and the line (from 18.0.0 in
+every solver; before, extra rows of rain were left out with no message in every solver but ACC and
+`accq`, extra snowmelt rows in all, and one extra `.bdy` row at the end of the file in NIT). Start a
+note after the rows with `#`; in a `.rain`, snowmelt or temperature file a note with no digit in it,
+such as `end`, may stand without.
 
 ACC, `accq` and NIT take a series' exact integral over each step. FV1, FV2, DG2, `fvq` and `subfv`
 read it once per time step (at the step's start, `subfv` at its end), so on a ramp they are off by up
@@ -745,6 +752,44 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   a run with a series that varies can differ so from the same run cut into
   other batches. And a true breach is found when ACC's own runoff fills the pool, which over a flat
   plateau is 9 to 14 % later than FV1's, as it was.
+- **Water deeper than 10 m (Boann 18.0.0; ACC and ACC quadtree).** Up to 17.1.7 a face never carried more
+  than 10 m of water would, and nothing said so: a deeper flood backed up near its source and came late and too
+  shallow further down. Now it flows at its full depth. In a valley 60 m wide (slope 0.002, n 0.04) that
+  takes 9000 m3/s within 5 minutes, the peak depth 2, 6 and 10 km down is:
+
+  | | 2 km | 6 km | 10 km |
+  |---|---|---|---|
+  | ACC, 17.1.7 | 45.96 m | 21.46 m | 13.10 m |
+  | ACC, 18.0.0 | 18.87 m | 18.89 m | 18.95 m |
+  | FV1 | 18.80 m | 18.61 m | 18.20 m |
+
+  Run a flood deeper than 10 m again if it was made with an older version. A run whose own depths stay under
+  10 m does not move; ACC's false peaks (next item) count too. Keep theta at 1 for a deep, fast river: at
+  theta 0.7 this valley reads 20.6, 26.0 and 33.7 m, and one of a tenth of the size (1.9 m deep) is as far out,
+  in 17.1.7 too.
+- **Use FV1 or FV2 for fast fronts: steep valleys, a dam that fails at once, a level edge that rises quickly.**
+  ACC and NIT have no advection term, and pile such a front up far too deep, whatever the flood's real depth. The limit
+  of 17.1.7 held these false piles near 20 m; since 18.0.0 they grow to 2 to 6 times FV1's depth in valleys
+  that fall 1 % or more, and the map gets wider. Peak depths in the middle of the valley or channel (V valleys
+  with a floor of 40 m and 20 m cells, the inflow rising in 15 minutes; the level edge on 25 m cells):
+
+  | | ACC, 17.1.7 | ACC, 18.0.0 | FV1 |
+  |---|---|---|---|
+  | valley falling 0.5 %, 9000 m3/s, 7.6 km down | 15.4 m | 16.0 m | 14.3 m |
+  | 1 %, 9000 m3/s, 7.6 km down | 15.7 m | 24.0 m | 12.8 m |
+  | 2 %, 1000 m3/s, 7.6 km down | 17.6 m | 21.9 m | 3.7 m |
+  | 2 %, 3000 m3/s, 7.6 km down | 19.3 m | 28.9 m | 6.7 m |
+  | 2 %, 6000 m3/s, 7.6 km down | 21.5 m | 37.9 m | 9.3 m |
+  | 30 m pool let go at once, 0.5 %, 2.4 km below the dam | 18.7 m | 27.9 m | 13.0 m |
+  | the same, 6 km below | 16.5 m | 27.7 m | 10.4 m |
+  | 30 m pool, 0.1 %, 6 km below | 9.7 m | 13.9 m | 9.3 m |
+  | level edge up to 25 m in 20 minutes, 2.5 km inside | 20.6 m | 29.7 m | 22.9 m |
+
+  A smaller step does not cure it, and the quadtree and NIT do the same (NIT as before 18.0.0: it never had the
+  limit). So a dam that fails at once needs FV1 or
+  FV2 for the whole valley, not only near the dam. From pools 5 to 60 m deep on a flat bed (10 m cells, n 0.03)
+  1.28 to 1.34 times FV1's volume passed the dam in the first minute. `run.json` and the console warn when an
+  ACC or NIT run's water is over 10 m deep anywhere, a pool at rest included; a false pile under 10 m is not named.
 - **Friction on the new discharge (Boann 13.0.0; ACC and NIT).** The face update
   `q (1 + c |q|) = q_old - g h dt S`, `c = g dt n^2 h^(-7/3)` (NIT: `g dt n^2 h / K^2`), is solved
   exactly, `q = 2 num / (1 + sqrt(1 + 4 c |num|))`; with 2-D friction a second pass takes the
@@ -984,7 +1029,8 @@ soaks in never comes back; 13.3.0 adds these, each off unless asked:
 
 Outputs: `<resroot>.infil` (the lost depth per cell, m); run stats `rain_gross_m3`, `loss_m3`
 and `losses` (`rain_m3` and the `.mass` rain column are the rain that reached the grid).
-Restart files carry the losses' state. TOML: a `[losses]` table (`method`, `interval`, `cn`,
+Restart files carry the losses' state (18.0.0: as arrays, 152 bytes a cell; as text it needed about 1 kB
+of memory a cell, too much for a very large grid). TOML: a `[losses]` table (`method`, `interval`, `cn`,
 `cn_file`, `lambda`, `ks`, `ks_file`, `psi`, `psi_file`, `dtheta`, `dtheta_file`, `f0`; 13.3.0:
 `runon`, `dry_hours`, `recovery_hours`, `frozen`, `frozen_cap`, `frozen_cap_file`,
 `frozen_until`, `snowmelt_file`, `snow_temp_file`, `ddf`, `tbase`, `swe`, `swe_file`,
@@ -1105,8 +1151,15 @@ stay in metres.
   road / drainage crossing becomes a GUESSED culvert, named "guess: ...", `surveyed` false,
   one 1.2 x 0.9 m (3.9 x 3.0 ft) box along the channel, inverts the lowest ground within
   5 m (16 ft, or the
-  opening) of each end. Without `--channels`, the drainage lines are the D4 lines draining
-  at least A square miles (km2 with `--units si`; `grid/flow.py`); crossings closer than
+  opening) of each end. A road that crosses the same channel again gets a guess there too, named
+  "... (crossing 2)" and so on (18.0.0; before, only the first crossing got one). It counts when the
+  channel has gone more than 12 m (39 ft) from the road in between; a line traced from a DEM must go
+  more than two cells from it, or stay about a cell or more off it for 20 cells. So a ditch that
+  runs beside the road does not get a string of culverts. The command warns of the other places
+  where the two meet, with the first place of each pair: look at them, and add a culvert by hand
+  where there is one.
+  Without `--channels`, the drainage lines are the D4 lines draining at least A square miles (km2 with
+  `--units si`; `grid/flow.py`); crossings closer than
   three cells (or 12 m / 39 ft) are one. A guess within 75 m (246 ft) of a `--known` culvert is dropped and the known ones are written first.
   The output is the ONE shared culvert file (GeoJSON LineStrings, upstream end first,
   properties name, shape, span, rise, barrels, n, invert_up, invert_dn, length (in feet or
@@ -1141,8 +1194,8 @@ cross the bridge's upstream deck edge, between the abutments, take extra rules (
   face (beta' = the piers' share of the opening width, times the share of the depth that is
   below the chord).
 - **Above the low chord** (`bridge_rules full`, the default): once the upstream ENERGY level
-  E = eta_up + V^2/2g (V the approach velocity: the face's discharge over the upstream depth on
-  ACC and NIT, the upstream cell's velocity on FV1; at most critical, V^2/2g <= h/2) reaches the
+  E = eta_up + V^2/2g (V the approach velocity: the discharge across the deck line over the upstream
+  depth on ACC and NIT, the upstream cell's velocity on FV1; at most critical, V^2/2g <= h/2) reaches the
   low chord, a cap on discharge running from the higher level to the lower: flow through the
   opening under the deck less the piers, free sluice flow Cd_free a sqrt(2g (E - bed - Z/2)) while
   the tailwater is below the low chord, submerged orifice flow Cd_sub a sqrt(2g (E - eta_down))
@@ -1161,7 +1214,27 @@ cross the bridge's upstream deck edge, between the abutments, take extra rules (
   lower of the highest beds within 3 cells of each end). **No low_chord: deck top - 1.0 m,
   marked ASSUMED in the log and in stats["bridges"]** (an engineer's default). The piers' share
   is their total width over the opening the line crosses on the grid. An empty file changes
-  nothing.
+  nothing. A crest across the opening shuts the bridge: see "With a bridge" under Breaklines.
+- **A deck line at a slant to the grid** is a staircase of faces, up to 1.41 times as long as the
+  line. Each face passes the cap and the deck weir times its share, the part of its width of deck
+  that lies along it: |uy| for an x face and |ux| for a y face, for a line along (ux, uy). The
+  shares add up to the line's length. The pier drag is raised to match (18.0.0). Before, each face
+  passed the whole cap, so a slanted bridge held back too little water: in a 20 m channel with
+  200 m3/s and a low chord of 3 m it raised the level upstream by 0.57 m along the grid and by
+  nothing at 45 degrees. A bridge along the grid gives the same results as before, byte for byte.
+- **The opening of a slanted bridge is the one the grid cuts**, as steps in the banks beside the
+  line can close part of it. On ACC the level upstream is within 4 cm of the rules' own level for
+  that opening at 4, 6, 20, 30 and 45 degrees, but the opening itself can be off. That 20 m
+  channel on 2 m cells was cut to between 18.0 and 20.6 m at a slant, by where it lay on the grid,
+  and the level upstream stood from 0.14 m below to 0.6 m above the same bridge along the grid. Use
+  cells well below the opening's width. The width counts along the deck line, so draw the line
+  square to the flow. One askew to it is wrong, either way by solver: in a channel along the grid
+  (20 m, 200 m3/s, low chord 3 m; 3.3 m of water upstream of a square bridge) a line 45 degrees askew
+  gave 2.8 m on ACC, as with no bridge, and 3.6 m on FV1; at 60 degrees FV1 gave 4.0 m.
+- **FV1, FV2, fv2h and DG2** lift the level at a free outlet by about 0.1 m more at 45 degrees than
+  along the grid. FV1 lifts it by 0.2 m more with water over the deck, and by 0.2 to 0.7 m more at a
+  drowned outlet: there the cell below a deck along the grid sits in the jet, and the level
+  upstream comes out too low (see "Checked" below).
 - **Kernel.** Bridge faces carry bit 8 (x face east) / 16 (y face south) of `ok` on the cell west
   / north of them; their entries (12 reals, sorted by face key) follow the culvert block in
   `ser_ab` at `Params.bbase`, found by binary search. Decks without a bridge file run the same
@@ -1464,19 +1537,24 @@ one holds.
   berm at its full height.
 - **Gaps stay open.** A low spot in the fill sets the pass, so a creek or a gap in the fill passes
   water as before. Steps go to the four neighbours, so a fill one fine cell wide at a slant holds.
+- **Cells with no height (NoData) in that DEM** take the ground of the deck's own DEM (18.0.0), for
+  lidar often has none on water. Until then they were read as a wall, so a creek shown as a void was
+  dammed by the fill it runs through, with no warning. The other side of it: a void right across a
+  fill that has no opening lets water through there. The run's breakline warnings give the number of
+  faces left open, or with a lower crest, for this reason and the place of the first. Fill the void
+  in that DEM, or draw a breakline over it, where the fill is whole. Where the deck's own DEM has no
+  ground either, no water goes, and the void is a wall as before. A model cell with no height at all
+  in that DEM gets no crest, as before.
+- **Two low lines side by side in one coarse cell** can be dammed on sub-grid FV, for a cell has one
+  lowest point: with a road and a ditch on each side at r 4 the share of the inflow that left the
+  grid fell from 81 % to 36 % with `autocrest dem.asc`, and a tight bend at r 8 was shut. Compare
+  with a run without it where a ditch runs beside a road.
 - **Culverts.** Bare ground shows a road over a culvert, or a bridge's approach fill, as a dam.
   Give the culverts (`culvertfile`), or cut the openings in the DEM named here; otherwise the crest
   shuts them.
 - **Bridges** (`bridgefile`). A bridge's opening must be cut out of the DEM named here too, down
-  to the ground under the deck: the solvers take a crest on a bridge's face for the opening's bed,
-  and a crest on the face beside it walls the bridge off. Until 17.1.7 a deck left in that DEM shut
-  the bridge on every solver with no warning: of 2.5 m of water behind a 4 m fill, none passed a
-  32 m bridge. Now the run **stops** when an automatic crest stands at or over the low chord on
-  every face of a bridge, and **warns** (the run's breakline warnings) when two faces in three or
-  more have a crest over the middle of the opening on them or on the next face along the flow.
-  The warning may also name levees or a sill that are really there; look at the fine DEM at that
-  bridge. A deck that crosses less of the opening, or a bridge drawn more than a cell from its
-  deck, gets neither.
+  to the ground under the deck. Until 17.1.7 a deck left in that DEM shut the bridge on every solver
+  with no warning. Now the run stops or warns: see "With a bridge" under Breaklines.
 - **Sub-grid FV keeps one level a cell.** The crest stands on a face, so the cell a fill cuts
   still has the same water on both sides of it, and the map can show a strip up to a cell wide
   behind a fill that held. Cells near the fill's own width hold best: of a 1.2 m pool behind a
@@ -1514,8 +1592,8 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   property, or the `breaklinedem`: points every quarter cell along the line each take the highest
   ground across a `breakline_width` transect (a line drawn a few metres off the crest still finds
   the top), and a face takes the LOWEST of its points, so a gap in the fill wider than the point
-  spacing (a bridge opening, a low spot) stays open. Where two lines share a face the higher crest
-  wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
+  spacing (a bridge opening, a low spot) stays open if that DEM shows it. Where two lines share a
+  face the higher crest wins. A face whose crest is not above both cells changes nothing and is dropped. A line may run
   past the grid's edge or along its border: its crest out there does not touch the faces on the
   grid. A line that comes back along itself after a ring, or whose end laps its start, has the crest
   read there on both passes. Where the `breaklinedem` has no height (NoData) the crest read before the
@@ -1571,6 +1649,25 @@ breakline_weir_c 1.35           # optional: C of the lines that give no weir_c (
   `structurefile`. Faces of a weir, road or gate (`structurefile`) are never cut, and `run.json` warns when they stand in the notch. The run record's `breaklines.breach` holds the
   number of faces cut and the lowest crest. Before, the bed fell and the crest stayed, so the breach
   stayed shut (tests/test_boann_breach_breakline.py).
+- **With a bridge** (`bridgefile`; 18.0.0, automatic crests alone since 17.1.7). The solvers take a
+  crest on a bridge's face for the opening's bed, and a crest beside it walls the bridge off. So a
+  road line drawn right across a bridge at deck level shuts it: of 2.5 m of water behind a 4 m fill,
+  none passed a 32 m bridge in 4 minutes, where 4,427 m3 (ACC) and 3,641 m3 (FV1) pass without the
+  line. Every crest counts: a drawn line, one read from the `breaklinedem`, an automatic crest, a
+  weir, road or gate of the `structurefile` (the only one of them that NIT runs).
+    - The run **stops** when crests stand at or over the low chord on every face of a bridge (after
+      the breach has cut them, if there is one). Break the line at the bridge, from abutment to
+      abutment, or cut the opening out of the DEM the crest comes from. If the opening is meant to
+      be shut, so that water only goes over the road, take the bridge out of the `bridgefile`.
+    - It **warns** (the breakline warnings; on NIT the structure warnings) when two faces in three or
+      more have a crest over the middle of the opening on them, or up to a cell and 10 m up- or
+      downstream. That may be the road, or a sill or levees that are really there: look at that
+      bridge.
+    - A line that ends at the abutments and a sill in the lower half of the opening run as before.
+      A line takes whole cell faces, so at a bridge about a cell long one that ends at the abutments
+      can still take the bridge's only face: end it half a cell short of each abutment there.
+      A bridge two or three cells long with levees along the flow at both ends may be warned of. A
+      road farther from the bridge's line, or one across less of the opening, gets neither.
 - **Other engines.** NIT stops with a message on a breakline deck.
 - **Units** (Boann 14.1.0, the DEM unit contract). The deck's `z_units` / `xy_units` cover the
   breaklines. Crest heights (vertex z, `crest_z`, the `breaklinedem`) are metres on the DEM's
@@ -1741,9 +1838,27 @@ structurefile works.geojson
   a finite number (in a gate a `crest_z` of NaN counts as not given).
 - **Share.** A line drawn at an angle runs along more cell edges than its own length; each face's
   law is scaled by (line length) / (staircase length), and a gate by `width` / staircase length.
+- **Two structures on one cell face (18.0.0).** A face takes one. To put a gated opening or a low
+  spillway in a dam or levee, draw the crest as one line, with a vertex at each end of the opening, and the
+  gate or low weir from the one vertex to the other, in the same direction. Each line is snapped to the cells
+  from its own ends: without the two vertices an opening in a crest that is not along the grid can stand one
+  cell beside it, and the crest stands whole behind it and holds the water. The run stops when that is so for
+  every face of a gate drawn on the line (within half a cell of it), and warns when it is so for some, or for
+  a low weir, or for a gate up to one cell off (`structure_warnings`). It does not look at a gate on a line of
+  the `breaklinefile`: give that line the two vertices too. A gate keeps its faces in any order. Of two weirs or roads the later in the file has the face, so put the low one after
+  the long one; the run warns and says which has it, also where two lines only cross. A structure left with
+  no face by a gate, or by a line over 0.3 m higher, stops the run, and so do two gates on one face: use
+  finer cells, or one gate with the `width` of both. Two roads of about one height on the same coarse faces
+  only warn: the later one acts for both. Before 18.0.0 the later in the file took the face
+  from a gate too, and nothing said so. The `faces` in the run stats are those a structure really has.
 - **Output.** `<resroot>.structure`: each structure's signed Q at every mass row, and for a road
   that names a culvert, a `<name>_crossing_Q` column (culvert + overtopping); run stats
-  `structures`. Pumps are in `<resroot>.culvert` with `pump: true`.
+  `structures`. Pumps are in `<resroot>.culvert` with `pump: true`. Q is the net flow across the line,
+  positive to the east or south, whichever the line faces more (east when even); round a closed ring,
+  to the left of the way it is drawn. Before 18.0.0 the flow of a line from north-west to south-east, or
+  of one that turns back, was too small, down to 0. The crossing's Q is positive the way the culvert
+  runs, from its upstream to its downstream end; before 18.0.0 a road's flow to the west or north was
+  taken from the culvert's in place of added to it.
 - **Checks** on 2 m channels: weir free and drowned (q 0.5-2 m2/s) ACC and NIT within 1 % of the
   law, FV1 within 1.5 %; submerged gates within 0.5 %; closed gate passes nothing; pump stops at
   its off level, mass exact. A road + culvert crossing reports the culvert and overtopping flow
@@ -1861,7 +1976,25 @@ DEM cells.
   r 4, with the mass balance at 0 %. A grid of whole coarse cells is unchanged.
 - **Hidden barriers** (on; `nitcrests 0` turns it off): a road or levee crest a sub-cell path
   climbs over between two coarse cells is raised into the face sills when it stands 0.15 m or more
-  above the lowest path (`nitcrestheight`).
+  above the lowest path (`nitcrestheight`). From 18.0.0 a run with the scan on and `subgrid` over 1
+  says in its log and in `run.json`'s `notes` that the scan has two limits. Where either matters, check the map with
+  `subgrid 1`, which has neither.
+  - **A thin levee at a slant can leak.** The scan looks for a bank right across one coarse cell,
+    west-east or north-south. A bank at a slant often cuts only the corner of a cell, is not seen,
+    and lets the flood through. Checked with a 1 m pool behind a 2 m levee, in 11 directions: levees
+    that run north-south or west-east held at every width. At a slant all held from 5 pixels wide at
+    r 4 and 11 at r 8, about one and a half coarse cells. Thinner ones let up to 79 % of the pool
+    past in 5 min at r 4, and up to 87 % at r 2 where the levee was one pixel wide.
+  - **A tight bend can be dammed.** Where a channel winds inside a few coarse cells the raised face
+    can lie across it. A 6 m channel with a bend every 40 m, 16 m coarse cells (r 8): 34 % of the
+    inflow left the grid, 77 % at `subgrid 1`, 76 % at r 4.
+
+  The pass rule of `autocrest` was tried here and not taken. It holds the slanted levee, but it dams
+  two low lines that lie side by side in one coarse cell: with a road and its two ditches at r 4,
+  0 to 2 % of the inflow left the grid, 72 to 78 % at `subgrid 1` and 77 to 80 % with this scan.
+- **Gauges** (`gaugefile`) are in map coordinates, as on ACC and FV1, and one off the grid stops the
+  run. Until 18.0.0 NIT left the DEM's corner out of the sum, and on a DEM whose corner is not at
+  0, 0 the `.discharge` file read 0 all run.
 - **Channel sinuosity** (off; `nitsinuosity 1`): n x sinuosity^1.5 in channel cells. Off by default
   because on Lake Delhi it raised the surveyed marks by 0.45 ft (the fine pixels already hold the
   meander).
@@ -2099,6 +2232,19 @@ forward Euler in time:
   (the run warns). On steep ground its later
   steps can still be coarse: on a 20 % slope under 40 and 80 m cells (r = 4 and 8) peaks well below
   the source were 0.8 and 1.6 m off; `cfl` 0.2 or `initial_tstep` 1 brought both within 0.4 m.
+  From 18.0.0 the step of sub-grid FV at r 3 to 8 also counts what two cells swap through the face
+  between them (`mf_swap_rate`). Where a ditch or narrow channel runs along the line between two
+  coarse cells, each holds its water on a thin strip, and up to 17.1.7 the water jumped from cell to
+  cell in every step with no message. On a 2 m DEM with a channel 4 m wide on the line, peak depths
+  were on average 0.1 m (r 4) to 0.8 m (r 8) too high and peak speeds up to six times too high; now
+  they are within 0.1 m and 0.2 m/s of FV1 on the fine grid (`test_boann_subfv_cell_line.py`). It
+  also jumped with water over the banks, and in deep hollows at a cell corner under shallow water:
+  mostly the speeds were wrong (13 m/s for 0.7 in one channel at r 8); now they are as at a small step.
+  (A coarse cell has one speed for the channel and the bank in it, so a narrow channel under overbank
+  water still runs at about half the speed FV1 gives it.) Runs take more steps where such strips set
+  the step: at r 4 mostly under a tenth more (up to 1.5 times with ditches on the lines, upright banks
+  or hollows full of water), at r 6 to 8 up to about two and a half times. Runs at r 1 and 2 are as
+  before.
   FREE edges let water out only, and
   (14.0.0) the ground and the water go on past them: the edge face is solved like an interior face
   against a ghost one cell out whose bed keeps the bed's fall to the edge and whose surface falls

@@ -381,7 +381,7 @@ inline nreal nit_q_theta(NitFace f, nreal q, nreal qnb, nreal S, nreal n, nreal 
 //     discharge or turns one round, so a pool at rest stays at rest.
 // Block of NIT_BBLK reals per bridge face at ser_v[p.bbase], as bridge.kernel_pack: key hi, key lo
 // (key = 2 f + axis, base 4096), low chord, deck top, beta, pier Cd, Cd free, Cd submerged, weir C,
-// M, rules, bridge index. The face's west / north cell carries ok bit 8 (x face) or 16 (y face).
+// M, rules, face share. The face's west / north cell carries ok bit 8 (x face) or 16 (y face).
 #define NIT_OK_BX 8u
 #define NIT_OK_BY 16u
 #define NIT_BBLK 12u
@@ -439,9 +439,10 @@ inline nreal nit_bridge(device const nreal* e, device const nreal* sill, uint r,
     if (e[10] > (nreal)1.5 && eL != eR) {
         nreal eu = (eL > eR) ? eL : eR, ed = (eL > eR) ? eR : eL;
         nreal sg = (eL > eR) ? (nreal)1.0 : (nreal)-1.0;
-        // upstream energy level: + the approach velocity head (the face's discharge over its
-        // mean depth, toward the bridge only, at most critical: h / 2) [11.0.0]
-        nreal qa = q * sg, E = eu;
+        // upstream energy level: + the approach velocity head (the discharge across the deck
+        // line, the face's over its share e[11], over the face's mean depth, toward the bridge
+        // only, at most critical: h / 2) [11.0.0]
+        nreal qa = q * sg / e[11], E = eu;
         if (qa > 0 && f.h > (nreal)NIT_A_DRY) {
             nreal hv = qa * qa / ((nreal)2.0 * g * f.h * f.h);
             E = eu + ((hv < (nreal)0.5 * f.h) ? hv : (nreal)0.5 * f.h);

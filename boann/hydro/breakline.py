@@ -23,7 +23,8 @@ The crest of each snapped face comes from, in this order:
 A face takes the LOWEST crest of the points that fall on it: water starts over a face at its
 lowest point, and a gap in the fill (a bridge opening, a low spot) narrower than the face but
 wider than the point spacing stays open. A face where two lines meet takes the higher crest. A
-face whose crest is not above both its cells' ground changes nothing and is dropped.
+face whose crest is not above both its cells' ground changes nothing and is dropped. A line right
+across a bridge (bridgefile) would shut it: the run stops or warns (at_bridges).
 
 An in-terrain breach (`breachfile`) cuts the breaklines too (NotchFaces): a crest face on an edge of
 a breach cell never stands above the notch reached so far at that cell, the lower of the two where
@@ -230,12 +231,14 @@ class CrestFaces(dict):
     breakline_weir_c) sets its own weir coefficient; every other face has WEIR_C. unread: the
     faces of the lines place() read no crest for anywhere (the breaklinedem has no height there).
     open, carried: of the lines it read in part, the faces left with no crest, and those that took
-    one from more than one face away."""
+    one from more than one face away. auto: the faces whose crest is an automatic one
+    (autocrest.py)."""
 
     def __init__(self, other=()):
         dict.__init__(self, other)
         self.weir_c = dict(getattr(other, "weir_c", {}))
         self.unread, self.open, self.carried = [], [], []
+        self.auto = set()
 
     def put(self, key, zc, c=None):
         """The higher crest wins the face, with its coefficient; of two equal crests the one that
@@ -379,12 +382,8 @@ def densify(xy, spacing):
     return np.column_stack([np.interp(ss, s, xy[:, 0]), np.interp(ss, s, xy[:, 1])]), ss, s
 
 
-def snap(xy, nx, ny, dx, xll, ytop, past=0):
-    """The polyline snapped to cell edges: a staircase of unit edges from corner to corner.
-    Returns [(axis, r, c, x_mid, y_mid)]: axis 0 = the x face west of cell (r, c) (a vertical
-    edge), axis 1 = the y face north of cell (r, c) (a horizontal edge); edges on the grid's
-    border are left out (they are domain edges, not faces between cells). With past > 0 the edges
-    on the border and up to `past` cells off the grid are kept too (_edge_lows)."""
+def corner_path(xy, nx, ny, dx, xll, ytop):
+    """The cell corners (i, j) the polyline is snapped to, in order along it (snap)."""
     corners = []
     for x, y in xy:
         corners.append((int(round((x - xll) / dx)), int(round((ytop - y) / dx))))
@@ -416,6 +415,16 @@ def snap(xy, nx, ny, dx, xll, ytop, past=0):
                 path.pop()
             else:
                 path.append((i, j))
+    return path
+
+
+def snap(xy, nx, ny, dx, xll, ytop, past=0):
+    """The polyline snapped to cell edges: a staircase of unit edges from corner to corner.
+    Returns [(axis, r, c, x_mid, y_mid)]: axis 0 = the x face west of cell (r, c) (a vertical
+    edge), axis 1 = the y face north of cell (r, c) (a horizontal edge); edges on the grid's
+    border are left out (they are domain edges, not faces between cells). With past > 0 the edges
+    on the border and up to `past` cells off the grid are kept too (_edge_lows)."""
+    path = corner_path(xy, nx, ny, dx, xll, ytop)
     edges = []
     for (i0, j0), (i1, j1) in zip(path[:-1], path[1:]):
         if i0 == i1:                                      # vertical edge: x face on column line i0
@@ -1275,6 +1284,8 @@ def kernel_pack(crest, nx, zshift=0.0):
 
 
 NEAR_NOTCH = 3          # cells: a crest this near a breach, and not cut by it, is named in a warning
+NEAR_DECK = 10.0        # m: how far past a cell a crest may lie from a bridge's line (the upstream edge
+#                         of its deck; a road is drawn down its middle) and be named in a warning
 
 
 class NotchFaces:
@@ -1373,6 +1384,86 @@ def notch_faces(crest, breach, nx, placed=None, notes=None):
                          "breached, list the cells beside it in the breach file.".format(
                              n, NEAR_NOTCH))
     return out if len(out) else None
+
+
+def at_bridges(crest, bridges, grid, par, breach=None, placed=None):
+    """The warnings for crests at the deck's bridges (bridge.Placed); stops where they shut one. The
+    solvers take a crest on a bridge's face for the opening's bed, whoever put it there: a drawn
+    line, an automatic crest or a structure (placed: structure.Placed). Call it once, with every
+    crest in. Shut: a crest at or over the low chord on every face that has an opening, also once
+    the breach has cut it, so nothing passes under the deck. Warned of: a bridge where two faces in
+    three or more have a crest over the middle of the opening (half way from the face's bed to the
+    low chord) on them or straight up- or downstream, within a cell and NEAR_DECK. That may be the
+    road's centre line, or a sill or levees that are really there. (On 360 layouts of a deck in the
+    fine DEM and 810 of a road line up to 8 m from the bridge's, at ten angles on 1 and 4 m cells,
+    each was stopped or warned of. No clear opening was stopped; 13 of 1,170 were warned of, and 306
+    of 1,170 with banks along the flow at each abutment, all two or three cells long.)"""
+    taken = placed.faces if placed is not None else {}
+    at = dict(crest)
+    at.update((key, zc) for key, (zc, _row) in taken.items())
+    cut = dict(at)
+    if breach is not None:
+        nf = NotchFaces(crest, breach.rows, breach.cols, grid.nx, taken)
+        nf.lower(breach.final_notch())
+        cut.update(((int(k) % 2, int(k) // 2), zc) for k, zc in zip(nf.key, nf.z))
+
+    def told(keys):
+        """(whose crests these are, what opens the bridge)"""
+        auto = {k for k in keys if k not in taken and k in getattr(crest, "auto", ())}
+        who = sorted({"the {0.kind} {0.name} (structurefile)".format(placed.rows[taken[k][1]])
+                      for k in keys if k in taken})
+        if any(k not in taken and k not in auto for k in keys):
+            who.insert(0, "the drawn breaklines (breaklinefile {})".format(par.get("breaklinefile")))
+        do = ["break the line at the bridge, from abutment to abutment"] if who else []
+        if who and par.get("breaklinedem") not in (None, True):
+            do.append("or cut the opening out of the breaklinedem {} if the line's crest comes from "
+                      "it".format(par["breaklinedem"]))
+        if auto:
+            who.append("the automatic crests (autocrest {})".format(par.get("autocrest")))
+            do.append("{}cut the opening out of {}, down to the ground under the deck".format(
+                "and " if do else "", par.get("autocrest")))
+        return " and ".join(who), ", ".join(do)
+
+    shut, why, notes, keys, short = [], [], [], list(at), False
+    tops = np.asarray([at[k] for k in keys], float)
+    xys = np.asarray([_face_xy(k, grid) for k in keys], float).reshape(-1, 2)
+    for pb in bridges:
+        faces = [((ax, f), bed) for (ax, f, _, _), bed in zip(pb.faces, pb.face_bed)
+                 if pb.low_chord > bed]
+        on = [k for k, _bed in faces if cut.get(k, -np.inf) >= pb.low_chord]
+        u = np.subtract(pb.b.p2, pb.b.p1) / pb.b.length
+        reach = 0.5 * pb.b.length + 2.0 * grid.dx + NEAR_DECK
+        here = np.flatnonzero((np.abs(xys - np.add(pb.b.p1, pb.b.p2) / 2.0) <= reach).all(axis=1))
+        xy, top = xys[here], tops[here]
+        near, count = set(), 0
+        for k, bed in faces:
+            d = xy - _face_xy(k, grid)
+            beside = np.flatnonzero((np.abs(d @ u) <= 0.5 * grid.dx) &
+                                    (np.abs(d @ (-u[1], u[0])) <= grid.dx + NEAR_DECK) &
+                                    (top > 0.5 * (bed + pb.low_chord)))
+            count += beside.size > 0
+            near.update(keys[i] for i in here[beside])
+        if faces and len(on) == len(faces):
+            shut.append(pb.b.name)
+            why += on
+            short |= pb.b.length < 2.0 * grid.dx
+        elif 3 * count >= 2 * len(faces) > 0:
+            who, do = told(near)
+            notes.append("bridge {}: a crest stands over the middle of the opening on, or close to, {} "
+                         "of its {} faces, and a crest on a bridge's face is the opening's bed. It "
+                         "comes from {}. If that is the deck, the road over it or a fill, and not "
+                         "levees or a sill that are there, {}".format(
+                             pb.b.name, count, len(faces), who, do))
+    if shut:
+        who, do = told(why)
+        raise BreaklineError(
+            "crests stand at or over the low chord on every face of the bridge{} {}: nothing would "
+            "pass under the deck. They come from {}. To keep the opening, {}.{} If the opening is "
+            "meant to be shut, take the bridge out of the bridgefile".format(
+                "s" if len(shut) > 1 else "", ", ".join(shut), who, do,
+                " A line takes whole cell faces: at a bridge about a cell long, end it half a cell "
+                "short of each abutment." if short else ""))
+    return notes
 
 
 def _second_line(crest, taken, at, on, nx, valid):

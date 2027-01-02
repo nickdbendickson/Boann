@@ -7,10 +7,11 @@ import warnings
 
 import numpy as np
 
+from . import bc9
+
 G = 9.80665
 ALPHA = 0.7
 DRY_M = 1e-3
-MAX_HFLOW = 10.0       # face flow depth cap, m
 VEL_MIN_DEPTH_M = 0.01
 NODATA = -9999.0
 
@@ -36,6 +37,9 @@ def _load(what, reader, path, *args):
         return reader(path, *args)
     except EngineError:
         raise
+    except bc9.DeckError as e:          # it says what to correct, and on which line
+        raise EngineError("the {} {} cannot run: {}".format(what, os.path.basename(path), e)) \
+            from None
     except _INPUT_FAULTS as e:
         detail = str(e) or type(e).__name__
         if isinstance(e, KeyError):
@@ -371,112 +375,24 @@ def read_par(path):
     return par
 
 
-def _check_series(name, ts, vals):
-    """Reject a time series whose times go backwards or that holds a non-finite number, as
-    bc9.Series does for the other solvers (Boann audit M1: NIT read its .bdy / .rain series
-    through deckio, which skipped these checks, so a mistyped or NaN hydrograph ran silently
-    wrong where every other solver refused it). Raises ValueError (deckio._load turns it into an
-    EngineError that names the file)."""
-    ts = np.asarray(ts, dtype=float)
-    vals = np.asarray(vals, dtype=float)
-    if ts.size and np.any(np.diff(ts) < 0.0):
-        raise ValueError("series '{}': its times go backwards".format(name))
-    if not (np.all(np.isfinite(ts)) and np.all(np.isfinite(vals))):
-        raise ValueError("series '{}': it holds a value that is not a number".format(name))
-    return ts, vals
-
-
-# seconds per time unit of a series header ('<count> <unit>'): the table bc9.py uses for the
-# ACC/FV family, so the NIT solver and the ensemble read a .bdy exactly as the other solvers do
-_TIME_UNITS = {"seconds": 1.0, "second": 1.0, "secs": 1.0, "sec": 1.0, "s": 1.0,
-               "minutes": 60.0, "minute": 60.0, "mins": 60.0, "min": 60.0,
-               "hours": 3600.0, "hour": 3600.0, "hrs": 3600.0, "hr": 3600.0, "h": 3600.0,
-               "days": 86400.0, "day": 86400.0}
-
-
-def _time_scale(name, unit):
-    """Seconds per `unit` for series `name`; an unknown unit is refused (Boann audit #43: read_bdy
-    used to map only 'hours' and 'days' and read every other word -- 'minutes', 'mins', 'hrs',
-    'h' -- as seconds, so a minutes hydrograph ran 60x too fast on NIT and in every ensemble
-    member with no message). Raises ValueError (deckio._load turns it into an EngineError)."""
-    try:
-        return _TIME_UNITS[unit.lower()]
-    except KeyError:
-        raise ValueError("series '{}': unknown time unit '{}' (seconds, minutes, hours or days)"
-                         .format(name, unit))
-
-
 def read_bdy(path):
-    """{name: (t_s, value)} from a .bdy file (values per unit width for QVAR). The series header
-    is '<count> <unit>', unit one of seconds / minutes / hours / days or their usual
-    abbreviations (as bc9.py reads them); no unit means seconds."""
-    out = {}
-    with open(path) as f:
-        lines = [ln.strip() for ln in f]
-    i = 1                                               # line 1 is a comment
-    while i < len(lines):
-        name = lines[i]
-        i += 1
-        if not name or i >= len(lines):
-            continue
-        p = lines[i].split()
-        i += 1
-        n, unit = int(float(p[0])), (p[1] if len(p) > 1 else "seconds")
-        scale = _time_scale(name, unit)
-        vals, ts = [], []
-        for _ in range(n):
-            v, t = lines[i].split()[:2]
-            vals.append(float(v))
-            ts.append(float(t) * scale)
-            i += 1
-        if not vals:
-            raise ValueError("series '{}' has no values".format(name))
-        out[name] = _check_series(name, ts, vals)
-    return out
+    """{name: (t_s, value)} from a .bdy file (values per unit width for QVAR), as bc9.read_bdy
+    reads it."""
+    return {name: (s.t, s.v) for name, s in bc9.read_bdy(path).items()}
 
 
 def read_rain(path):
-    """(t_s, rate m/s) from a .rain file (the "rainfall" keyword): line 1 a comment,
-    then "<count> <units>" (seconds / minutes / hours / days or their usual abbreviations, the
-    table read_bdy / bc9.py use), then <count> lines "<mm/hr> <time>", (the usual time-series
-    layout). One rate over the whole grid, linear between the times. A negative rate (evaporation)
-    is refused. An unknown unit word is refused (Boann audit #43 follow-up): read_rain used to map
-    only 'minutes'/'hours'/'days' and read every other word -- 'min', 'hr', 'h' or a typo -- as
-    seconds with no message, so a '6 h' rain event ran as 6 s, ~3600x too little rain (a silent
-    hazard understatement), on NIT and the whole FV family, which read .rain through this reader."""
-    with open(path) as f:
-        lines = [ln.strip() for ln in f]
-    i = 1                                               # line 1 is a comment
-    while i < len(lines) and not lines[i]:
-        i += 1
-    p = lines[i].split()
-    n, unit = int(float(p[0])), (p[1] if len(p) > 1 else "seconds")
-    scale = _time_scale("rainfall", unit)
-    vals, ts = [], []
-    for ln in lines[i + 1:]:
-        if len(vals) == n:
-            break
-        if not ln:
-            continue
-        v, t = ln.split()[:2]
-        vals.append(float(v))
-        ts.append(float(t) * scale)
-    if len(vals) < n or not vals:
-        raise ValueError("the rainfall file has {} of the {} values it announces".format(len(vals), n))
-    ts, rate = _check_series("rainfall", ts, vals)
-    rate = rate / (1000.0 * 3600.0)                    # mm/hr -> m/s
-    if (rate < 0).any():
-        raise ValueError("negative rainfall rates (evaporation) are not supported")
-    return ts, rate
+    """(t_s, rate m/s) from a .rain file (the "rainfall" keyword), as bc9.read_rates reads it. One
+    rate over the whole grid, linear between the times."""
+    t, v = bc9.read_rates(path)
+    return t, v / (1000.0 * 3600.0)        # not bc9.MM_PER_HR: it differs in the last bit
 
 
 def bci_lines(path):
-    """[(line number, words)] of a .bci file's lines, blank ones left out. A byte-order mark is
-    dropped, as read_par does: it hid the first boundary line."""
-    with open(path, "rb") as f:
-        marked = f.read(3) == b"\xef\xbb\xbf"
-    with open(path, encoding="utf-8-sig" if marked else None) as f:
-        return [(n, line.split()) for n, line in enumerate(f, 1) if line.strip()]
+    """[(line number, words)] of a .bci file's lines, blank ones left out. Read as deck_text, as the
+    .bdy is, so that a series has one name in both."""
+    return [(n, line.split()) for n, line in enumerate(deck_text(path).splitlines(), 1)
+            if line.strip()]
 
 
 def read_bci(path):

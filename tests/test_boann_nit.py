@@ -1112,9 +1112,10 @@ def test_nit_dam_break_peaks_do_not_depend_on_the_snapshots():
 
 
 def _bci_deck(folder, bci):
-    """A 32 x 32 plane, 2 m pixels, with an inflow, a tide and nothing else set."""
+    """A 32 x 32 plane, 2 m pixels, with an inflow, a tide and nothing else set. No barrier scan: its
+    note would be among those the tests read."""
     z = 10.0 - 0.01 * np.arange(32)[None, :] + np.zeros((32, 32))
-    return _deck(folder, z, 2.0, 300.0, bci=bci, extra=("subgrid 4",),
+    return _deck(folder, z, 2.0, 300.0, bci=bci, extra=("subgrid 4", "nitcrests 0"),
                  bdy="x\nin\n2 seconds\n1.0 0\n1.0 1e5\ntide\n2 seconds\n9.9 0\n9.9 1e5\n")
 
 
@@ -1543,5 +1544,99 @@ def test_nit_arrival_needs_a_millimetre_by_default():
             (arr.min(), arr.mean(), arr.max())
         arr, _s = arrival("asked", 0.5, extra=("inittm_depth 0",))     # the old rule, when asked
         assert (arr >= 0).all() and arr.max() < 0.05, arr.max()
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_scan_holds_a_straight_levee_and_the_run_says_a_slanted_one_can_leak():
+    """A levee one pixel wide and 2 m high, inside a column or a row of coarse cells, holds a 1 m pool.
+    One at a slant may not, and from 18.0.0 the log and run.json's notes say so."""
+    _need_cpu_build()
+    from boann.hydro import outputs
+    z = np.full((48, 48), 10.0)
+    z[:, 25] = 12.0
+    start = np.where(np.arange(48) < 24, np.ones((48, 1)), 0.0)
+    d = tempfile.mkdtemp(prefix="nit_levee_")
+    try:
+        for name, zz, h0 in (("ns", z, start), ("we", z.T, start.T)):
+            said = []
+            par = _deck(os.path.join(d, name), zz, 2.0, 200.0, start=h0, extra=("subgrid 4",))
+            run = outputs.post_run(par, _run(par, log=said.append), solver="nit", products="none")
+            h = _read_asc(os.path.join(d, name, "results", "run.max"))
+            h = h if name == "ns" else h.T
+            assert h[:, 28:].max() == 0.0 and h[:, :24].min() > 0.9, (name, h[0])
+            for text in (" ".join(run.get("notes", ())), " ".join(said)):
+                assert "slant" in text and "subgrid 1" in text, text
+        for extra in (("subgrid 1",), ("subgrid 4", "nitcrests 0")):
+            assert _mods()[0].Deck(_deck(d, z, 2.0, 200.0, extra=extra)).notes == [], extra
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_scan_leaves_water_along_a_road_and_round_a_bend_open():
+    """Two low lines side by side in one coarse cell: the ditches of a road at r 4, the limbs of a
+    tight bend at r 8. A scan that takes the lowest pass between the cells' lowest pixels dams both
+    (tried for 18.0.0); this one lets out about what subgrid 1 does."""
+    _need_cpu_build()
+    ny, nx, dx = 40, 80, 2.0
+    x, y = np.meshgrid((np.arange(nx) + 0.5) * dx, (np.arange(ny) + 0.5) * dx)
+    bed = 20.0 - 0.005 * x
+    off = np.abs(y - 36.0)                                # the middle of a row of 8 m cells
+    rough = np.random.default_rng(1).uniform(-0.05, 0.05, x.shape)
+    road = np.where(off < 2.0, bed + 1.0, np.where(off < 4.0, bed - 1.0 + rough, bed))
+    xs = np.linspace(-20.0, nx * dx + 20.0, 2000)
+    ys = 46.0 + 26.0 * np.sin(2.0 * np.pi * xs / 40.0)
+    near = np.array([np.hypot(xs - a, ys - b).min() for a, b in zip(x.flat, y.flat)])
+    bend = np.where(near.reshape(x.shape) < 3.0, bed - 1.5, bed + 0.02 * np.abs(y - 46.0))
+    d = tempfile.mkdtemp(prefix="nit_along_")
+    try:
+        for name, z, r, q in (("road", road, 4, 0.5), ("bend", bend, 8, 3.0)):
+            rows = np.flatnonzero(z[:, 0] < 19.5)
+            bci = "E -1e9 1e9 FREE\n" + "".join(
+                "P 1 {} QVAR q\n".format((ny - j - 0.5) * dx) for j in rows)
+            bdy = "x\nq\n2 seconds\n{0} 0\n{0} 9999\n".format(q / len(rows) / dx)
+            s = _run_small(_deck(os.path.join(d, name), z, dx, 1500.0, bci=bci, bdy=bdy,
+                                 extra=("subgrid {}".format(r),)))
+            # subgrid 1 lets 81 % of the inflow out by then on the road and 69 % on the bend
+            assert s["outflow_m3"] > 0.6 * s["injected_m3"], (name, s["outflow_m3"])
+    finally:
+        shutil.rmtree(d, True)
+
+
+def test_nit_gauge_reads_map_coordinates():
+    """18.0.0: a gauge on a DEM whose corner is not at 0, 0 (every real one). It was looked up as if
+    the corner were there, fell off the grid and wrote 0 all run. 3 m3/s down a channel, on a grid
+    padded south and east to whole coarse cells; a gauge off the grid stops, as on ACC and FV1."""
+    en = _mods()[0]
+    _need_cpu_build()
+    x0, y0, dx = 500000.0, 4100000.0, 5.0
+    z = np.tile(10.0 - 0.01 * np.arange(30), (10, 1))
+    d = tempfile.mkdtemp(prefix="nit_gauge_")
+    try:
+        bci = "E {} {} FREE\n".format(y0, y0 + 50.0) + "".join(
+            "P {} {} QVAR q\n".format(x0 + 2.5, y0 + 2.5 + dx * j) for j in range(10))
+        par = _deck(d, z, dx, 1200.0, bci=bci, bdy="x\nq\n2 seconds\n0.06 0\n0.06 9999\n",
+                    extra=("subgrid 4", "gaugefile run.gauge"))
+        dem = os.path.join(d, "run.dem.asc")
+        with open(dem) as f:
+            text = f.read()
+        with open(dem, "w") as f:
+            f.write(text.replace("xllcorner 0", "xllcorner {}".format(x0)).replace(
+                "yllcorner 0", "yllcorner {}".format(y0)))
+        gauge = os.path.join(d, "run.gauge")
+        with open(gauge, "w") as f:
+            f.write("1\n{} {} E 50\n".format(x0 + 72.0, y0 + 48.0))
+        _run(par)
+        with open(os.path.join(d, "results", "run.discharge")) as f:
+            q = float(f.read().split()[-1])
+        assert abs(q - 3.0) < 0.03, q
+        with open(gauge, "w") as f:
+            f.write("1\n72.0 48.0 E 50\n")
+        try:
+            _run(par)
+        except en.EngineError as e:
+            assert "off the grid" in str(e), e
+        else:
+            raise AssertionError("a gauge off the grid ran")
     finally:
         shutil.rmtree(d, True)

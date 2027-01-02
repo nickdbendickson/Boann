@@ -96,8 +96,8 @@ import os
 
 import numpy as np
 
-from .bc9 import side_values
-from .deckio import EngineError, _load, _read_asc, _time_scale, word_off
+from .bc9 import read_rates, side_values
+from .deckio import EngineError, _load, _read_asc, word_off
 
 METHODS = ("scs", "greenampt", "none")
 FROZEN = ("restricted", "limited", "unlimited")
@@ -175,30 +175,8 @@ def soil_grid(par, wd, key, valid, fallback):
 
 
 def read_series(path, allow_negative=False):
-    """(t s, values) from a file in the .rain layout: line 1 a comment, then '<count> <unit>'
-    (seconds / minutes / hours / days or their usual abbreviations, the table read_bdy / bc9.py
-    use), then count '<value> <time>' lines. An unknown unit word is refused (Boann audit #43
-    follow-up): this reader used to map only 'minutes'/'hours'/'days' and read every other word --
-    'min', 'hr', 'h' or a typo -- as seconds silently, so a 'snowmelt' series in 'h' ran 3600x too
-    fast and understated the melt a cell had already taken."""
-    with open(path) as f:
-        lines = [ln.split() for ln in f]
-    lines = [p for p in lines[1:] if p]
-    if not lines:
-        raise ValueError("no '<count> <unit>' line")
-    n = int(float(lines[0][0]))
-    unit = lines[0][1] if len(lines[0]) > 1 else "seconds"
-    scale = _time_scale(os.path.basename(path), unit)
-    rows = lines[1:1 + n]
-    if len(rows) < n or n < 1:
-        raise ValueError("the file has {} of the {} values it announces".format(len(rows), n))
-    v = np.array([float(r[0]) for r in rows])
-    t = np.array([float(r[1]) for r in rows]) * scale
-    if np.any(np.diff(t) < 0.0):
-        raise ValueError("the times go backwards")
-    if not allow_negative and np.any(v < 0.0):
-        raise ValueError("a negative value is refused")
-    return t, v
+    """(t s, values) from a file in the .rain layout (bc9.read_rates)."""
+    return read_rates(path, allow_negative)
 
 
 def _series_file(par, wd, key, allow_negative=False):
@@ -827,10 +805,9 @@ class Losses:
 
     # -- restart and output ------------------------------------------------------------------
     def state(self):
-        s = {k: getattr(self, k).tolist() for k in _STATE_GRIDS}
-        s.update(p_cum=self.p_cum, t0=self.t0, t1=self.t1, sumw=self.sumw, sumf=self.sumf,
-                 melt_cum=self.melt_cum.tolist())
-        return s
+        """For a restart file; the grids themselves, not copies of them."""
+        return {k: getattr(self, k) for k in _STATE_GRIDS + (
+            "melt_cum", "p_cum", "t0", "t1", "sumw", "sumf")}
 
     def restore(self, s):
         shp = self.valid.shape
