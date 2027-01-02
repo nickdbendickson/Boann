@@ -331,6 +331,38 @@ inline NitFace nit_face_p(constant Params& p, device const nreal* sill, nreal ef
     return f;
 }
 
+// -- dry faces (18.0.3) --------------------------------------------------------------------------
+//
+// A face has no water over it while the higher of its two cells' levels, taken as nit_face_level
+// takes it, is at or below every one of its sills (with conveyance ladders: at or below the ladder's
+// lowest level). The face's own level is never above that one (nit_face_level: top - d, d >= 0), so
+// nit_face_p gives such a face A = 0, h = 0 and the least K. Then its discharge is 0 under every
+// rule (nit_q, nit_q_theta and nit_bridge begin with that test), its speed and the speed shown are 0
+// (nit_speed, nit_shown), and it sets no storage rate. NIT draws no tiles: it works every cell and
+// face at every step, and on a flood that wets a part of the grid most of them are such faces. So
+// the CPU build asks this first and leaves the face's level and its sums out, in k_faces_nit for
+// the discharge and in k_track_nit for the speeds and the rate. The test is made on the very level
+// nit_face_level starts from (the right cell's, unless the left cell's is higher), and where that
+// level or a sill is not a number it fails: the face is worked out as before. k_track_nit also keeps
+// the east and the south face it works out for the speeds and takes them for the storage rate,
+// which asked for the same two faces at the same levels once more.
+//
+// The GPU builds (Metal, OpenCL) compile the text they always did: what they would gain was not
+// measured, and what they give can only be compared on those machines. NIT_DRY_FULL: the CPU build
+// works every face out too (tests/test_boann_nit_dry.py compares the two builds' result files).
+#if defined(MF_CPU) && !defined(MF_OCL) && !defined(NIT_DRY_FULL)
+#define NIT_DRY 1
+inline bool nit_face_dry(constant Params& p, device const nreal* sill, nreal top) {
+    if (p.nlev != 0u) return top <= sill[p.r];
+    for (uint k = 0; k < p.r; ++k) {
+        if (!(top <= sill[k])) return false;
+    }
+    return true;
+}
+#else
+#define NIT_DRY 0
+#endif
+
 // q from q (1 + c |q|) = num, solved exactly on the NEW discharge (13.0.0): 2 num / (1 + sqrt(1 +
 // 4 c |num|)). The old form put the OLD |q| in the denominator, which on a thin sheet (c |q| >> 1)
 // maps q_new = Q^2 / q_old, a 2-cycle that never decays (outflow pulses on a rain plane).
@@ -1196,6 +1228,9 @@ kernel void k_faces_nit(MF_ARGS_NIT) {
             if (ok[L] != 0 && ok[R] != 0) {
                 nreal eL = eta[L], eR = eta[R];
                 nreal top = (eL > eR) ? eL : eR;
+#if NIT_DRY
+                if (!nit_face_dry(p, sill, top)) {          // a dry face: q stays 0
+#endif
                 nreal ef = nit_face_level(p, cst, s, V, eL, eR, L, R, zb, sill, r, dx);
                 NitFace f = nit_face_p(p, sill, ef, dxf, dx);
                 nreal S = (eR - eL) / dx;
@@ -1214,6 +1249,9 @@ kernel void k_faces_nit(MF_ARGS_NIT) {
                 } else {
                     q = nit_q(f, qo[fi], S, n, dt);
                 }
+#if NIT_DRY
+                }
+#endif
                 if (p.n_sface != 0u && (ok[L] & NIT_OK_SX) != 0u) {
                     uint so = nit_sface(ser_v, fi, 0u, p);
                     if (so != NIT_NOFACE)
@@ -1244,6 +1282,9 @@ kernel void k_faces_nit(MF_ARGS_NIT) {
             if (ok[L] != 0 && ok[R] != 0) {
                 nreal eL = eta[L], eR = eta[R];
                 nreal top = (eL > eR) ? eL : eR;
+#if NIT_DRY
+                if (!nit_face_dry(p, sill, top)) {          // a dry face: q stays 0
+#endif
                 nreal ef = nit_face_level(p, cst, s, V, eL, eR, L, R, zb, sill, r, dx);
                 NitFace f = nit_face_p(p, sill, ef, dxf, dx);
                 nreal S = (eR - eL) / dx;
@@ -1262,6 +1303,9 @@ kernel void k_faces_nit(MF_ARGS_NIT) {
                 } else {
                     q = nit_q(f, qo[yo + fi], S, n, dt);
                 }
+#if NIT_DRY
+                }
+#endif
                 if (p.n_sface != 0u && (ok[L] & NIT_OK_SY) != 0u) {
                     uint so = nit_sface(ser_v, fi, 1u, p);
                     if (so != NIT_NOFACE)
@@ -1552,6 +1596,27 @@ kernel void k_track_nit(MF_ARGS_NIT) {
     nreal ux = 0, uy = 0;
     nreal vx = 0, vy = 0;                    // as shown (nit_shown)
     nreal fl[4];                             // the surface's fall to the W, E, N, S neighbour
+#if NIT_DRY
+    // (dry faces, above) a bit for each side whose face may have water over it, a side on the edge
+    // of the grid among them; and the east and the south face as the speeds' loop works them out
+    uint wet = 0;
+    NitFace fhi[2];
+    for (uint side = 0; side < 4u; ++side) {
+        bool xa = side < 2u;
+        bool hi = (side & 1u) != 0u;
+        if (xa ? (hi ? i + 1u == nx : i == 0u) : (hi ? j + 1u == ny : j == 0u)) {
+            wet |= 1u << side;
+            continue;
+        }
+        uint o = xa ? (hi ? c + 1u : c - 1u) : (hi ? c + nx : c - nx);
+        if (ok[o] == 0) continue;
+        uint fi = xa ? fx + (hi ? 1u : 0u) : c + (hi ? nx : 0u);
+        nreal eL = eta[hi ? c : o], eR = eta[hi ? o : c];
+        if (!nit_face_dry(p, (xa ? sx : sy) + (size_t)fi * p.sw, (eL > eR) ? eL : eR))
+            wet |= 1u << side;
+    }
+    if (wet != 0u) {                         // else no face of the cell has a speed
+#endif
     for (uint side = 0; side < 4u; ++side) {
         bool xa = side < 2u;
         bool hi = (side & 1u) != 0u;
@@ -1564,6 +1629,9 @@ kernel void k_track_nit(MF_ARGS_NIT) {
     for (uint side = 0; side < 4u; ++side) {
         bool xa = side < 2u;
         bool hi = (side & 1u) != 0u;        // east / south
+#if NIT_DRY
+        if ((wet >> side & 1u) == 0u) continue;     // a dry face, or no cell beyond it: no speed
+#endif
         uint fi = xa ? fx + (hi ? 1u : 0u) : c + (hi ? nx : 0u);
         device const nreal* sill = (xa ? sx : sy) + (size_t)fi * p.sw;
         nreal q = xa ? qx[fi] : qy[fi];
@@ -1583,6 +1651,9 @@ kernel void k_track_nit(MF_ARGS_NIT) {
                 nreal eL = eta[L], eR = eta[R];
                 nreal ef = nit_face_level(p, cst, s, V, eL, eR, L, R, zb, sill, r, dx);
                 NitFace f = nit_face_p(p, sill, ef, dxf, dx);
+#if NIT_DRY
+                if (hi) fhi[xa ? 0u : 1u] = f;
+#endif
                 v = nit_speed(q, f);
                 w = nit_shown(v, f, nit_deep(p, sill, ef), S, (nreal)0.5 * (nf[c] + nf[o]));
             }
@@ -1595,6 +1666,9 @@ kernel void k_track_nit(MF_ARGS_NIT) {
             if (w > vy) vy = w;
         }
     }
+#if NIT_DRY
+    }
+#endif
     nreal u = (ux > uy) ? ux : uy;
     rc[R_WSIG] = (h > (nreal)NIT_H_DRY) ? sqrt((nreal)NIT_G * h) + u : (nreal)0;
     // storage rate of the east and south faces (inner faces only)
@@ -1604,12 +1678,19 @@ kernel void k_track_nit(MF_ARGS_NIT) {
         if (xa ? i + 1u >= nx : j + 1u >= ny) continue;
         uint o = xa ? c + 1u : c + nx;
         if (ok[o] == 0) continue;
+#if NIT_DRY
+        if ((wet >> (2u * side + 1u) & 1u) == 0u) continue;     // a dry face sets no rate
+        NitFace f = fhi[side];              // as worked out above, at the same two levels
+#else
         uint fi = xa ? fx + 1u : c + nx;
         device const nreal* sill = (xa ? sx : sy) + (size_t)fi * p.sw;
+#endif
         nreal eL = ec, eR = eta[o];
         nreal top = (eL > eR) ? eL : eR;
+#if !NIT_DRY
         nreal ef = nit_face_level(p, cst, s, V, eL, eR, c, o, zb, sill, r, dx);
         NitFace f = nit_face_p(p, sill, ef, dxf, dx);
+#endif
         if (f.h > (nreal)NIT_H_DRY) {
             nreal aL = nit_area(sc, p.m, asub, top);
             nreal aR = nit_area(s + (size_t)o * p.m, p.m, asub, top);

@@ -24,7 +24,7 @@ built or installed. Needs Python 3 with numpy, and git.
   --new SHA           the commit under test (default: the commit this clone has checked out)
   SIZE=small|medium   grid of the floods: 150,000 or 1.1 million cells (default medium)
   REPS=n              runs of each commit of each flood (default 2; the fastest counts)
-  SOLVERS=fv,dg2      a subset of fv,fv2h,fv2,dg2 (and acc)
+  SOLVERS=fv,dg2      a subset of fv,fv2h,fv2,dg2 (and acc; with CPU=1 also nit,subfv,fvq,accq)
   TEST=1              small grid, short clock, CPU build: checks the kit end to end, no GPU needed
 
 CPU=1 times the CPU build in place of a GPU. Boann 17.1.3 changed how the CPU build shares the
@@ -32,10 +32,14 @@ rows of a flood between its cores (ACC, FV1, FV2, fv2h, DG2), and 17.1.5 keeps o
 threads for a batch of steps. What those gain depends on the number of cores and on the OpenMP
 runtime the compiler brings (17.1.5 is meant for Windows above all, and was not timed there), so
 they are worth timing on the machine that runs the floods; 17.1.6 works the friction's depth to
-the 4/3 out without MinGW-w64's slow powf, which only a Windows machine can time. With CPU=1 the
-solvers are acc,fv,fv2h,fv2,dg2, the floods have 150,000 cells unless SIZE says otherwise, --old
-defaults to main at Boann 17.1.5, and the run is not asked to be on a GPU. DAMSAFETY_MF_THREADS=n
-sets the cores (default: the engine's own choice, which the result file names).
+the 4/3 out without MinGW-w64's slow powf, which only a Windows machine can time; 18.0.1 brings
+NIT, the sub-grid FV and the two quadtree solvers into the team of threads (time those with
+SOLVERS=nit,subfv,fvq,accq); 18.0.2 gives every row its own copy of the buffers' addresses, for
+every solver (SOLVERS=acc,fv,fv2h,fv2,dg2,nit,subfv,fvq,accq times them all). With CPU=1 the
+solvers are acc,fv,fv2h,fv2,dg2 unless SOLVERS says otherwise, the floods have 150,000 cells
+unless SIZE says otherwise, --old defaults to main at Boann 18.0.0, and the run is not asked to
+be on a GPU. DAMSAFETY_MF_THREADS=n sets the cores (default: the engine's own choice, which the
+result file names).
 """
 import argparse
 import os
@@ -50,7 +54,8 @@ sys.path.insert(0, HERE)
 import tile_gpu_check as kit  # noqa: E402  (the runs, each in its own process, and the unpacking)
 
 OLD = "f9da0f0cfaad52cf46baab545ab3fb318e7f2b27"      # main at Boann 17.1.1
-OLD_CPU = "7dab1975091e6d3838c3caec95e88b66cd69b360"  # main at Boann 17.1.5: what CPU=1 compares against
+OLD_CPU = "5279dab8f3609e0e0173f4459021c48b36dc7682"  # main at Boann 18.0.0: what CPU=1 compares against
+CPU_MORE = ("nit", "subfv", "fvq", "accq")            # CPU=1 runs these too when SOLVERS names them
 
 
 def main():
@@ -67,9 +72,10 @@ def main():
     size = "small" if test else os.environ.get("SIZE", "small" if cpu else "medium")
     scale = 0.1 if test else float(os.environ.get("SIM", "1.0"))
     reps = max(1, int(os.environ.get("REPS", "2")))
-    known = ("acc",) + kit.ALL_SOLVERS
+    usual = ("acc",) + kit.ALL_SOLVERS
+    known = usual + (CPU_MORE if (cpu or test) else ())
     solvers = [s for s in os.environ.get(
-        "SOLVERS", ",".join(known if cpu else kit.ALL_SOLVERS)).split(",") if s]
+        "SOLVERS", ",".join(usual if cpu else kit.ALL_SOLVERS)).split(",") if s]
     bad = [s for s in solvers if s not in known]
     if bad or size not in ("small", "medium", "large"):
         raise SystemExit("unknown solver or size: {} {}".format(bad, size))

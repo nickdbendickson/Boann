@@ -21,15 +21,16 @@ template <void (*K)(const float*, const float*, float*, float*, float*, float*, 
                     float*, float*, float*, float*, uint*, uint*, const Params&, uint2)>
 static void mf_dispatch(void** b, const Params& p, uint w, uint hgt, const mf_plan* pl = nullptr) {
     mf_rows(pl, w, hgt, [&](uint y, uint x0, uint x1) {
+        MF_ROW_COPY(q, pr, b, p, 28);    // this row's own copy of the addresses and the parameters
         for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
-            K((const float*)b[0], (const float*)b[1], (float*)b[2], (float*)b[3],
-              (float*)b[4], (float*)b[5], (float*)b[6], (float*)b[7], (float*)b[8],
-              (float*)b[9], (const uchar*)b[10], (const uint*)b[11], (const uint*)b[12],
-              (const uint*)b[13], (const float*)b[14], (const float*)b[15], (uint*)b[16],
-              (uint*)b[17], (float*)b[18], (float*)b[19], (float*)b[20], (float*)b[21],
-              (float*)b[22], (float*)b[23], (float*)b[24], (float*)b[25], (uint*)b[26],
-              (uint*)b[27], p, g);
+            K((const float*)q[0], (const float*)q[1], (float*)q[2], (float*)q[3],
+              (float*)q[4], (float*)q[5], (float*)q[6], (float*)q[7], (float*)q[8],
+              (float*)q[9], (const uchar*)q[10], (const uint*)q[11], (const uint*)q[12],
+              (const uint*)q[13], (const float*)q[14], (const float*)q[15], (uint*)q[16],
+              (uint*)q[17], (float*)q[18], (float*)q[19], (float*)q[20], (float*)q[21],
+              (float*)q[22], (float*)q[23], (float*)q[24], (float*)q[25], (uint*)q[26],
+              (uint*)q[27], pr, g);
         }
     });
 }

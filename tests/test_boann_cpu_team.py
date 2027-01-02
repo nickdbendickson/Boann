@@ -1,11 +1,12 @@
 """One team of threads for a batch of steps on the CPU build: mf_batch and mf_team in mf_shim.h
-(Boann 17.1.5).
+(Boann 17.1.5; every solver since 18.0.1).
 
 Up to 17.1.4 every dispatch that went over the cores started a team of threads of its own and
-joined it again, two to seven times a step. FV1, FV2, fv2h, DG2 and ACC now run the steps of one
-batch in one team: the thread that was called runs the steps, the others wait for a dispatch to
-be made known, take rows of it, and go to sleep when none has come for a while. The result must
-not know: every thread of every dispatch is called exactly once, by whichever core.
+joined it again, two to seven times a step. FV1, FV2, fv2h, DG2 and ACC (17.1.5), and NIT, the
+sub-grid FV and the two quadtree solvers (18.0.1), now run the steps of one batch in one team: the
+thread that was called runs the steps, the others wait for a dispatch to be made known, take rows
+of it, and go to sleep when none has come for a while. The result must not know: every thread of
+every dispatch is called exactly once, by whichever core.
 
 Three builds beside the shipped one make the rare orders of events common: one whose threads go
 to sleep the moment they have nothing to do (MF_AWAKE_US=0: every dispatch has to wake them), one
@@ -25,8 +26,11 @@ whose threads give their core away, or hold it a while, at every joint of the te
   them idle, and a dispatch after a batch has no team.
 - boann_cpu_team_floods_are_the_same_with_the_team_and_without: every result file of a valley
   flood is the same byte for byte, and the volumes booked are the same, for ACC (float64 and
-  float32), FV1, FV2, fv2h and DG2: the team on 1, 2, 3, 4 and 13 threads, and the jittery build
-  on 4 and 13, against the run that starts a team for every dispatch (DAMSAFETY_MF_TEAM=0).
+  float32), FV1, FV2, fv2h, DG2, NIT (float64 and float32), the sub-grid FV, the quadtree FV and
+  the quadtree ACC (float64 and float32): the team on 1, 2, 3, 4 and 13 threads, and the jittery
+  build on 4 and 13, against the run that starts a team for every dispatch (DAMSAFETY_MF_TEAM=0).
+  NIT and the sub-grid FV share the rows of their coarse grid, so their flood is on a grid whose
+  coarse one is large enough to go over the cores; and every solver's floods must have made teams.
 - boann_cpu_team_is_one_team_a_batch_not_one_a_dispatch: when a team is made, counted exactly
   through the hook: none for a batch whose dispatches stay on one core, one from the step after
   the first dispatch that wants the cores, one from the first step on when the batch before
@@ -44,7 +48,11 @@ whose threads give their core away, or hold it a while, at every joint of the te
   slopes that way all along). mf_rows now builds a kernel's loop over a row with all that the
   kernel calls (mf_span). In the libraries as built here, no such loop calls one of the helpers
   that every wet face or cell goes through, and ACC's loops do call the three helpers of rare
-  faces that its driver keeps out of them. Linux with GCC and objdump; a skip elsewhere.
+  faces that its driver keeps out of them. The same for NIT's two face helpers, which mf_span
+  alone does not take (the compiler has made clones of them by then): its drivers declare them
+  always_inline, and without that one core took 16 % more instructions in the team. And NIT's
+  loops call the two helpers of rare work that its drivers keep out of them. Linux with GCC and
+  objdump; a skip elsewhere.
 
 That the files are the same on 1, 3 and 4 cores for every solver is test_boann_pcores.py; which
 threads a plan calls is test_boann_cpu_rows.py.
@@ -62,6 +70,8 @@ import numpy as np
 
 from boann.hydro import acc9_backend as ab
 from boann.hydro import backends as be
+from boann.hydro import nit_backend as nb
+from boann.hydro import subfv_backend as sb
 from boann.hydro import cli
 from boann.hydro.cases import valley_deck
 from common import Skip, same_files
@@ -76,7 +86,10 @@ STATS = ("steps", "injected_m3", "rain_m3", "outflow_m3", "final_volume_m3", "cl
          "mass_error_m3")
 SOLVERS = (("acc", None, ab.ACC9_SPEC), ("acc", "single", ab.ACC9_GPU_SPEC),
            ("fv", None, be.FV_SPEC), ("fv2", None, be.FV2_SPEC), ("fv2h", None, be.FV2H_SPEC),
-           ("dg2", None, be.DG2_SPEC))
+           ("dg2", None, be.DG2_SPEC),
+           ("nit", None, nb.NIT_SPEC), ("nit", "single", nb.NIT_SPEC_F32),
+           ("subfv", None, sb.SUBFV_SPEC), ("fvq", None, be.FVQ_SPEC),
+           ("accq", None, ab.ACCQ_SPEC), ("accq", "single", ab.ACCQ_GPU_SPEC))
 ROUNDS, STEPS = 2, 9                # the batches of one case of the first test, and their steps
 
 
@@ -340,7 +353,10 @@ def test_boann_cpu_team_calls_every_thread_of_every_dispatch_once():
 
 def _flood(d, name, solver, precision, threads, team):
     f = os.path.join(d, name)
-    par = valley_deck(f, ny=110, nx=170, sim_s=700.0)
+    # (NIT and the sub-grid FV share their coarse grid's rows, a quarter of the cells each way: a
+    # grid that gives them rows enough to go over the cores)
+    par = valley_deck(f, ny=300, nx=420, sim_s=500.0) if solver in ("nit", "subfv") \
+        else valley_deck(f, ny=110, nx=170, sim_s=700.0)
     with _Env(DAMSAFETY_MF_OPENMP="1", DAMSAFETY_MF_THREADS=str(threads),
               DAMSAFETY_MF_TEAM=None if team else "0"):
         st = cli.run(par, solver=solver, backend="cpu", quiet=True, precision=precision)
@@ -372,8 +388,9 @@ def test_boann_cpu_team_floods_are_the_same_with_the_team_and_without():
                             st, f = _flood(d, "{}_{}{}".format(tag, threads, "j" if flag else ""),
                                            solver, precision, threads, True)
                             same_files(f0, f)
-                            for k in STATS:
-                                assert st[k] == s0[k], (what, k, st[k], s0[k])
+                            for k in STATS:     # (a solver without rain or clipping has no such total)
+                                assert st.get(k) == s0.get(k), (what, k, st.get(k), s0.get(k))
+                            assert st["steps"] > 0 and "final_volume_m3" in st, (what, sorted(st))
                         now = _stat(lib)
                         assert now[0] > base[0] and now[1] > base[1], \
                             "{} {}: the floods made no team ({} -> {})".format(tag, flag, base, now)
@@ -480,13 +497,17 @@ def test_boann_cpu_team_under_the_thread_sanitizer():
 
 
 # The helpers that every wet face or cell of a solver goes through: a kernel's loop over a row
-# holds them, it does not call them. And the helpers of rare faces that ACC's driver keeps calls.
+# holds them, it does not call them. And the helpers of rare faces that ACC's drivers and NIT's
+# keep calls.
 _A9_HOT = ("a9_face", "a9_fric", "a9_bface", "a9_zfind", "a9_shown")
 _A9_RARE = ("a9_bridge", "a9_culverts", "a9_share")
+_NIT_HOT = ("nit_face_p", "nit_drop_p", "nit_face_dry")
+_NIT_RARE = ("nit_structure", "nit_culverts")
 HELPERS = ((ab.ACC9_SPEC, _A9_HOT, _A9_RARE), (ab.ACC9_GPU_SPEC, _A9_HOT, _A9_RARE),
            (be.FV_SPEC, ("mf_hllc", "mf_srm"), ()),
            (be.FV2_SPEC, ("mf_hllc", "mf_slopes", "mf_open"), ()),
-           (be.DG2_SPEC, ("mf_hllc", "mf_srm", "mf_visc_open", "mf_dg2_fric"), ()))
+           (be.DG2_SPEC, ("mf_hllc", "mf_srm", "mf_visc_open", "mf_dg2_fric"), ()),
+           (nb.NIT_SPEC, _NIT_HOT, _NIT_RARE), (nb.NIT_SPEC_F32, _NIT_HOT, _NIT_RARE))
 
 
 def _loop_calls(lib, objdump):

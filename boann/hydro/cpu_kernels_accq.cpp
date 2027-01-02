@@ -4,13 +4,8 @@
 // for bit on any number of cores. backends.CpuBackend compiles it at first use.
 #include <algorithm>
 #include "mf_shim.h"
-// rows of one dispatch across the cores, a few at a time (as cpu_kernels_acc9.cpp); the totals'
-// order is fixed by the row accumulators, not by which core ran a row
-#if defined(_OPENMP)
-#define AQ_PAR_FOR MF_PRAGMA(omp parallel for schedule(dynamic, 2) if (hgt > 1 && (size_t)w * hgt >= 4096))
-#else
-#define AQ_PAR_FOR
-#endif
+// the rows of one dispatch go across the cores through mf_rows (mf_shim.h), in the batch's team of
+// threads; the totals' order is fixed by the row accumulators, not by which core ran a row
 #define A9_F64 1
 #include "kernels_accq.metal"
 
@@ -22,19 +17,19 @@ typedef void (*AqKernel)(const real*, const real*, const uchar*, real*, real*, r
 
 template <AqKernel K>
 static void aq_dispatch(void** b, const Params& p, uint w, uint hgt) {
-    AQ_PAR_FOR
-    for (uint y = 0; y < hgt; ++y) {
-        for (uint x = 0; x < w; ++x) {
+    mf_rows(nullptr, w, hgt, [&](uint y, uint x0, uint x1) {
+        MF_ROW_COPY(q, pr, b, p, 30);    // this row's own copy of the addresses and the parameters
+        for (uint x = x0; x < x1; ++x) {
             uint2 g = {x, y};
-            K((const real*)b[0], (const real*)b[1], (const uchar*)b[2], (real*)b[3], (real*)b[4],
-              (real*)b[5], (real*)b[6], (real*)b[7], (real*)b[8], (real*)b[9], (real*)b[10],
-              (real*)b[11], (real*)b[12], (real*)b[13], (const uint*)b[14], (const uint*)b[15],
-              (const uint*)b[16], (const real*)b[17], (real*)b[18], (uint*)b[19], (real*)b[20],
-              (real*)b[21], (const real*)b[22], (const uint*)b[23], (const uint*)b[24],
-              (const real*)b[25], (const real*)b[26], (const uint*)b[27], (const uint*)b[28], (uint*)b[29], p,
+            K((const real*)q[0], (const real*)q[1], (const uchar*)q[2], (real*)q[3], (real*)q[4],
+              (real*)q[5], (real*)q[6], (real*)q[7], (real*)q[8], (real*)q[9], (real*)q[10],
+              (real*)q[11], (real*)q[12], (real*)q[13], (const uint*)q[14], (const uint*)q[15],
+              (const uint*)q[16], (const real*)q[17], (real*)q[18], (uint*)q[19], (real*)q[20],
+              (real*)q[21], (const real*)q[22], (const uint*)q[23], (const uint*)q[24],
+              (const real*)q[25], (const real*)q[26], (const uint*)q[27], (const uint*)q[28], (uint*)q[29], pr,
               g);
         }
-    }
+    });
 }
 
 extern "C" {
@@ -60,7 +55,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         aq_dispatch<k_head>(b, p, 1, 1);
         return 0;
     }
-    for (int s = 0; s < nsteps; ++s) {
+    mf_batch(nsteps, [&](int) {      // one team of threads for the batch (mf_shim.h)
         aq_dispatch<k_head>(b, p, 1, 1);
         aq_dispatch<k_faces>(b, p, gw, hf);
         aq_dispatch<k_scale>(b, p, gw, hc);
@@ -68,7 +63,7 @@ int mf_run_batch(void** b, const Params* pp, int nsteps) {
         if (p.n_culv != 0u) aq_dispatch<k_draw>(b, p, 1, 1);
         aq_dispatch<k_cont>(b, p, gw, hc);
         aq_dispatch<k_obs>(b, p, gw, hc);
-    }
+    });
     return 0;
 }
 }
