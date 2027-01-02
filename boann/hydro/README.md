@@ -1542,6 +1542,10 @@ one holds.
   in that DEM, or draw a breakline over it, where the fill is whole. Where the deck's own DEM has no
   ground either, no water goes, and the void is a wall as before. A model cell with no height at all
   in that DEM gets no crest, as before.
+- **Two low lines side by side in one coarse cell** can be dammed on sub-grid FV, for a cell has one
+  lowest point: with a road and a ditch on each side at r 4 the share of the inflow that left the
+  grid fell from 81 % to 36 % with `autocrest dem.asc`, and a tight bend at r 8 was shut. Compare
+  with a run without it where a ditch runs beside a road.
 - **Culverts.** Bare ground shows a road over a culvert, or a bridge's approach fill, as a dam.
   Give the culverts (`culvertfile`), or cut the openings in the DEM named here; otherwise the crest
   shuts them.

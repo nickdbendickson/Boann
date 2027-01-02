@@ -36,7 +36,7 @@ from . import fvdeck as mfe
 from . import engine_fv as mff
 
 NAME = "Boann, sub-grid finite volume (coarse HLLC with LiDAR sub-cells, on the GPU via Metal)"
-VERSION = "0.6.2"   # 0.6.2 (Boann 17.1.1): about a third of the memory on a large fine grid (grids filled in place and let go once read, tables and level look-up some rows at a time, result grids written one at a time); every result file is the same.
+VERSION = "0.7.0"   # 0.7.0 (Boann 18.0.0): the step counts what two cells swap through a face (r 3 and up); a bridge at a slant to the grid passes only its deck line's own flow; 0.6.2 (Boann 17.1.1): about a third of the memory on a large fine grid (grids filled in place and let go once read, tables and level look-up some rows at a time, result grids written one at a time); every result file is the same.
 # was: VERSION = "0.6.1"   # 0.6.1 (Boann 17.0.5): the outflow floor of a FREE edge stops at the wave speed; a flood that still sped up there left a false spike behind the edge.
 # was: VERSION = "0.6.0"   # 0.6.0 (Boann 17.0.0): FREE is taken per edge cell, links that share a cell are held to the water it has; 0.5.1 (Boann 16.0.2): the step also counts the wave speed of the depth a point source reaches in it (mf_src_dt_sub), so the first step of an inflow on dry ground no longer stands the water of a whole initial_tstep up in the source cell.
 # was: VERSION = "0.5.0"    # 0.5.0 (Boann 14.17.0): a breakline can carry its own weir coefficient (`weir_c`, or `breakline_weir_c` for the deck; breakline.py). Where that cap binds, the upstream cell keeps the full water pressure on the crest. Off by default: without it every result is bit for bit as before.
