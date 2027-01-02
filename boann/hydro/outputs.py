@@ -1144,6 +1144,13 @@ def manifest_warnings(stats, mass_pct, crs, tif=False, geojson=False):
     elif held > 0 and clip > 0.001 * held:
         w.append("{:.3g} m3 of negative depth was clipped ({:.2f}% of the water)".format(
             clip, 100.0 * clip / held))
+    deep = stats.get("acc_peak_depth_m") or 0.0
+    if deep > 10.0:
+        # 18.0.0: up to 17.1.7 a cap on a face's flow held ACC's false front piles near 20 m
+        w.append("the water is {:.1f} m deep at its deepest. ACC piles a fast front up far too deep (2 to 6 "
+                 "times FV1's depth in tests): in valleys that fall about 1% or more, all the way down from "
+                 "a dam that fails at once, and where a level edge rises quickly. Check such a flood with "
+                 "solver fv or fv2. A pool at rest is not affected".format(deep))
     w.extend(stats.get("resume_warnings") or ())     # tracker.py: products that miss the first run
     w.extend(stats.get("snapshot_warnings") or ())   # restart.py: snapshots gone or another run's
     skipped, sim = stats.get("skipped_s") or 0.0, stats.get("sim_time_s") or 0.0

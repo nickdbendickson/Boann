@@ -95,8 +95,9 @@ def _chute(solver, extra="", points=None):
     h = (q * n / S ** 0.5) ** 0.6
     assert q / h > 3.5 * (G * h) ** 0.5
     mid = out[".maxVc"][:, 40:80]
-    # the peak is that of the front running down the dry chute, somewhat over the steady speed
-    assert mid.min() > 0.96 * q / h and mid.max() < 1.35 * q / h, (mid.min(), mid.max(), q / h)
+    # the peak is that of the front running down the dry chute, over the steady speed: ACC piles it up to
+    # 12 to 14 m here (1.48 times on accq since 18.0.0, which has no 10 m cap; 1.27 before)
+    assert mid.min() > 0.96 * q / h and mid.max() < 1.6 * q / h, (mid.min(), mid.max(), q / h)
     return q / h, rows
 
 

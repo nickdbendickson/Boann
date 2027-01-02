@@ -841,6 +841,7 @@ def _run(d, bk, progress, cancel, say, levels=None, tile=None):
         "quadtree": dict(m.stats(), block_map=blocks, **eng.mesh_notes),
         "dry_skip": eng.skip_stats(),
         "outflow_rounding_m3": e9.outflow_rounding(d, bk.kind, d.sim_time, bk.real),
+        "acc_peak_depth_m": float(hmax[ok].max(initial=0.0)),     # outputs.manifest_warnings
     }
     if lo is not None:
         dio._write_asc(root + ".infil", np.where(d.valid, lo.lost, NODATA), d.xll, d.yll, d.dx,

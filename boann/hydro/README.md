@@ -144,7 +144,7 @@ library only). The engine's own files do not change.
 | `<resroot>_extent.geojson` | Polygons of the peak depth by class (`extent_depths`, default 0.001 0.3 0.6 1 2 3 m). |
 | `<resroot>_arrival.geojson` | Polygons of arrival-time bands (`arrival_bands`, default 0.25 0.5 1 2 4 8 12 24 48 h). |
 | `<resroot>_results.nc` | Only when asked for (`nc`): the peak grids in one CF-1.8 NetCDF (classic, 64-bit offsets). |
-| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, no coordinate system). |
+| `<resroot>_run.json` | Always: Boann and solver versions, device, command, the case's settings, every input file with its SHA-256, every output with its SHA-256, the CRS, the mass balance, the smallest time step and when, and warnings (volume error over 1 % of the water, or over 5 % of the rain that fell and 0.01 % of the water, clipped water over 0.1 %, water over 10 m deep on ACC or its quadtree, no coordinate system). |
 
 Case keys: `crs` (`EPSG:26914`, `26914`, `ESRI:102003`, WKT, or a path to a .prj; without it a `.prj` beside the
 DEM is used), `outputs` (`tif`, `csv`, `geojson`, `nc`, `all` or `none`; default
@@ -752,6 +752,43 @@ in Boann 9.0.0, when the 8.x ACC kernels were deleted. `acc9` still names it.
   a run with a series that varies can differ so from the same run cut into
   other batches. And a true breach is found when ACC's own runoff fills the pool, which over a flat
   plateau is 9 to 14 % later than FV1's, as it was.
+- **Water deeper than 10 m (Boann 18.0.0; ACC and ACC quadtree).** Up to 17.1.7 a face never carried more
+  than 10 m of water would, and nothing said so: a deeper flood backed up near its source and came late and too
+  shallow further down. Now it flows at its full depth. In a valley 60 m wide (slope 0.002, n 0.04) that
+  takes 9000 m3/s within 5 minutes, the peak depth 2, 6 and 10 km down is:
+
+  | | 2 km | 6 km | 10 km |
+  |---|---|---|---|
+  | ACC, 17.1.7 | 45.96 m | 21.46 m | 13.10 m |
+  | ACC, 18.0.0 | 18.87 m | 18.89 m | 18.95 m |
+  | FV1 | 18.80 m | 18.61 m | 18.20 m |
+
+  Run a flood deeper than 10 m again if it was made with an older version. A run whose own depths stay under
+  10 m does not move; ACC's false peaks (next item) count too. Keep theta at 1 for a deep, fast river: at
+  theta 0.7 this valley reads 20.6, 26.0 and 33.7 m, and one of a tenth of the size (1.9 m deep) is as far out,
+  in 17.1.7 too.
+- **Use FV1 or FV2 for fast fronts: steep valleys, a dam that fails at once, a level edge that rises quickly.**
+  ACC has no advection term, and piles such a front up far too deep, whatever the flood's real depth. The limit
+  of 17.1.7 held these false piles near 20 m; since 18.0.0 they grow to 2 to 6 times FV1's depth in valleys
+  that fall 1 % or more, and the map gets wider. Peak depths in the middle of the valley or channel (V valleys
+  with a floor of 40 m and 20 m cells, the inflow rising in 15 minutes; the level edge on 25 m cells):
+
+  | | ACC, 17.1.7 | ACC, 18.0.0 | FV1 |
+  |---|---|---|---|
+  | valley falling 0.5 %, 9000 m3/s, 7.6 km down | 15.4 m | 16.0 m | 14.3 m |
+  | 1 %, 9000 m3/s, 7.6 km down | 15.7 m | 24.0 m | 12.8 m |
+  | 2 %, 1000 m3/s, 7.6 km down | 17.6 m | 21.9 m | 3.7 m |
+  | 2 %, 3000 m3/s, 7.6 km down | 19.3 m | 28.9 m | 6.7 m |
+  | 2 %, 6000 m3/s, 7.6 km down | 21.5 m | 37.9 m | 9.3 m |
+  | 30 m pool let go at once, 0.5 %, 2.4 km below the dam | 18.7 m | 27.9 m | 13.0 m |
+  | the same, 6 km below | 16.5 m | 27.7 m | 10.4 m |
+  | 30 m pool, 0.1 %, 6 km below | 9.7 m | 13.9 m | 9.3 m |
+  | level edge up to 25 m in 20 minutes, 2.5 km inside | 20.6 m | 29.7 m | 22.9 m |
+
+  A smaller step does not cure it, and the quadtree does the same. So a dam that fails at once needs FV1 or
+  FV2 for the whole valley, not only near the dam. From pools 5 to 60 m deep on a flat bed (10 m cells, n 0.03)
+  1.28 to 1.34 times FV1's volume passed the dam in the first minute. `run.json` and the console warn when an
+  ACC run's water is over 10 m deep anywhere, a pool at rest included; a false pile under 10 m is not named.
 - **Friction on the new discharge (Boann 13.0.0; ACC and NIT).** The face update
   `q (1 + c |q|) = q_old - g h dt S`, `c = g dt n^2 h^(-7/3)` (NIT: `g dt n^2 h / K^2`), is solved
   exactly, `q = 2 num / (1 + sqrt(1 + 4 c |num|))`; with 2-D friction a second pass takes the

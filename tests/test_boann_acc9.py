@@ -334,9 +334,9 @@ def _front_peaks(run, up, down, slope, dx, extra=""):
 
 def test_boann9_acc_dam_break_peaks_do_not_depend_on_the_snapshots():
     """15.0.0: the peaks behind a dam-break front are the same with a snapshot every second as with none
-    (2.5 to 3.5 m lower when each event damped the step again), and at the default cfl they are the
-    scheme's own small-step ones, not lowered by a half-way step at every other step where the wave
-    limit flutters (0.6 to 1.6 m)."""
+    (2.5 to 3.5 m lower when each event damped the step again), and at the default cfl they are within
+    0.8 m of the scheme's own small-step ones, not lowered by a half-way step at every other step where
+    the wave limit flutters (2.7 to 4.5 m)."""
     need_cpu_build()
 
     def run(z, h, dx, sim, extra):
@@ -348,7 +348,7 @@ def test_boann9_acc_dam_break_peaks_do_not_depend_on_the_snapshots():
             c.close()
     deck = (run, 15.0, 2.0, 0.001, 90.0)
     want = _front_peaks(*deck)
-    for extra, tol in (("saveint 1\n", 0.4), ("saveint 5\n", 0.4), ("cfl 0.1\n", 0.4)):
+    for extra, tol in (("saveint 1\n", 0.4), ("saveint 5\n", 0.4), ("cfl 0.1\n", 0.8)):
         got = _front_peaks(*deck, extra=extra)
         assert np.abs(got - want).max() < tol, (extra, got, want)
 
@@ -768,6 +768,49 @@ def test_boann9_acc_manning_normal_depth():
         assert np.max(np.abs(mid - hn)) < 2e-3, (mid.min(), mid.max(), hn)
     finally:
         c.close()
+
+
+def test_boann9_acc_floods_deeper_than_10_m_flow_at_their_full_depth():
+    """18.0.0: a flood 15 m deep down a valley is as deep as FV1's, on ACC and on its quadtree with cells
+    of 1 to 4 fine ones a side. A face carried at most what 10 m of water would: 9 m too deep near the source."""
+    from boann.hydro import engine_accq as eq
+    from boann.hydro import engine_fv as fv
+    need_cpu_build()
+    nx, ny, dx, n, slope = 80, 8, 50.0, 0.06, 0.002
+    z = np.tile(slope * dx * np.arange(nx)[::-1], (ny, 1))
+    q = 15.0 ** (5.0 / 3.0) * np.sqrt(slope) / n                 # normal depth 15 m
+    c = Case(z, dx=dx, n=n, sim=2400.0, bdy="c\nq\n3 seconds\n0 0\n{0:g} 600\n{0:g} 9999\n".format(q),
+             bci="".join("P 25 {:g} QVAR q\n".format((r + 0.5) * dx) for r in range(ny)) + "E 0 999 FREE\n",
+             extra="qt_tol 1\nqt_tile 4\nqt_point_radius 50\n")
+    try:
+        got = {}
+        for name, run, kw in (("fv1", fv.run_par, {"order": 1}), ("acc", e9.run_par, {}), ("accq", eq.run_par, {})):
+            s = run(c.par, backend="cpu", **kw)
+            got[name] = c.out(".max")[3, [20, 40, 60]]
+        assert s["leaf_cells"] < nx * ny / 4, s["leaf_cells"]
+        for name in ("acc", "accq"):
+            assert np.abs(got[name] - got["fv1"]).max() < 0.7, got
+    finally:
+        c.close()
+
+
+def test_boann9_acc_says_when_its_water_is_over_10_m_deep():
+    """18.0.0: ACC's false front piles are no longer held near 20 m, so an ACC or accq run with over 10 m of
+    water is named in run.json, with FV1 and FV2 as the check; 9 m is not, nor FV1's own run."""
+    from boann.hydro import engine_accq as eq
+    from boann.hydro import engine_fv as fv
+    from boann.hydro import outputs
+    need_cpu_build()
+    z = np.zeros((8, 8))
+    for deep in (9.0, 12.0):
+        c = Case(z, start=z + deep, sim=5.0)
+        try:
+            for run in (e9.run_par, eq.run_par, fv.run_par):
+                said = [w for w in outputs.manifest_warnings(run(c.par, backend="cpu"), 0.0, None) if "fv2" in w]
+                named = deep > 10.0 and run is not fv.run_par
+                assert len(said) == named and (not named or "12.0 m deep" in said[0]), (deep, run, said)
+        finally:
+            c.close()
 
 
 def test_boann9_acc_level_edge_fills_and_drains():

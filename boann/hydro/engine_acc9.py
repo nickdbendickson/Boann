@@ -52,7 +52,8 @@ VERSION = "14.8.2"    # 14.8.2 (Boann 17.0.7): the speeds shown (.maxVc, .maxDV,
 G = 9.81                 # spec constant g
 H_DRY = 1.0e-3
 H_VEL = 0.01
-H_MAX = 10.0
+H_MAX = 1.0e5            # the most depth a face flows with (m): over any flood's, so it caps nothing. Up to
+                         # 17.1.7 it was 10 m, and a deeper flood backed up behind it (18.0.0)
 CFL_MAX = 0.7
 CFL_DEFAULT = 0.7        # spec decision 6
 # Spec gap, raised with the spec owner: the spec's constant table gave THETA 0.7, but the Runner
@@ -1090,6 +1091,7 @@ def _run(d, bk, progress, cancel, say):
         "mass_error_m3": v_end - v_start - (tot["vin"] + tot["rain"]) + tot["vout"]
         + tot["runon"] - tot.get("ret", 0.0),
         "outflow_rounding_m3": edge_rounding(d.sim_time),
+        "acc_peak_depth_m": float(hmax[ok].max(initial=0.0)),     # outputs.manifest_warnings
         "window": list(eng.win) if eng.win else None,
     }
     if lo is not None:

@@ -12,7 +12,6 @@ from . import bc9
 G = 9.80665
 ALPHA = 0.7
 DRY_M = 1e-3
-MAX_HFLOW = 10.0       # face flow depth cap, m
 VEL_MIN_DEPTH_M = 0.01
 NODATA = -9999.0
 

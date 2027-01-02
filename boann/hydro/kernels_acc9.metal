@@ -206,7 +206,8 @@ inline real a9_min(real a, real b) { return a <= b ? a : b; }
 // h^(-7/3) for h in (H_DRY, H_MAX], the friction term's depth power: y = h^(-1/3) by Newton's
 // method from an exponent-bit seed (y <- y (4 - h y^3) / 3, which needs no division), then y^7.
 // Every build uses only IEEE + and * (no library pow or cbrt, whose accuracy differs between
-// GPUs). The seed is within 3.5 % on every h; four steps reach float64 rounding, three float32.
+// GPUs). The seed is within 3.5 % on every h; four steps reach float64 rounding, three float32: the
+// power is within 3e-15 and 1.6e-6 of its value from 1 mm to 100 km.
 inline real a9_inv73(real hh) {
 #if defined(A9_F64)
     real y = as_type<double>(0x553EF0D844D013AAull - as_type<a9_u64>(hh) / 3ull);
