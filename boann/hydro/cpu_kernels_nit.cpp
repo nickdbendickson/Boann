@@ -17,6 +17,9 @@
 #pragma GCC diagnostic ignored "-Wattributes"
 __attribute__((always_inline)) inline decltype(nit_face_p) nit_face_p;
 __attribute__((always_inline)) inline decltype(nit_drop_p) nit_drop_p;
+#if NIT_DRY      // (kernels_nit.metal, "dry faces": the test that spares a dry face its sums)
+__attribute__((always_inline)) inline decltype(nit_face_dry) nit_face_dry;
+#endif
 __attribute__((noinline)) extern decltype(nit_structure) nit_structure;
 __attribute__((noinline)) extern decltype(nit_culverts) nit_culverts;
 #pragma GCC diagnostic pop

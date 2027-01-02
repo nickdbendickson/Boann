@@ -501,7 +501,7 @@ def test_boann_cpu_team_under_the_thread_sanitizer():
 # keep calls.
 _A9_HOT = ("a9_face", "a9_fric", "a9_bface", "a9_zfind", "a9_shown")
 _A9_RARE = ("a9_bridge", "a9_culverts", "a9_share")
-_NIT_HOT = ("nit_face_p", "nit_drop_p")
+_NIT_HOT = ("nit_face_p", "nit_drop_p", "nit_face_dry")
 _NIT_RARE = ("nit_structure", "nit_culverts")
 HELPERS = ((ab.ACC9_SPEC, _A9_HOT, _A9_RARE), (ab.ACC9_GPU_SPEC, _A9_HOT, _A9_RARE),
            (be.FV_SPEC, ("mf_hllc", "mf_srm"), ()),
